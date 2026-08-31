@@ -21,7 +21,7 @@ type SourceTableMapping struct {
 	MongoConfiguration *protos.MongoTableConfig
 	Exclude            map[string]struct{}
 	Name               string
-	// Columns holds the table's column settings.
+	// Columns carries per-column settings, including typed projections.
 	Columns []*protos.ColumnSetting
 }
 

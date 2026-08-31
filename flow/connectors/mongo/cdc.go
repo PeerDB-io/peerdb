@@ -177,11 +177,11 @@ func (c *MongoConnector) GetTableSchema(
 	}
 
 	for _, tm := range tableMappings {
-		columns := []*protos.FieldDescription{idFieldDescription}
-		nullableEnabled := false
-
 		structuredCfg := tm.StructuredIngestionConfig
+		var columns []*protos.FieldDescription
+		nullableEnabled := false
 		if structuredCfg.GetEnabled() {
+			columns = []*protos.FieldDescription{idFieldDescription}
 			// only the schema is derived here, so recording malformed values is inconsequential
 			projector, err := newStructuredSchemaProjector(tm.Columns, tm.Exclude, !structuredCfg.GetDropUnexpectedValues())
 			if err != nil {
@@ -200,9 +200,9 @@ func (c *MongoConnector) GetTableSchema(
 			}
 			nullableEnabled = true
 		} else {
-			columns = append(columns, dataFieldDescription)
+			columns = []*protos.FieldDescription{idFieldDescription, dataFieldDescription}
+			columns = append(columns, projectedFieldDescriptions(buildProjections(tm.Columns))...)
 		}
-
 		result[tm.SourceTableIdentifier] = &protos.TableSchema{
 			TableIdentifier:       tm.SourceTableIdentifier,
 			PrimaryKeyColumns:     []string{DefaultDocumentKeyColumnName},
@@ -324,6 +324,7 @@ func (c *MongoConnector) decodeEvent(
 	}
 	parseItem := func(event encodedMongoEvent) (model.Record[model.RecordItems], error) {
 		var items model.RecordItems
+		projections := buildProjections(req.TableNameMapping[event.sourceTableName].Columns)
 
 		if len(event.documentKey) == 0 {
 			return nil, fmt.Errorf("document key is nil")
@@ -371,7 +372,7 @@ func (c *MongoConnector) decodeEvent(
 			}
 		} else {
 			// Default ingestion: the entire document is stored in a single column as JSON.
-			items = model.NewRecordItems(2)
+			items = model.NewRecordItems(2 + len(projections))
 
 			if maybeDocument != nil && len(*maybeDocument) > 0 {
 				qValue, err := converter.QValueJSONFromDocument(*maybeDocument)
@@ -386,6 +387,18 @@ func (c *MongoConnector) decodeEvent(
 				// 3) update changes the values for at least one of the fields in that collection's
 				//    shard key (although sharding is not supported today)
 				items.AddColumn(fullDocumentColumnName, types.QValueJSON{Val: "{}"})
+			}
+
+			var document bson.Raw
+			if maybeDocument != nil {
+				document = *maybeDocument
+			}
+			for _, projection := range projections {
+				qValue, err := projectValue(document, projection, converter)
+				if err != nil {
+					return nil, fmt.Errorf("failed to project column %s: %w", projection.DestName, err)
+				}
+				items.AddColumn(projection.DestName, qValue)
 			}
 		}
 
