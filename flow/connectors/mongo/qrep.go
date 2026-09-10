@@ -76,7 +76,7 @@ func (c *MongoConnector) GetQRepPartitions(
 		return nil, fmt.Errorf("failed to get sampled ObjectID partitioning setting: %w", err)
 	}
 
-	return c.buildPartitions(ctx, collection, adjustedPartitions.AdjustedNumPartitions, sampleObjectIDs)
+	return c.buildPartitions(ctx, collection, adjustedPartitions.AdjustedNumPartitions, sampleObjectIDs, config.Env)
 }
 
 func (c *MongoConnector) GetDefaultPartitionKeyForTables(
@@ -123,10 +123,14 @@ func (c *MongoConnector) PullQRepRecords(
 			return StructuredQValuesFromBsonRaw(raw, config.Version, converter, projector, config.WatermarkTable)
 		}
 	} else {
+		omitFullDocument, err := internal.PeerDBMongoDBOmitFullDocumentColumn(ctx, config.Env)
+		if err != nil {
+			return 0, 0, fmt.Errorf("failed to resolve full-document column setting: %w", err)
+		}
 		projections := buildProjections(config.Columns)
-		schema = GetDefaultSchema(config.Version, projections)
+		schema = GetDefaultSchema(config.Version, omitFullDocument, projections)
 		qValuesFromBsonRaw = func(raw bson.Raw) ([]types.QValue, error) {
-			return QValuesFromBsonRaw(raw, config.Version, converter, config.WatermarkTable, projections)
+			return QValuesFromBsonRaw(raw, config.Version, omitFullDocument, converter, config.WatermarkTable, projections)
 		}
 	}
 	stream.SetSchema(schema)
@@ -231,19 +235,20 @@ func documentKeyQField() types.QField {
 	}
 }
 
-func GetDefaultSchema(internalVersion uint32, projections []mongoProjection) types.QRecordSchema {
+func GetDefaultSchema(internalVersion uint32, omitFullDocument bool, projections []mongoProjection) types.QRecordSchema {
 	fullDocumentColumnName := DefaultFullDocumentColumnName
 	if internalVersion < shared.InternalVersion_MongoDBFullDocumentColumnToDoc {
 		fullDocumentColumnName = LegacyFullDocumentColumnName
 	}
 	schema := make([]types.QField, 0, 2+len(projections))
-	schema = append(schema,
-		documentKeyQField(),
-		types.QField{
+	schema = append(schema, documentKeyQField())
+	if !omitFullDocument {
+		schema = append(schema, types.QField{
 			Name:     fullDocumentColumnName,
 			Type:     types.QValueKindJSON,
 			Nullable: false,
 		})
+	}
 	schema = append(schema, projectedQFields(projections)...)
 	return types.QRecordSchema{Fields: schema}
 }
@@ -294,11 +299,13 @@ func toRangeFilter(watermarkColumn string, partitionRange *protos.PartitionRange
 }
 
 // QValuesFromBsonRaw converts a raw BSON document to QValues, extracting the _id,
-// producing JSON for the full document, and appending any user-configured typed
-// projections (in projection order) using the provided converter.
+// producing JSON for the full document (unless omitFullDocument is set), and
+// appending any user-configured typed projections (in projection order) using the
+// provided converter.
 func QValuesFromBsonRaw(
 	raw bson.Raw,
 	version uint32,
+	omitFullDocument bool,
 	converter BsonToQValueConverter,
 	tableName string,
 	projections []mongoProjection,
@@ -312,12 +319,14 @@ func QValuesFromBsonRaw(
 		return nil, fmt.Errorf("failed to convert key %s: %w", DefaultDocumentKeyColumnName, err)
 	}
 
-	docQValue, err := converter.QValueJSONFromDocument(raw)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert document %s: %w", DefaultFullDocumentColumnName, err)
-	}
-
 	values := make([]types.QValue, 0, 2+len(projections))
-	values = append(values, idQValue, docQValue)
+	values = append(values, idQValue)
+	if !omitFullDocument {
+		docQValue, err := converter.QValueJSONFromDocument(raw)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert document %s: %w", DefaultFullDocumentColumnName, err)
+		}
+		values = append(values, docQValue)
+	}
 	return appendProjectedValues(values, raw, projections, converter)
 }
