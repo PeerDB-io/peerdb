@@ -33,3 +33,17 @@ func (e *MongoIAMAuthError) Error() string {
 func (e *MongoIAMAuthError) Unwrap() error {
 	return e.error
 }
+
+type MongoUnmappedFieldError struct {
+	Table string
+	Field string
+}
+
+func NewMongoUnmappedFieldError(table string, field string) *MongoUnmappedFieldError {
+	return &MongoUnmappedFieldError{Table: table, Field: field}
+}
+
+func (e *MongoUnmappedFieldError) Error() string {
+	return fmt.Sprintf("field %q in table %s is not among the configured Postgres columns; "+
+		"please add the column on Postgres with the appropriate data type", e.Field, e.Table)
+}
