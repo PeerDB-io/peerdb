@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	connmongo "github.com/PeerDB-io/peerdb/flow/connectors/mongo"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -236,6 +237,19 @@ func (h *FlowRequestHandler) checkTableMappings(
 func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) APIError {
 	if apiErr := h.checkTableMappings(ctx, cfg); apiErr != nil {
 		return apiErr
+	}
+	if slices.ContainsFunc(cfg.TableMappings, func(tm *protos.TableMapping) bool {
+		return tm.MongoConfig.GetDeletePreimage()
+	}) {
+		srcConn, srcClose, err := connectors.GetByNameAs[*connmongo.MongoConnector](ctx, cfg.Env, h.pool, cfg.SourceName)
+		if err != nil {
+			return NewFailedPreconditionApiError(fmt.Errorf("failed to create source connector: %w", err))
+		}
+		defer srcClose(ctx)
+		if err := srcConn.ValidateAdditionalTables(ctx, cfg.TableMappings); err != nil {
+			return NewFailedPreconditionApiError(
+				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
+		}
 	}
 	dstConn, dstClose, err := connectors.GetByNameAs[connectors.DestinationTableValidationConnector](
 		ctx, cfg.Env, h.pool, cfg.DestinationName,
