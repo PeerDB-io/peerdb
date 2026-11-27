@@ -3,10 +3,13 @@ name: Auto-Retry Flaky Tests
 # Use case: When CI fails, automatically determine if it's likely flaky and retry if so.
 # Original: https://github.com/anthropics/claude-code-action/blob/main/examples/test-failure-analysis.yml
 
+# Temporarily disabled: auto-retry/rerun of workflows is turned off.
+# on:
+#   workflow_run:
+#     workflows: ["Flow build and test"]
+#     types: [completed]
 on:
-  workflow_run:
-    workflows: ["Flow build and test"]
-    types: [completed]
+  workflow_dispatch: {}
 
 permissions:
   contents: read

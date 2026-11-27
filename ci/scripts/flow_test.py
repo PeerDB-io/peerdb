@@ -47,13 +47,12 @@ PKG_JUNIT = "logs/pkg-test-results.xml"
 COVERPKG_FLOW = "github.com/PeerDB-io/peerdb/flow/..."
 COVERPKG_PKG = "github.com/PeerDB-io/peerdb/flow/pkg/..."
 
-# Code coverage (-cover) is expensive (≈2x test-compile) and the matrix doesn't
-# gate on coverage.out — it's a reporting artifact only. Off by default so the
-# flow matrix (and the Go build cache it shares) compile uninstrumented and fast;
-# a future, non-blocking coverage job can run this driver with FLOW_COVERAGE=1.
+# Code coverage (-cover) is expensive (≈2x test-compile) but GHA runs the matrix
+# with it, so it is on by default here for parity. Set FLOW_COVERAGE=0 to drop it
+# (faster compile; coverage.out is a reporting artifact the matrix doesn't gate on).
 # Producer (go_build_cache.py), selection (select-flow-tests.sh) and the run below
 # must all agree, so _build_env re-exports this to the selection subprocess.
-COVERAGE = os.environ.get("FLOW_COVERAGE", "0") == "1"
+COVERAGE = os.environ.get("FLOW_COVERAGE", "1") == "1"
 
 
 def _run(cmd, **kwargs):
@@ -316,7 +315,7 @@ def main():
         )
 
     # Emit coverage even on failure so the attached artifact always has data.
-    # Skipped when coverage is off (the matrix default): no gocoverdir was written.
+    # Skipped when coverage is off (FLOW_COVERAGE=0): no gocoverdir was written.
     if COVERAGE:
         subprocess.run(
             ["go", "tool", "covdata", "textfmt", f"-i={coverdir}", "-o", "coverage.out"],

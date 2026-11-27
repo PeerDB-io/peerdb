@@ -14,8 +14,8 @@ mkdir -p "$selectiondir"
 # compile so its cached objects match the coverage-instrumented run. When
 # FLOW_COVERAGE != 1 we drop it so the listing compiles the same (uninstrumented)
 # objects the run will use. Defaults to 1 for GHA parity; the Praktika scripts
-# (go_build_cache.py / flow_test.py) pass FLOW_COVERAGE=0 in lockstep so producer,
-# selection and run all share one cache.
+# (go_build_cache.py / flow_test.py) also default to 1 and pass it in lockstep, so
+# producer, selection and run all share one cache.
 if [ "${FLOW_COVERAGE:-1}" = "1" ]; then
   COVERFLAGS_FLOW=(-cover -coverpkg github.com/PeerDB-io/peerdb/flow/...)
   COVERFLAGS_PKG=(-cover -coverpkg github.com/PeerDB-io/peerdb/flow/pkg/...)
