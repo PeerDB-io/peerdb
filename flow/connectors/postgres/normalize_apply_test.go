@@ -5,6 +5,7 @@ package connpostgres
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,8 @@ type applyCase struct {
 	cols   [][2]string
 	raw    []string
 	expect string
+	// deleted is id:del:(at is set) for every row, for soft delete cases
+	deleted string
 }
 
 func applySchema(c applyCase) *protos.TableSchema {
@@ -146,7 +149,7 @@ var applyCases = []applyCase{
 		table: "sd", ddl: "create table sd(id int primary key, v text, del bool, at timestamptz); insert into sd values (1,'a',false,null),(2,'b',false,null)",
 		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
 		raw:    []string{`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|`, `2|{"id":"3","v":null}|{"id":"3","v":null}|`},
-		expect: "10:a 2:b 3:",
+		expect: "10:a 2:b 3:", deleted: "2:true:true 3:true:true 10:false:true",
 	},
 	{
 		table: "hot", ddl: "create table hot(id int primary key, v int); insert into hot values (1,0),(2,0)",
@@ -156,6 +159,122 @@ var applyCases = []applyCase{
 			`0|{"id":"2","v":"5"}|{}|`, `0|{"id":"3","v":"6"}|{}|`,
 		},
 		expect: "1:2 2:5 3:6",
+	},
+	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
+	// and an insert then update whose TOAST value the pull side backfilled from the insert
+	{
+		table: "tm", ddl: "create table tm(id int primary key, big text not null, big2 text, s int); insert into tm values (1,'B1','C1',1),(2,'B2','C2',2),(3,'B3','C3',3)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"big", "text"}, {"big2", "text"}, {"s", "int4"}},
+		raw: []string{
+			`1|{"id":"1","big2":"c1","s":"10"}|{}|big`, `1|{"id":"2","big":"b2","big2":"c2","s":"20"}|{}|`, `1|{"id":"3","s":"30"}|{}|big,big2`,
+			`0|{"id":"4","big":"b4","big2":"c4","s":"4"}|{}|`, `1|{"id":"4","big":"b4","big2":"c4","s":"40"}|{}|`,
+		},
+		expect: "1:B1:c1:10 2:b2:c2:20 3:B3:C3:30 4:b4:c4:40",
+	},
+	// MERGE under a savepoint conflicts on the swap of code, and the source order replay keeps the unchanged TOAST big
+	{
+		table: "tsp", ddl: "create table tsp(id int primary key, code text not null unique, big text not null); insert into tsp values (1,'a','B1'),(2,'b','B2')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}, {"big", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|big`, `1|{"id":"2","code":"a"}|{}|big`, `1|{"id":"1","code":"b"}|{}|big`},
+		expect: "1:b:B1 2:a:B2",
+	},
+	// composite key: one key column moves, then another row moves into the freed key
+	{
+		table: "ck", ddl: "create table ck(a int, b int, v text, primary key (a, b)); insert into ck values (1,1,'x'),(1,2,'y')",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"v", "text"}},
+		raw:    []string{`1|{"a":"1","b":"3","v":"x2"}|{"a":"1","b":"1","v":null}|`, `1|{"a":"1","b":"1","v":"y"}|{"a":"1","b":"2","v":null}|`},
+		expect: "1:1:y 1:3:x2",
+	},
+	// composite key: delete and update on the plain MERGE path
+	{
+		table: "cd", ddl: "create table cd(a int, b int, v text, primary key (a, b)); insert into cd values (1,1,'x'),(1,2,'y'),(2,1,'z')",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"v", "text"}},
+		raw:    []string{`2|{"a":"1","b":"2","v":null}|{"a":"1","b":"2","v":null}|`, `1|{"a":"2","b":"1","v":"z2"}|{}|`},
+		expect: "1:1:x 2:1:z2",
+	},
+	// composite key: swap on a secondary unique index, so the MERGE conflicts and replays
+	{
+		table: "cs", ddl: "create table cs(a int, b int, u int not null unique, primary key (a, b)); insert into cs values (1,1,10),(1,2,20)",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"u", "int4"}},
+		raw:    []string{`1|{"a":"1","b":"1","u":"0"}|{}|`, `1|{"a":"1","b":"2","u":"10"}|{}|`, `1|{"a":"1","b":"1","u":"20"}|{}|`},
+		expect: "1:1:20 1:2:10",
+	},
+	// key move chains: 2→3 then 1→2 (two rows shifting), and one row moving 5→6→7
+	{
+		table: "ch", ddl: "create table ch(id int primary key, v text); insert into ch values (1,'a'),(2,'b'),(5,'e')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"3","v":"b"}|{"id":"2","v":null}|`, `1|{"id":"2","v":"a"}|{"id":"1","v":null}|`,
+			`1|{"id":"6","v":"e"}|{"id":"5","v":null}|`, `1|{"id":"7","v":"e2"}|{"id":"6","v":null}|`,
+		},
+		expect: "2:a 3:b 7:e2",
+	},
+	// a row moving 1→10 and back to 1, and an insert of key 2 after its row moved away to 20
+	{
+		table: "bf", ddl: "create table bf(id int primary key, v text); insert into bf values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a1"}|{"id":"1","v":null}|`, `1|{"id":"1","v":"a2"}|{"id":"10","v":null}|`,
+			`1|{"id":"20","v":"b"}|{"id":"2","v":null}|`, `0|{"id":"2","v":"new"}|{}|`,
+		},
+		expect: "1:a2 20:b 2:new",
+	},
+	// a deferred unique index isn't checked until commit, so the plain MERGE's swap succeeds
+	{
+		table: "df", ddl: "create table df(id int primary key, code text not null unique deferrable initially deferred); insert into df values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b 2:a",
+	},
+	// a deferrable, initially immediate unique index is checked at the end of the MERGE, so its swap succeeds too
+	{
+		table: "di", ddl: "create table di(id int primary key, code text not null unique deferrable initially immediate); insert into di values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b 2:a",
+	},
+	// a partial unique index conflicts on the swap like a full one, and a row outside it keeps the same code
+	{
+		table: "pu", ddl: "create table pu(id int primary key, code text not null, live bool not null); create unique index on pu(code) where live; " +
+			"insert into pu values (1,'a',true),(2,'b',true),(3,'a',false)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}, {"live", "bool"}},
+		raw:    []string{`1|{"id":"1","code":"tmp","live":"true"}|{}|`, `1|{"id":"2","code":"a","live":"true"}|{}|`, `1|{"id":"1","code":"b","live":"true"}|{}|`},
+		expect: "1:b:true 2:a:true 3:a:false",
+	},
+	// mixed-case table and column names on the plain MERGE path
+	{
+		table: "MixedMerge", ddl: `create table "MixedMerge"("Id" int primary key, "Val" text); insert into "MixedMerge" values (1,'a')`,
+		keys: []string{"Id"}, cols: [][2]string{{"Id", "int4"}, {"Val", "text"}},
+		raw:    []string{`1|{"Id":"1","Val":"b"}|{}|`, `0|{"Id":"2","Val":"c"}|{}|`},
+		expect: "1:b 2:c",
+	},
+	// mixed-case table and column names on the source order path
+	{
+		table: "MixedMove", ddl: `create table "MixedMove"("Id" int primary key, "Val" text); insert into "MixedMove" values (1,'a'),(2,'b')`,
+		keys: []string{"Id"}, cols: [][2]string{{"Id", "int4"}, {"Val", "text"}},
+		raw:    []string{`1|{"Id":"10","Val":"a"}|{"Id":"1","Val":null}|`, `2|{"Id":"2","Val":null}|{"Id":"2","Val":null}|`},
+		expect: "10:a",
+	},
+	// soft delete on the plain MERGE path: a delete the pull side couldn't backfill keeps the row's values,
+	// and an insert then delete in one batch leaves a deleted row
+	{
+		table: "sm", ddl: "create table sm(id int primary key, v text, del bool not null default false, at timestamptz); insert into sm(id, v) values (1,'a'),(2,'b'),(5,'e')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"1","v":"a1"}|{}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|_peerdb_not_backfilled_delete`,
+			`0|{"id":"3","v":"c"}|{}|`, `2|{"id":"3","v":"c"}|{"id":"3","v":"c"}|_peerdb_not_backfilled_delete`, `0|{"id":"4","v":"d"}|{}|`,
+		},
+		expect: "1:a1 2:b 3:c 4:d 5:e", deleted: "1:false:true 2:true:true 3:true:true 4:false:true 5:false:false",
+	},
+	// soft delete on the source order path: a key move, a delete then re-insert of the same key, a delete of a missing row
+	{
+		table: "so", ddl: "create table so(id int primary key, v text, del bool not null default false, at timestamptz); insert into so(id, v) values (1,'a'),(2,'b'),(5,'e')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|_peerdb_not_backfilled_delete`,
+			`0|{"id":"2","v":"b2"}|{}|`, `2|{"id":"3","v":null}|{"id":"3","v":null}|_peerdb_not_backfilled_delete`,
+		},
+		expect: "10:a 2:b2 3: 5:e", deleted: "2:false:true 3:true:true 5:false:false 10:false:true",
 	},
 }
 
@@ -272,13 +391,18 @@ func setupApplyJob(t *testing.T, c *PostgresConnector) string {
 // table, with timestamps from firstTimestamp on.
 func setupApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase, firstTimestamp int) {
 	t.Helper()
-	ctx := t.Context()
-	_, err := c.conn.Exec(ctx, ac.ddl)
+	_, err := c.conn.Exec(t.Context(), ac.ddl)
 	require.NoError(t, err)
-	for i, r := range ac.raw {
+	insertRaw(t, c, job, ac.table, 1, firstTimestamp, ac.raw)
+}
+
+// insertRaw adds changes for the job's table to batch batchID of the raw table, with timestamps from firstTimestamp on.
+func insertRaw(t *testing.T, c *PostgresConnector, job string, table string, batchID int64, firstTimestamp int, raw []string) {
+	t.Helper()
+	for i, r := range raw {
 		f := strings.SplitN(r, "|", 4)
-		_, err := c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.%s values (gen_random_uuid(), $1, $2, $3, $4::text::int, $5, 1, $6)`,
-			c.metadataSchema, getRawTableIdentifier(job)), firstTimestamp+i, job+"."+ac.table, f[1], f[0], f[2], f[3])
+		_, err := c.conn.Exec(t.Context(), fmt.Sprintf(`insert into %s.%s values (gen_random_uuid(), $1, $2, $3, $4::text::int, $5, $6, $7)`,
+			c.metadataSchema, getRawTableIdentifier(job)), firstTimestamp+i, job+"."+table, f[1], f[0], f[2], batchID, f[3])
 		require.NoError(t, err)
 	}
 }
@@ -287,22 +411,170 @@ func setupApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase
 func checkApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase) {
 	t.Helper()
 	ctx := t.Context()
-	name := job + "." + ac.table
+	parsed, err := common.ParseTableIdentifier(job + "." + ac.table)
+	require.NoError(t, err)
+	name := parsed.String()
 	if ac.soft {
 		var deleted string
 		require.NoError(t, c.conn.QueryRow(ctx,
 			"select string_agg(id || ':' || del || ':' || (at is not null), ' ' order by id) from "+name).Scan(&deleted))
-		require.Equal(t, "2:true:true 3:true:true 10:false:true", deleted)
+		require.Equal(t, ac.deleted, deleted)
 	}
 	cols := make([]string, 0, len(ac.cols))
 	for _, col := range ac.cols {
-		cols = append(cols, fmt.Sprintf("coalesce(%s::text, '')", col[0]))
+		cols = append(cols, fmt.Sprintf("coalesce(%s::text, '')", common.QuoteIdentifier(col[0])))
 	}
 	row := strings.Join(cols, "||':'||")
 	var got string
 	require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf("select coalesce(string_agg(%s, ' ' order by %s), '') from %s",
 		row, row, name)).Scan(&got))
 	require.Equal(t, ac.expect, got)
+}
+
+// newApplyConnector connects to the catalog Postgres and sets up the metadata tables.
+func newApplyConnector(t *testing.T) *PostgresConnector {
+	t.Helper()
+	ctx := t.Context()
+	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	require.NoError(t, err)
+	t.Cleanup(func() { c.Close() })
+	require.NoError(t, c.SetupMetadataTables(ctx))
+	return c
+}
+
+// TestNormalizeRecordsSoftDeleteOneBatch applies every soft delete case in one batch, as soft delete is set for
+// the whole mirror: the plain MERGE (sm) and source order (sd, so) paths share one pipeline.
+func TestNormalizeRecordsSoftDeleteOneBatch(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	req := &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{},
+		SoftDeleteColName: "del", SyncedAtColName: "at",
+	}
+	for i, ac := range applyCases {
+		if ac.soft {
+			setupApplyCase(t, c, job, ac, 1+100*i)
+			req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+		}
+	}
+	_, err := c.NormalizeRecords(t.Context(), req)
+	require.NoError(t, err)
+	for _, ac := range applyCases {
+		if ac.soft {
+			t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+		}
+	}
+}
+
+// TestNormalizeRecordsSeveralBatches normalizes batches 1 and 2 in one call, where batch 2 changes what batch 1
+// wrote. The source order DO block is the same text in both batches, so pgx reuses it and only the batch ID
+// setting tells it which batch to apply.
+func TestNormalizeRecordsSeveralBatches(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	// source order path: batch 1 moves the row 1→2, batch 2 moves it 2→3
+	mv := applyCase{
+		table: "mv", ddl: "create table mv(id int primary key, v text); insert into mv values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "3:c",
+	}
+	// plain MERGE path: batch 1 inserts, batch 2 updates with big unchanged TOAST and inserts another row
+	mg := applyCase{
+		table: "mg", ddl: "create table mg(id int primary key, v text, big text not null)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}, {"big", "text"}}, expect: "1:b:BIG 2:c:B2",
+	}
+	for _, ac := range []applyCase{mv, mg} {
+		_, err := c.conn.Exec(t.Context(), ac.ddl)
+		require.NoError(t, err)
+	}
+	insertRaw(t, c, job, "mv", 1, 1, []string{`1|{"id":"2","v":"b"}|{"id":"1","v":null}|`})
+	insertRaw(t, c, job, "mg", 1, 10, []string{`0|{"id":"1","v":"a","big":"BIG"}|{}|`})
+	insertRaw(t, c, job, "mv", 2, 20, []string{`1|{"id":"3","v":"c"}|{"id":"2","v":null}|`})
+	insertRaw(t, c, job, "mg", 2, 30, []string{`1|{"id":"1","v":"b"}|{}|big`, `0|{"id":"2","v":"c","big":"B2"}|{}|`})
+
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 2,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".mv": applySchema(mv), job + ".mg": applySchema(mg)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, mv)
+	checkApplyCase(t, c, job, mg)
+	normalized, err := c.GetLastNormalizeBatchID(t.Context(), job)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), normalized)
+}
+
+// TestNormalizeRecordsUnmappedTable skips a table that has changes in the batch but isn't in the mirror's
+// table mapping, and applies the rest.
+func TestNormalizeRecordsUnmappedTable(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	ok := applyCase{
+		table: "ok", ddl: "create table ok(id int primary key, v text)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{`0|{"id":"1","v":"a"}|{}|`}, expect: "1:a",
+	}
+	setupApplyCase(t, c, job, ok, 1)
+	insertRaw(t, c, job, "unmapped", 1, 10, []string{`0|{"id":"1","v":"a"}|{}|`})
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".ok": applySchema(ok)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, ok)
+}
+
+// TestNormalizeRecordsErrorTable checks that an error in a batch of several tables names the table that failed,
+// not the first one (#5073), and that the batch is rolled back. e1 and e3 apply fine, e2 fails.
+func TestNormalizeRecordsErrorTable(t *testing.T) {
+	c := newApplyConnector(t)
+	good := func(table string) applyCase {
+		return applyCase{
+			table: table, ddl: fmt.Sprintf("create table %s(id int primary key, v text); insert into %s values (1,'a')", table, table),
+			keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+			raw: []string{`1|{"id":"1","v":"b"}|{}|`}, expect: "1:a",
+		}
+	}
+	cols := [][2]string{{"id", "int4"}, {"v", "text"}}
+	withMissing := append(slices.Clone(cols), [2]string{"missing", "text"})
+	for _, bad := range []struct {
+		name string
+		ac   applyCase
+	}{
+		// the mapping has a column the destination lacks, so preparing e2's MERGE fails before any statement runs
+		{"prepare", applyCase{
+			ddl: "create table e2(id int primary key, v text)", keys: []string{"id"},
+			cols: withMissing, raw: []string{`0|{"id":"1","v":"a","missing":"m"}|{}|`},
+		}},
+		// e2's MERGE runs after other statements and violates NOT NULL
+		{"not null", applyCase{
+			ddl: "create table e2(id int primary key, v text not null)", keys: []string{"id"},
+			cols: cols, raw: []string{`0|{"id":"1","v":null}|{}|`},
+		}},
+		// e2 is in the mapping but doesn't exist on the destination
+		{"no table", applyCase{ddl: "select", keys: []string{"id"}, cols: cols, raw: []string{`0|{"id":"1","v":"a"}|{}|`}}},
+		// e2 applies in source order (its key moves), and its DO block fails on the missing column only when it runs
+		{"source order", applyCase{
+			ddl: "create table e2(id int primary key, v text); insert into e2 values (1,'a')", keys: []string{"id"},
+			cols: withMissing, raw: []string{`1|{"id":"2","v":"a","missing":"m"}|{"id":"1","v":null,"missing":null}|`},
+		}},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			job := setupApplyJob(t, c)
+			bad.ac.table = "e2"
+			req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
+			for i, ac := range []applyCase{good("e1"), bad.ac, good("e3")} {
+				setupApplyCase(t, c, job, ac, 1+100*i)
+				req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+			}
+			_, err := c.NormalizeRecords(t.Context(), req)
+			require.ErrorContains(t, err, "error executing normalize statement for table "+job+".e2:")
+			// the batch is rolled back
+			checkApplyCase(t, c, job, good("e1"))
+			checkApplyCase(t, c, job, good("e3"))
+			normalized, err := c.GetLastNormalizeBatchID(t.Context(), job)
+			require.NoError(t, err)
+			require.Equal(t, int64(0), normalized)
+		})
+	}
 }
 
 func TestNormalizeThroughput(t *testing.T) {
