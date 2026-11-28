@@ -316,12 +316,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		}
 		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
 
-		destinationTableNames, err := c.getDistinctTableNamesInBatch(
-			ctx, req.FlowJobName, batchID, req.TableNameSchemaMapping)
-		if err != nil {
-			return model.NormalizeResponse{}, err
-		}
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, destinationTableNames, &normalizeStmtGen)
+		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
@@ -410,51 +405,6 @@ func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables
 		return nil, fmt.Errorf("failed to scan identity columns of destination tables: %w", err)
 	}
 	return result, nil
-}
-
-func (c *PostgresConnector) normalizeBatch(
-	ctx context.Context,
-	batchID int64,
-	req *model.NormalizeRecordsRequest,
-	destinationTableNames []string,
-	normalizeStmtGen *normalizeStmtGenerator,
-) (int, error) {
-	tx, err := c.conn.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("error starting transaction for normalizing records: %w", err)
-	}
-	defer shared.RollbackTx(tx, c.logger)
-
-	for _, tableName := range destinationTableNames {
-		if schema, ok := normalizeStmtGen.tableSchemaMapping[tableName]; ok && schema.System == protos.TypeSystem_PG {
-			if _, err := tx.Exec(ctx, setSessionReplicaRoleSQL); err != nil {
-				return 0, fmt.Errorf("failed to set session_replication_role to replica: %w", err)
-			}
-			break
-		}
-	}
-
-	totalRowsAffected := 0
-	for _, table := range destinationTableNames {
-		rows, err := c.normalizeTable(ctx, tx, batchID, table, normalizeStmtGen)
-		if err != nil {
-			c.logger.Error("error executing normalize statement",
-				slog.Int64("batchID", batchID), slog.String("destinationTableName", table), slog.Any("error", err))
-			return 0, fmt.Errorf("error executing normalize statement for table %s: %w", table, err)
-		}
-		totalRowsAffected += rows
-	}
-
-	if _, err := tx.Exec(ctx, fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier),
-		batchID, req.FlowJobName); err != nil {
-		return 0, fmt.Errorf("failed to update metadata for NormalizeTables: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("failed to commit normalize transaction: %w", err)
-	}
-
-	return totalRowsAffected, nil
 }
 
 // CreateRawTable creates a raw table, implementing the Connector interface.

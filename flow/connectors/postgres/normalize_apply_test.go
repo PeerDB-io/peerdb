@@ -4,8 +4,12 @@ package connpostgres
 
 import (
 	"fmt"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -16,13 +20,18 @@ import (
 )
 
 type applyCase struct {
-	table  string
-	ddl    string
-	full   bool
+	table string
+	ddl   string
+	soft  bool
+	full  bool
+	// noKeys leaves the schema without primary key columns, instead of using every column when keys is nil
+	noKeys bool
 	keys   []string
 	cols   [][2]string
 	raw    []string
 	expect string
+	// deleted is id:del:(at is set) for every row, for soft delete cases
+	deleted string
 }
 
 func applySchema(c applyCase) *protos.TableSchema {
@@ -31,7 +40,7 @@ func applySchema(c applyCase) *protos.TableSchema {
 		fields = append(fields, &protos.FieldDescription{Name: col[0], Type: col[1], TypeModifier: -1})
 	}
 	keys := c.keys
-	if keys == nil {
+	if keys == nil && !c.noKeys {
 		for _, col := range c.cols {
 			keys = append(keys, col[0])
 		}
@@ -42,14 +51,230 @@ func applySchema(c applyCase) *protos.TableSchema {
 	}
 }
 
+//nolint:lll // raw change fixtures read best one record per line
 var applyCases = []applyCase{
 	{
-		table: "ida",
-		ddl: "create table ida(id int generated always as identity primary key, " +
-			"n int generated always as identity (maxvalue 5 cycle) unique, v text)",
+		table: "sw", ddl: "create table sw(id int primary key, code text not null unique); insert into sw values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b 2:a",
+	},
+	{
+		table: "sh", ddl: "create table sh(id int primary key, pos int not null unique); insert into sh values (1,1),(2,2),(3,3)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"pos", "int4"}},
+		raw: []string{
+			`1|{"id":"1","pos":"-1"}|{}|`, `1|{"id":"2","pos":"-2"}|{}|`, `1|{"id":"3","pos":"-3"}|{}|`,
+			`1|{"id":"1","pos":"2"}|{}|`, `1|{"id":"2","pos":"3"}|{}|`, `1|{"id":"3","pos":"4"}|{}|`,
+		},
+		expect: "1:2 2:3 3:4",
+	},
+	{
+		table: "bk", ddl: "create table bk(id int primary key, room int, during int4range, exclude using gist (room with =, during with &&)); " +
+			"insert into bk values (1,1,'[1,2)'),(2,1,'[2,3)')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"room", "int4"}, {"during", "int4range"}},
+		raw: []string{
+			`1|{"id":"1","room":"1","during":"[10,11)"}|{}|`, `1|{"id":"2","room":"1","during":"[1,2)"}|{}|`,
+			`1|{"id":"1","room":"1","during":"[2,3)"}|{}|`,
+		},
+		expect: "1:1:[2,3) 2:1:[1,2)",
+	},
+	{
+		table: "pm", ddl: "create table pm(id int primary key, big text not null, s int); insert into pm values (1, 'BIG', 1), (2, 'y', 2)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"big", "text"}, {"s", "int4"}},
+		raw:    []string{`1|{"id":"1001","s":"5"}|{"id":"1","big":null,"s":null}|big`, `1|{"id":"2","big":"z","s":"7"}|{}|`},
+		expect: "1001:BIG:5 2:z:7",
+	},
+	{
+		table: "pk", ddl: "create table pk(id int primary key, name text unique); insert into pk values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"name", "text"}},
+		raw: []string{
+			`1|{"id":"10","name":"a"}|{"id":"1","name":null}|`, `1|{"id":"1","name":"b"}|{"id":"2","name":null}|`,
+			`2|{"id":"10","name":null}|{"id":"10","name":null}|`,
+		},
+		expect: "1:b",
+	},
+	{
+		table: "np", ddl: "create table np(a int, b text, f float8); insert into np values (1,'x',1),(1,'x',1),(2,null,2),(3,'z','NaN')",
+		full: true, cols: [][2]string{{"a", "int4"}, {"b", "text"}, {"f", "float8"}},
+		raw: []string{
+			`2|{"a":"1","b":"x","f":"1"}|{"a":"1","b":"x","f":"1"}|`,
+			`1|{"a":"2","b":"y","f":"2"}|{"a":"2","b":null,"f":"2"}|`, `1|{"a":"3","b":"z","f":"-3"}|{"a":"3","b":"z","f":"NaN"}|`,
+			`0|{"a":"4","b":"w","f":"4"}|{}|`, `0|{"a":"4","b":"w","f":"4"}|{}|`,
+		},
+		expect: "1:x:1 2:y:2 3:z:-3 4:w:4 4:w:4",
+	},
+	{
+		table: "nk", ddl: "create table nk(a int, b text); alter table nk replica identity full; insert into nk values (1,'x'),(2,'y')",
+		full: true, noKeys: true, cols: [][2]string{{"a", "int4"}, {"b", "text"}},
+		raw:    []string{`2|{"a":"1","b":"x"}|{"a":"1","b":"x"}|`, `1|{"a":"2","b":"z"}|{"a":"2","b":"y"}|`, `0|{"a":"3","b":"w"}|{}|`},
+		expect: "2:z 3:w",
+	},
+	{
+		table: "nj", ddl: "create table nj(j json, p point, x xml); insert into nj values ('{\"a\": 1}', '(1,2)', '<a/>'), ('{\"a\": 1}', '(1,2)', '<a/>')",
+		full: true, cols: [][2]string{{"j", "json"}, {"p", "point"}, {"x", "xml"}},
+		raw: []string{
+			`1|{"j":"{\"a\": 2}","p":"(1,2)","x":"<a/>"}|{"j":"{\"a\": 1}","p":"(1,2)","x":"<a/>"}|`,
+			`2|{"j":"{\"a\": 1}","p":"(1,2)","x":"<a/>"}|{"j":"{\"a\": 1}","p":"(1,2)","x":"<a/>"}|`,
+		},
+		expect: `{"a": 2}:(1,2):<a/>`,
+	},
+	{
+		table: "ri", ddl: "create table ri(id int primary key, u int not null unique, v text); insert into ri values (1,10,'a'),(2,20,'b'),(3,30,'c')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"u", "int4"}, {"v", "text"}},
+		raw: []string{
+			`2|{"id":null,"u":"20","v":null}|{"id":null,"u":"20","v":null}|`,
+			`1|{"id":"3","u":"31","v":"c"}|{"id":null,"u":"30","v":null}|`,
+		},
+		expect: "1:10:a 3:31:c",
+	},
+	{
+		table: "cmp", ddl: "create type cmp_t as (a int, b text); create table cmp(id int primary key, c cmp_t, cs cmp_t[], big text not null)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"c", "cmp_t"}, {"cs", "_cmp_t"}, {"big", "text"}},
+		raw:    []string{`0|{"id":"1","c":"(1,x)","cs":"{\"(2,y)\"}","big":"B"}|{}|`, `1|{"id":"7","c":"(3,z)","cs":"{}"}|{"id":"1","c":null,"cs":null,"big":null}|big`},
+		expect: `7:(3,z):{}:B`,
+	},
+	{
+		table: "ida", ddl: "create table ida(id int generated always as identity primary key, n int generated always as identity (maxvalue 5 cycle) unique, v text)",
 		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"n", "int4"}, {"v", "text"}},
 		raw:    []string{`0|{"id":"1000","n":"3","v":"x"}|{}|`, `1|{"id":"1000","n":"3","v":"y"}|{}|`},
 		expect: "1000:3:y",
+	},
+	{
+		table: "nm", ddl: "create table nm(id int primary key, _peerdb_record_type int, _peerdb_rank int, r int)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"_peerdb_record_type", "int4"}, {"_peerdb_rank", "int4"}, {"r", "int4"}},
+		raw:    []string{`0|{"id":"1","_peerdb_record_type":"7","_peerdb_rank":"8","r":"9"}|{}|`, `0|{"id":"2","_peerdb_record_type":"7","_peerdb_rank":"8","r":"9"}|{}|`, `2|{"id":"2","_peerdb_record_type":null,"_peerdb_rank":null,"r":null}|{"id":"2"}|`},
+		expect: "1:7:8:9",
+	},
+	{
+		table: "sd", ddl: "create table sd(id int primary key, v text, del bool, at timestamptz); insert into sd values (1,'a',false,null),(2,'b',false,null)",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|`, `2|{"id":"3","v":null}|{"id":"3","v":null}|`},
+		expect: "10:a 2:b 3:", deleted: "2:true:true 3:true:true 10:false:true",
+	},
+	{
+		table: "hot", ddl: "create table hot(id int primary key, v int); insert into hot values (1,0),(2,0)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "int4"}},
+		raw: []string{
+			`1|{"id":"1","v":"1"}|{}|`, `1|{"id":"1","v":"2"}|{}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|`,
+			`0|{"id":"2","v":"5"}|{}|`, `0|{"id":"3","v":"6"}|{}|`,
+		},
+		expect: "1:2 2:5 3:6",
+	},
+	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
+	// and an insert then update whose TOAST value the pull side backfilled from the insert
+	{
+		table: "tm", ddl: "create table tm(id int primary key, big text not null, big2 text, s int); insert into tm values (1,'B1','C1',1),(2,'B2','C2',2),(3,'B3','C3',3)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"big", "text"}, {"big2", "text"}, {"s", "int4"}},
+		raw: []string{
+			`1|{"id":"1","big2":"c1","s":"10"}|{}|big`, `1|{"id":"2","big":"b2","big2":"c2","s":"20"}|{}|`, `1|{"id":"3","s":"30"}|{}|big,big2`,
+			`0|{"id":"4","big":"b4","big2":"c4","s":"4"}|{}|`, `1|{"id":"4","big":"b4","big2":"c4","s":"40"}|{}|`,
+		},
+		expect: "1:B1:c1:10 2:b2:c2:20 3:B3:C3:30 4:b4:c4:40",
+	},
+	// MERGE under a savepoint conflicts on the swap of code, and the source order replay keeps the unchanged TOAST big
+	{
+		table: "tsp", ddl: "create table tsp(id int primary key, code text not null unique, big text not null); insert into tsp values (1,'a','B1'),(2,'b','B2')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}, {"big", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|big`, `1|{"id":"2","code":"a"}|{}|big`, `1|{"id":"1","code":"b"}|{}|big`},
+		expect: "1:b:B1 2:a:B2",
+	},
+	// composite key: one key column moves, then another row moves into the freed key
+	{
+		table: "ck", ddl: "create table ck(a int, b int, v text, primary key (a, b)); insert into ck values (1,1,'x'),(1,2,'y')",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"v", "text"}},
+		raw:    []string{`1|{"a":"1","b":"3","v":"x2"}|{"a":"1","b":"1","v":null}|`, `1|{"a":"1","b":"1","v":"y"}|{"a":"1","b":"2","v":null}|`},
+		expect: "1:1:y 1:3:x2",
+	},
+	// composite key: delete and update on the plain MERGE path
+	{
+		table: "cd", ddl: "create table cd(a int, b int, v text, primary key (a, b)); insert into cd values (1,1,'x'),(1,2,'y'),(2,1,'z')",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"v", "text"}},
+		raw:    []string{`2|{"a":"1","b":"2","v":null}|{"a":"1","b":"2","v":null}|`, `1|{"a":"2","b":"1","v":"z2"}|{}|`},
+		expect: "1:1:x 2:1:z2",
+	},
+	// composite key: swap on a secondary unique index, so the MERGE conflicts and replays
+	{
+		table: "cs", ddl: "create table cs(a int, b int, u int not null unique, primary key (a, b)); insert into cs values (1,1,10),(1,2,20)",
+		keys: []string{"a", "b"}, cols: [][2]string{{"a", "int4"}, {"b", "int4"}, {"u", "int4"}},
+		raw:    []string{`1|{"a":"1","b":"1","u":"0"}|{}|`, `1|{"a":"1","b":"2","u":"10"}|{}|`, `1|{"a":"1","b":"1","u":"20"}|{}|`},
+		expect: "1:1:20 1:2:10",
+	},
+	// key move chains: 2→3 then 1→2 (two rows shifting), and one row moving 5→6→7
+	{
+		table: "ch", ddl: "create table ch(id int primary key, v text); insert into ch values (1,'a'),(2,'b'),(5,'e')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"3","v":"b"}|{"id":"2","v":null}|`, `1|{"id":"2","v":"a"}|{"id":"1","v":null}|`,
+			`1|{"id":"6","v":"e"}|{"id":"5","v":null}|`, `1|{"id":"7","v":"e2"}|{"id":"6","v":null}|`,
+		},
+		expect: "2:a 3:b 7:e2",
+	},
+	// a row moving 1→10 and back to 1, and an insert of key 2 after its row moved away to 20
+	{
+		table: "bf", ddl: "create table bf(id int primary key, v text); insert into bf values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a1"}|{"id":"1","v":null}|`, `1|{"id":"1","v":"a2"}|{"id":"10","v":null}|`,
+			`1|{"id":"20","v":"b"}|{"id":"2","v":null}|`, `0|{"id":"2","v":"new"}|{}|`,
+		},
+		expect: "1:a2 20:b 2:new",
+	},
+	// a deferred unique index isn't checked until commit, so the plain MERGE's swap succeeds
+	{
+		table: "df", ddl: "create table df(id int primary key, code text not null unique deferrable initially deferred); insert into df values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b 2:a",
+	},
+	// a deferrable, initially immediate unique index is checked at the end of the MERGE, so its swap succeeds too
+	{
+		table: "di", ddl: "create table di(id int primary key, code text not null unique deferrable initially immediate); insert into di values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b 2:a",
+	},
+	// a partial unique index conflicts on the swap like a full one, and a row outside it keeps the same code
+	{
+		table: "pu", ddl: "create table pu(id int primary key, code text not null, live bool not null); create unique index on pu(code) where live; " +
+			"insert into pu values (1,'a',true),(2,'b',true),(3,'a',false)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}, {"live", "bool"}},
+		raw:    []string{`1|{"id":"1","code":"tmp","live":"true"}|{}|`, `1|{"id":"2","code":"a","live":"true"}|{}|`, `1|{"id":"1","code":"b","live":"true"}|{}|`},
+		expect: "1:b:true 2:a:true 3:a:false",
+	},
+	// mixed-case table and column names on the plain MERGE path
+	{
+		table: "MixedMerge", ddl: `create table "MixedMerge"("Id" int primary key, "Val" text); insert into "MixedMerge" values (1,'a')`,
+		keys: []string{"Id"}, cols: [][2]string{{"Id", "int4"}, {"Val", "text"}},
+		raw:    []string{`1|{"Id":"1","Val":"b"}|{}|`, `0|{"Id":"2","Val":"c"}|{}|`},
+		expect: "1:b 2:c",
+	},
+	// mixed-case table and column names on the source order path
+	{
+		table: "MixedMove", ddl: `create table "MixedMove"("Id" int primary key, "Val" text); insert into "MixedMove" values (1,'a'),(2,'b')`,
+		keys: []string{"Id"}, cols: [][2]string{{"Id", "int4"}, {"Val", "text"}},
+		raw:    []string{`1|{"Id":"10","Val":"a"}|{"Id":"1","Val":null}|`, `2|{"Id":"2","Val":null}|{"Id":"2","Val":null}|`},
+		expect: "10:a",
+	},
+	// soft delete on the plain MERGE path: a delete the pull side couldn't backfill keeps the row's values,
+	// and an insert then delete in one batch leaves a deleted row
+	{
+		table: "sm", ddl: "create table sm(id int primary key, v text, del bool not null default false, at timestamptz); insert into sm(id, v) values (1,'a'),(2,'b'),(5,'e')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"1","v":"a1"}|{}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|_peerdb_not_backfilled_delete`,
+			`0|{"id":"3","v":"c"}|{}|`, `2|{"id":"3","v":"c"}|{"id":"3","v":"c"}|_peerdb_not_backfilled_delete`, `0|{"id":"4","v":"d"}|{}|`,
+		},
+		expect: "1:a1 2:b 3:c 4:d 5:e", deleted: "1:false:true 2:true:true 3:true:true 4:false:true 5:false:false",
+	},
+	// soft delete on the source order path: a key move, a delete then re-insert of the same key, a delete of a missing row
+	{
+		table: "so", ddl: "create table so(id int primary key, v text, del bool not null default false, at timestamptz); insert into so(id, v) values (1,'a'),(2,'b'),(5,'e')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `2|{"id":"2","v":null}|{"id":"2","v":null}|_peerdb_not_backfilled_delete`,
+			`0|{"id":"2","v":"b2"}|{}|`, `2|{"id":"3","v":null}|{"id":"3","v":null}|_peerdb_not_backfilled_delete`,
+		},
+		expect: "10:a 2:b2 3: 5:e", deleted: "2:false:true 3:true:true 5:false:false 10:false:true",
 	},
 }
 
@@ -58,37 +283,348 @@ func TestNormalizeRecords(t *testing.T) {
 	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
 	require.NoError(t, err)
 	defer c.Close()
+	_, err = c.conn.Exec(ctx, "create extension if not exists btree_gist")
+	require.NoError(t, err)
 	require.NoError(t, c.SetupMetadataTables(ctx))
 	for _, ac := range applyCases {
 		t.Run(ac.table, func(t *testing.T) {
-			job := "apply_" + strings.ToLower(common.RandomString(8))
-			name := job + "." + ac.table
-			_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job})
-			require.NoError(t, err)
-			_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
-			require.NoError(t, err)
-			_, err = c.conn.Exec(ctx, fmt.Sprintf("create schema %s; set search_path = %s, public; %s", job, job, ac.ddl))
-			require.NoError(t, err)
-			for i, r := range ac.raw {
-				f := strings.SplitN(r, "|", 4)
-				_, err := c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.%s values (gen_random_uuid(), $1, $2, $3, $4::text::int, $5, 1, $6)`,
-					c.metadataSchema, getRawTableIdentifier(job)), i+1, name, f[1], f[0], f[2], f[3])
-				require.NoError(t, err)
-			}
-			_, err = c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+			job := setupApplyJob(t, c)
+			setupApplyCase(t, c, job, ac, 1)
+			req := &model.NormalizeRecordsRequest{
 				FlowJobName: job, SyncBatchID: 1,
-				TableNameSchemaMapping: map[string]*protos.TableSchema{name: applySchema(ac)},
-			})
-			require.NoError(t, err)
-			cols := make([]string, 0, len(ac.cols))
-			for _, col := range ac.cols {
-				cols = append(cols, fmt.Sprintf("coalesce(%s::text, '')", col[0]))
+				TableNameSchemaMapping: map[string]*protos.TableSchema{job + "." + ac.table: applySchema(ac)},
 			}
-			row := strings.Join(cols, "||':'||")
-			var got string
-			require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf("select coalesce(string_agg(%s, ' ' order by %s), '') from %s",
-				row, row, name)).Scan(&got))
-			require.Equal(t, ac.expect, got)
+			if ac.soft {
+				req.SoftDeleteColName, req.SyncedAtColName = "del", "at"
+			}
+			_, err := c.NormalizeRecords(ctx, req)
+			require.NoError(t, err)
+			checkApplyCase(t, c, job, ac)
 		})
+	}
+}
+
+// TestNormalizeRecordsOneBatch applies every case in one batch, so their statements share one pipeline,
+// including MERGEs that conflict in the middle of it and replay in source order.
+func TestNormalizeRecordsOneBatch(t *testing.T) {
+	ctx := t.Context()
+	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.conn.Exec(ctx, "create extension if not exists btree_gist")
+	require.NoError(t, err)
+	require.NoError(t, c.SetupMetadataTables(ctx))
+
+	job := setupApplyJob(t, c)
+	req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
+	for i, ac := range applyCases {
+		if ac.soft {
+			// soft delete is set for the whole mirror, so it gets its own test case above
+			continue
+		}
+		setupApplyCase(t, c, job, ac, 1+100*i)
+		req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+	}
+	_, err = c.NormalizeRecords(ctx, req)
+	require.NoError(t, err)
+	for _, ac := range applyCases {
+		if !ac.soft {
+			t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+		}
+	}
+}
+
+// TestNormalizeRecordsWithoutMerge applies the conflicting cases with the UPSERT and DELETE that stand in for
+// MERGE before Postgres 15, which must replay in source order when they conflict, as the MERGE does.
+func TestNormalizeRecordsWithoutMerge(t *testing.T) {
+	ctx := t.Context()
+	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.conn.Exec(ctx, "create extension if not exists btree_gist")
+	require.NoError(t, err)
+	require.NoError(t, c.SetupMetadataTables(ctx))
+
+	job := setupApplyJob(t, c)
+	req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
+	var cases []applyCase
+	for i, ac := range applyCases {
+		if ac.table == "sw" || ac.table == "sh" || ac.table == "bk" {
+			setupApplyCase(t, c, job, ac, 1+100*i)
+			req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+			cases = append(cases, ac)
+		}
+	}
+	gen := &normalizeStmtGenerator{
+		Logger:             c.logger,
+		rawTableName:       getRawTableIdentifier(job),
+		tableSchemaMapping: req.TableNameSchemaMapping,
+		peerdbCols:         &protos.PeerDBColumns{},
+		supportsMerge:      false,
+		metadataSchema:     c.metadataSchema,
+	}
+	gen.unchangedToastColumnsMap, err = c.getTableNametoUnchangedCols(ctx, job, 1)
+	require.NoError(t, err)
+	_, err = c.normalizeBatch(ctx, 1, req, gen)
+	require.NoError(t, err)
+	for _, ac := range cases {
+		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+	}
+}
+
+// setupApplyJob creates a mirror with a raw table and a schema named after it, and returns its name.
+func setupApplyJob(t *testing.T, c *PostgresConnector) string {
+	t.Helper()
+	ctx := t.Context()
+	job := "apply_" + strings.ToLower(common.RandomString(8))
+	_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job})
+	require.NoError(t, err)
+	_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
+	require.NoError(t, err)
+	// the search path stays on the job's schema, where the cases' unqualified types (cmp_t) resolve
+	_, err = c.conn.Exec(ctx, fmt.Sprintf("create schema %s; set search_path = %s, public", job, job))
+	require.NoError(t, err)
+	return job
+}
+
+// setupApplyCase creates the case's table in the job's schema and adds its changes to batch 1 of the raw
+// table, with timestamps from firstTimestamp on.
+func setupApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase, firstTimestamp int) {
+	t.Helper()
+	_, err := c.conn.Exec(t.Context(), ac.ddl)
+	require.NoError(t, err)
+	insertRaw(t, c, job, ac.table, 1, firstTimestamp, ac.raw)
+}
+
+// insertRaw adds changes for the job's table to batch batchID of the raw table, with timestamps from firstTimestamp on.
+func insertRaw(t *testing.T, c *PostgresConnector, job string, table string, batchID int64, firstTimestamp int, raw []string) {
+	t.Helper()
+	for i, r := range raw {
+		f := strings.SplitN(r, "|", 4)
+		_, err := c.conn.Exec(t.Context(), fmt.Sprintf(`insert into %s.%s values (gen_random_uuid(), $1, $2, $3, $4::text::int, $5, $6, $7)`,
+			c.metadataSchema, getRawTableIdentifier(job)), firstTimestamp+i, job+"."+table, f[1], f[0], f[2], batchID, f[3])
+		require.NoError(t, err)
+	}
+}
+
+// checkApplyCase checks that the case's table has the rows it expects.
+func checkApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase) {
+	t.Helper()
+	ctx := t.Context()
+	parsed, err := common.ParseTableIdentifier(job + "." + ac.table)
+	require.NoError(t, err)
+	name := parsed.String()
+	if ac.soft {
+		var deleted string
+		require.NoError(t, c.conn.QueryRow(ctx,
+			"select string_agg(id || ':' || del || ':' || (at is not null), ' ' order by id) from "+name).Scan(&deleted))
+		require.Equal(t, ac.deleted, deleted)
+	}
+	cols := make([]string, 0, len(ac.cols))
+	for _, col := range ac.cols {
+		cols = append(cols, fmt.Sprintf("coalesce(%s::text, '')", common.QuoteIdentifier(col[0])))
+	}
+	row := strings.Join(cols, "||':'||")
+	var got string
+	require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf("select coalesce(string_agg(%s, ' ' order by %s), '') from %s",
+		row, row, name)).Scan(&got))
+	require.Equal(t, ac.expect, got)
+}
+
+// newApplyConnector connects to the catalog Postgres and sets up the metadata tables.
+func newApplyConnector(t *testing.T) *PostgresConnector {
+	t.Helper()
+	ctx := t.Context()
+	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	require.NoError(t, err)
+	t.Cleanup(func() { c.Close() })
+	require.NoError(t, c.SetupMetadataTables(ctx))
+	return c
+}
+
+// TestNormalizeRecordsSoftDeleteOneBatch applies every soft delete case in one batch, as soft delete is set for
+// the whole mirror: the plain MERGE (sm) and source order (sd, so) paths share one pipeline.
+func TestNormalizeRecordsSoftDeleteOneBatch(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	req := &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{},
+		SoftDeleteColName: "del", SyncedAtColName: "at",
+	}
+	for i, ac := range applyCases {
+		if ac.soft {
+			setupApplyCase(t, c, job, ac, 1+100*i)
+			req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+		}
+	}
+	_, err := c.NormalizeRecords(t.Context(), req)
+	require.NoError(t, err)
+	for _, ac := range applyCases {
+		if ac.soft {
+			t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+		}
+	}
+}
+
+// TestNormalizeRecordsSeveralBatches normalizes batches 1 and 2 in one call, where batch 2 changes what batch 1
+// wrote. The source order DO block is the same text in both batches, so pgx reuses it and only the batch ID
+// setting tells it which batch to apply.
+func TestNormalizeRecordsSeveralBatches(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	// source order path: batch 1 moves the row 1→2, batch 2 moves it 2→3
+	mv := applyCase{
+		table: "mv", ddl: "create table mv(id int primary key, v text); insert into mv values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "3:c",
+	}
+	// plain MERGE path: batch 1 inserts, batch 2 updates with big unchanged TOAST and inserts another row
+	mg := applyCase{
+		table: "mg", ddl: "create table mg(id int primary key, v text, big text not null)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}, {"big", "text"}}, expect: "1:b:BIG 2:c:B2",
+	}
+	for _, ac := range []applyCase{mv, mg} {
+		_, err := c.conn.Exec(t.Context(), ac.ddl)
+		require.NoError(t, err)
+	}
+	insertRaw(t, c, job, "mv", 1, 1, []string{`1|{"id":"2","v":"b"}|{"id":"1","v":null}|`})
+	insertRaw(t, c, job, "mg", 1, 10, []string{`0|{"id":"1","v":"a","big":"BIG"}|{}|`})
+	insertRaw(t, c, job, "mv", 2, 20, []string{`1|{"id":"3","v":"c"}|{"id":"2","v":null}|`})
+	insertRaw(t, c, job, "mg", 2, 30, []string{`1|{"id":"1","v":"b"}|{}|big`, `0|{"id":"2","v":"c","big":"B2"}|{}|`})
+
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 2,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".mv": applySchema(mv), job + ".mg": applySchema(mg)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, mv)
+	checkApplyCase(t, c, job, mg)
+	normalized, err := c.GetLastNormalizeBatchID(t.Context(), job)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), normalized)
+}
+
+// TestNormalizeRecordsUnmappedTable skips a table that has changes in the batch but isn't in the mirror's
+// table mapping, and applies the rest.
+func TestNormalizeRecordsUnmappedTable(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	ok := applyCase{
+		table: "ok", ddl: "create table ok(id int primary key, v text)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{`0|{"id":"1","v":"a"}|{}|`}, expect: "1:a",
+	}
+	setupApplyCase(t, c, job, ok, 1)
+	insertRaw(t, c, job, "unmapped", 1, 10, []string{`0|{"id":"1","v":"a"}|{}|`})
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".ok": applySchema(ok)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, ok)
+}
+
+// TestNormalizeRecordsErrorTable checks that an error in a batch of several tables names the table that failed,
+// not the first one (#5073), and that the batch is rolled back. e1 and e3 apply fine, e2 fails.
+func TestNormalizeRecordsErrorTable(t *testing.T) {
+	c := newApplyConnector(t)
+	good := func(table string) applyCase {
+		return applyCase{
+			table: table, ddl: fmt.Sprintf("create table %s(id int primary key, v text); insert into %s values (1,'a')", table, table),
+			keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+			raw: []string{`1|{"id":"1","v":"b"}|{}|`}, expect: "1:a",
+		}
+	}
+	cols := [][2]string{{"id", "int4"}, {"v", "text"}}
+	withMissing := append(slices.Clone(cols), [2]string{"missing", "text"})
+	for _, bad := range []struct {
+		name string
+		ac   applyCase
+	}{
+		// the mapping has a column the destination lacks, so preparing e2's MERGE fails before any statement runs
+		{"prepare", applyCase{
+			ddl: "create table e2(id int primary key, v text)", keys: []string{"id"},
+			cols: withMissing, raw: []string{`0|{"id":"1","v":"a","missing":"m"}|{}|`},
+		}},
+		// e2's MERGE runs after other statements and violates NOT NULL
+		{"not null", applyCase{
+			ddl: "create table e2(id int primary key, v text not null)", keys: []string{"id"},
+			cols: cols, raw: []string{`0|{"id":"1","v":null}|{}|`},
+		}},
+		// e2 is in the mapping but doesn't exist on the destination
+		{"no table", applyCase{ddl: "select", keys: []string{"id"}, cols: cols, raw: []string{`0|{"id":"1","v":"a"}|{}|`}}},
+		// e2 applies in source order (its key moves), and its DO block fails on the missing column only when it runs
+		{"source order", applyCase{
+			ddl: "create table e2(id int primary key, v text); insert into e2 values (1,'a')", keys: []string{"id"},
+			cols: withMissing, raw: []string{`1|{"id":"2","v":"a","missing":"m"}|{"id":"1","v":null,"missing":null}|`},
+		}},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			job := setupApplyJob(t, c)
+			bad.ac.table = "e2"
+			req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
+			for i, ac := range []applyCase{good("e1"), bad.ac, good("e3")} {
+				setupApplyCase(t, c, job, ac, 1+100*i)
+				req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+			}
+			_, err := c.NormalizeRecords(t.Context(), req)
+			require.ErrorContains(t, err, "error executing normalize statement for table "+job+".e2:")
+			// the batch is rolled back
+			checkApplyCase(t, c, job, good("e1"))
+			checkApplyCase(t, c, job, good("e3"))
+			normalized, err := c.GetLastNormalizeBatchID(t.Context(), job)
+			require.NoError(t, err)
+			require.Equal(t, int64(0), normalized)
+		})
+	}
+}
+
+func TestNormalizeThroughput(t *testing.T) {
+	rows, _ := strconv.Atoi(os.Getenv("PEERDB_APPLY_BENCH_ROWS"))
+	if rows == 0 {
+		t.Skip("set PEERDB_APPLY_BENCH_ROWS")
+	}
+	ctx := t.Context()
+	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	require.NoError(t, err)
+	defer c.Close()
+	require.NoError(t, c.SetupMetadataTables(ctx))
+	for _, shape := range []string{"update", "insert", "pkmove"} {
+		job := "bench_" + strings.ToLower(common.RandomString(8))
+		name := job + ".t"
+		_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job})
+		require.NoError(t, err)
+		_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
+		require.NoError(t, err)
+		_, err = c.conn.Exec(ctx, fmt.Sprintf(`create schema %[1]s;
+			create table %[2]s(id bigint primary key, a int not null, b text, u bigint unique);
+			insert into %[2]s select g, g, md5(g::text), g from generate_series(1, %[3]d) g`, job, name, rows))
+		require.NoError(t, err)
+		key, typ, match := "g", 1, "'{}'::jsonb"
+		switch shape {
+		case "insert":
+			key, typ = "g + $2::int", 0
+		case "pkmove":
+			key, match = "case when g = 1 then -1 else g end", "case when g = 1 then '{\"id\":\"1\"}'::jsonb else '{}' end"
+		}
+		_, err = c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.%s select gen_random_uuid(), g, $1,
+			jsonb_build_object('id', (%s)::text, 'a', (g + 1)::text, 'b', md5(g::text), 'u', (%s)::text), %d, %s, 1, ''
+			from generate_series(1, $2::int) g`, c.metadataSchema, getRawTableIdentifier(job), key, key, typ, match), name, rows)
+		require.NoError(t, err)
+		_, err = c.conn.Exec(ctx, fmt.Sprintf("vacuum analyze %s.%s", c.metadataSchema, getRawTableIdentifier(job)))
+		require.NoError(t, err)
+		start := time.Now()
+		_, err = c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+			FlowJobName: job, SyncBatchID: 1,
+			TableNameSchemaMapping: map[string]*protos.TableSchema{name: {
+				TableIdentifier: name, PrimaryKeyColumns: []string{"id"},
+				System: protos.TypeSystem_PG, Columns: []*protos.FieldDescription{
+					{Name: "id", Type: "int8"},
+					{Name: "a", Type: "int4"},
+					{Name: "b", Type: "text"},
+					{Name: "u", Type: "int8"},
+				},
+			}},
+		})
+		require.NoError(t, err)
+		t.Logf("BENCH shape=%s rows=%d normalize_s=%.2f", shape, rows, time.Since(start).Seconds())
 	}
 }
