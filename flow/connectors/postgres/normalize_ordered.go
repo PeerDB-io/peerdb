@@ -12,7 +12,44 @@ import (
 // generateOrderedStatement returns a DO block that applies the batch's raw rows for dstTable one at a time,
 // in source (_peerdb_timestamp) order, like the logical replication apply worker: updates and deletes match
 // the old key (or the whole old row), and an update that finds no row upserts on its new key.
-func (n *normalizeStmtGenerator) generateOrderedStatement(dstTable string, batchID int64) string {
+func (n *normalizeStmtGenerator) generateOrderedStatement(dstTable string) string {
+	return doBlock("#variable_conflict use_column\n" + n.orderedBlock(dstTable))
+}
+
+// generateMergeOrReplayStatement returns a DO block that runs the table's MERGE (before Postgres 15, the UPSERT and
+// DELETE that stand in for it) and, if that hits a unique or exclusion violation, replays the batch's changes in
+// source order instead, as generateOrderedStatement does. The exception block is a savepoint the server keeps: it
+// undoes the MERGE before the replay, without a round trip to the client.
+//
+// Another unique/exclusion index can reject the MERGE's batch-final rows even though the source got there through
+// valid intermediate states (e.g. swapping two values); replaying the changes in order reaches the same final state.
+func (n *normalizeStmtGenerator) generateMergeOrReplayStatement(dstTable string) string {
+	statements := n.generateNormalizeStatements(dstTable)
+	executes := make([]string, 0, len(statements))
+	for _, sql := range statements {
+		// the statements take the batch ID as $1 and the table as $2
+		executes = append(executes, fmt.Sprintf("EXECUTE %s USING current_setting('%s')::bigint, %s::text;",
+			utils.QuoteLiteral(sql), normalizeBatchIDSetting, utils.QuoteLiteral(dstTable)))
+	}
+	return doBlock(fmt.Sprintf(`#variable_conflict use_column
+BEGIN
+%s
+EXCEPTION WHEN unique_violation OR exclusion_violation THEN
+%s;
+END`, strings.Join(executes, "\n"), n.orderedBlock(dstTable)))
+}
+
+// doBlock returns a DO statement running the PL/pgSQL code, dollar-quoted with a tag that doesn't occur in it.
+func doBlock(code string) string {
+	tag := "$_peerdb_apply$"
+	for strings.Contains(code, tag) {
+		tag = "$_" + tag[1:]
+	}
+	return "DO " + tag + code + tag
+}
+
+// orderedBlock returns the PL/pgSQL block that generateOrderedStatement runs.
+func (n *normalizeStmtGenerator) orderedBlock(dstTable string) string {
 	schema, d := n.tableSchemaMapping[dstTable], n.dst[dstTable]
 	parsed, _ := common.ParseTableIdentifier(dstTable)
 	table := parsed.String()
@@ -128,21 +165,14 @@ func (n *normalizeStmtGenerator) generateOrderedStatement(dstTable string, batch
 			insert("FALSE", match("x", "n")), update(match("dst", "n")))
 	}
 	// The <<_peerdb_apply>> label lets the loop variable be written _peerdb_apply.r.<field>, and
-	// #variable_conflict use_column resolves any other ambiguous name to a table column,
-	// so a user column named like the variable (e.g. r) can't be mistaken for it.
+	// #variable_conflict use_column (see generateOrderedStatement) resolves any other ambiguous name to a table
+	// column, so a user column named like the variable (e.g. r) can't be mistaken for it.
 	// o reads _peerdb_data || _peerdb_match_data: the old value where the old tuple has one, else the new one.
-	block := fmt.Sprintf(`#variable_conflict use_column
-<<_peerdb_apply>> DECLARE r record; BEGIN
+	return fmt.Sprintf(`<<_peerdb_apply>> DECLARE r record; BEGIN
 FOR r IN SELECT %s FROM %s.%s x, jsonb_to_record(x._peerdb_data) n(%s),
 jsonb_to_record(x._peerdb_data || coalesce(x._peerdb_match_data, '{}')) o(%s)
-WHERE x._peerdb_batch_id = %d AND x._peerdb_destination_table_name = %s ORDER BY x._peerdb_timestamp
+WHERE x._peerdb_batch_id = current_setting('%s')::bigint AND x._peerdb_destination_table_name = %s ORDER BY x._peerdb_timestamp
 LOOP %s END LOOP; END`, strings.Join(sel, ","),
 		n.metadataSchema, n.rawTableName, strings.Join(newDefs, ","), strings.Join(oldDefs, ","),
-		batchID, utils.QuoteLiteral(dstTable), body)
-	// dollar-quote the block with a tag that doesn't occur inside it
-	tag := "$_peerdb_apply$"
-	for strings.Contains(block, tag) {
-		tag = "$_" + tag[1:]
-	}
-	return "DO " + tag + block + tag
+		normalizeBatchIDSetting, utils.QuoteLiteral(dstTable), body)
 }

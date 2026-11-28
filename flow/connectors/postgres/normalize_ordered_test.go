@@ -87,7 +87,7 @@ func TestGenerateOrderedStatement(t *testing.T) {
 				alwaysIdentityColumns:    map[string][]string{table: tc.alwaysI},
 				dst:                      map[string]destinationTableIndexInfo{table: tc.dst},
 			}
-			stmt := gen.generateOrderedStatement(table, 7)
+			stmt := gen.generateOrderedStatement(table)
 			got := formatOrderedStatement(stmt)
 			require.Equal(t, strings.Join(strings.Fields(stmt), " "), strings.Join(strings.Fields(got), " "),
 				"formatting must only change whitespace")
@@ -142,4 +142,34 @@ func formatOrderedStatement(stmt string) string {
 	}
 	b.WriteString("END LOOP;" + tail + "\n")
 	return b.String()
+}
+
+// TestGenerateMergeOrReplayStatement keeps testdata/ordered/merge_or_replay.sql, the reviewable form of the DO
+// block for a table with another unique index: its MERGE, and the source order replay if the MERGE conflicts.
+func TestGenerateMergeOrReplayStatement(t *testing.T) {
+	const table = "public.t"
+	schema := &protos.TableSchema{
+		TableIdentifier: table, System: protos.TypeSystem_PG, PrimaryKeyColumns: []string{"id"},
+		Columns: []*protos.FieldDescription{
+			{Name: "id", Type: "int4", TypeModifier: -1},
+			{Name: "code", Type: "text", TypeModifier: -1},
+		},
+	}
+	gen := normalizeStmtGenerator{
+		rawTableName:       "_peerdb_raw_mirror",
+		metadataSchema:     "_peerdb_internal",
+		peerdbCols:         &protos.PeerDBColumns{},
+		supportsMerge:      true,
+		tableSchemaMapping: map[string]*protos.TableSchema{table: schema},
+		dst:                map[string]destinationTableIndexInfo{table: {isPrimaryKeyUnique: true, hasSecondaryUniqueIndex: true}},
+	}
+	got := gen.generateMergeOrReplayStatement(table) + "\n"
+
+	path := filepath.Join("testdata", "ordered", "merge_or_replay.sql")
+	if *updateGolden {
+		require.NoError(t, os.WriteFile(path, []byte(got), 0o600))
+	}
+	want, err := os.ReadFile(path)
+	require.NoError(t, err, "run with -update to create the golden file")
+	require.Equal(t, string(want), got)
 }
