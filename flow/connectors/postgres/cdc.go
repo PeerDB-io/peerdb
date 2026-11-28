@@ -1305,12 +1305,18 @@ func processUpdateMessage[Items model.Items](
 	   and only the old tuple does. So we can backfill the new tuple with the unchanged columns from the old tuple.
 	   Otherwise, _peerdb_unchanged_toast_columns is set correctly and we fallback to normal unchanged TOAST handling in normalize,
 	   but this doesn't work in connectors where we don't do unchanged TOAST handling in normalize.
+
+	   Only a full old tuple (replica identity full) has the row's values. When an update changes the replica identity,
+	   the old tuple has only the identity columns, and every other column is null in it: backfilling from it would
+	   replace an unchanged TOAST value with null.
 	*/
-	backfilledCols := newItems.UpdateIfNotExists(oldItems)
-	for _, col := range backfilledCols {
-		delete(unchangedToastColumns, col)
-		// we only use _peerdb_data anyway, remove for space optimization
-		oldItems.DeleteColName(col)
+	if msg.OldTupleType == pglogrepl.UpdateMessageTupleTypeOld {
+		backfilledCols := newItems.UpdateIfNotExists(oldItems)
+		for _, col := range backfilledCols {
+			delete(unchangedToastColumns, col)
+			// we only use _peerdb_data anyway, remove for space optimization
+			oldItems.DeleteColName(col)
+		}
 	}
 
 	return &model.UpdateRecord[Items]{
