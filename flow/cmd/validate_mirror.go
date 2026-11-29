@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddlhooks"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -107,6 +108,48 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 				NewMirrorErrorInfo(map[string]string{
 					common.ErrorMetadataOffendingField: "sync_cron",
 				}))
+		}
+	}
+
+	if connectionConfigs.GetPostgresCdcConfig().GetReplicateDdl() {
+		enabled, err := internal.PeerDBPGDDLReplication(ctx, connectionConfigs.Env)
+		if err != nil {
+			return nil, NewInternalApiError(fmt.Errorf("unable to load dynamic config: %w", err))
+		}
+		if !enabled || ddlhooks.Get() == nil {
+			return nil, NewFailedPreconditionApiError(
+				errors.New("DDL replication is not enabled on this PeerDB (PEERDB_PG_DDL_REPLICATION)"),
+				NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "replicate_ddl"}))
+		}
+		for _, peer := range []string{connectionConfigs.SourceName, connectionConfigs.DestinationName} {
+			peerType, err := connectors.LoadPeerType(ctx, h.pool, peer)
+			if err != nil {
+				return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to load peer %s: %w", peer, err))
+			}
+			if peerType != protos.DBType_POSTGRES {
+				return nil, NewInvalidArgumentApiError(
+					errors.New("replicate_ddl is only supported for mirrors from Postgres to Postgres"),
+					NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "replicate_ddl"}))
+			}
+		}
+		if connectionConfigs.InitialSnapshotOnly {
+			return nil, NewInvalidArgumentApiError(errors.New("replicate_ddl needs CDC, it cannot be used with initial_snapshot_only"),
+				NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "replicate_ddl"}))
+		}
+		// replicated DDL creates source types on the destination, which the Q type system maps away
+		if connectionConfigs.System != protos.TypeSystem_PG {
+			return nil, NewInvalidArgumentApiError(errors.New("replicate_ddl requires the PG type system"),
+				NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "system"}))
+		}
+		// replicated DDL changes indexes, constraints and the like, so the destination must start
+		// as a copy of the source schema, not as tables PeerDB derived from it
+		schemaDump, err := internal.PeerDBPGAutomatedSchemaDump(ctx, connectionConfigs.Env)
+		if err != nil {
+			return nil, NewInternalApiError(fmt.Errorf("unable to load dynamic config: %w", err))
+		}
+		if !schemaDump && !connectionConfigs.Resync {
+			return nil, NewInvalidArgumentApiError(errors.New("replicate_ddl requires PEERDB_PG_AUTOMATED_SCHEMA_DUMP=true"),
+				NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "replicate_ddl"}))
 		}
 	}
 
