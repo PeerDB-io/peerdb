@@ -131,6 +131,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     'name', t.typname,
     'qname', _peerdb_ddl.qname(t.typnamespace, t.typname),
     'typtype', t.typtype,
+    -- a dropped type's array type is dropped with it, under its own oid
+    'array_oid', t.typarray,
     -- a label keeps its oid when renamed, so renames and additions can be told apart
     'enum_labels', CASE WHEN t.typtype = 'e' THEN (
       SELECT jsonb_agg(jsonb_build_object('oid', e.oid, 'label', e.enumlabel) ORDER BY e.enumsortorder)
