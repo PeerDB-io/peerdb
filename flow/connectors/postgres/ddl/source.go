@@ -2,6 +2,7 @@ package ddl
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -188,15 +189,51 @@ type Decoded struct {
 
 // Decode checks that this PeerDB can apply a captured message's payload. The source is trusted:
 // messages are not authenticated, so a role that calls pg_logical_emit_message with MessagePrefix
-// can inject DDL.
-func Decode(payload []byte) (Decoded, error) {
+// can inject DDL. GRANT and REVOKE do not say what they changed, so their messages are completed
+// with the mirrored relations' ACLs, read from the source now.
+func Decode(ctx context.Context, conn *pgx.Conn, payload []byte, mirroredRelIDs []uint32) (Decoded, error) {
 	msg, err := DecodePayload(payload)
 	if err != nil {
 		return Decoded{}, err
+	}
+	if msg.Scope == ScopeACL {
+		if payload, err = withACLs(ctx, conn, payload, mirroredRelIDs); err != nil {
+			return Decoded{}, err
+		}
 	}
 	relIDs := make([]uint32, 0, len(msg.Tables))
 	for _, table := range msg.Tables {
 		relIDs = append(relIDs, uint32(table.OID))
 	}
+	if msg.Scope == ScopeACL {
+		relIDs = append(relIDs, mirroredRelIDs...)
+	}
 	return Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs, Tables: msg.Tables}, nil
+}
+
+// withACLs adds the current owner and ACL of each mirrored relation to the payload ("acls").
+func withACLs(ctx context.Context, conn *pgx.Conn, payload []byte, relIDs []uint32) ([]byte, error) {
+	rows, err := conn.Query(ctx, `SELECT oid, pg_get_userbyid(relowner), relacl::text[] FROM pg_class WHERE oid = ANY($1)`,
+		relIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read ACLs of mirrored tables: %w", err)
+	}
+	acls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ACLState, error) {
+		var a ACLState
+		var oid uint32
+		err := row.Scan(&oid, &a.Owner, &a.ACL)
+		a.OID = OID(oid)
+		return a, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read ACLs of mirrored tables: %w", err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return nil, err
+	}
+	if m["acls"], err = json.Marshal(acls); err != nil {
+		return nil, err
+	}
+	return json.Marshal(m)
 }

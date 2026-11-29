@@ -23,7 +23,7 @@ func processDDLMessage[Items model.Items](
 	msg *pglogrepl.LogicalDecodingMessage,
 ) (model.Record[Items], error) {
 	logger := internal.LoggerFromCtx(ctx)
-	decoded, err := ddl.Decode(msg.Content)
+	decoded, err := ddl.Decode(ctx, p.conn, msg.Content, p.mirroredRelIDs)
 	if err != nil {
 		return nil, exceptions.NewDDLReplicationError("", fmt.Sprintf("cannot read the DDL message at LSN %s", msg.LSN), err, true)
 	}
