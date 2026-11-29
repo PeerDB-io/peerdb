@@ -25,6 +25,7 @@ import {
   MirrorSetting,
   SOFT_DELETE_COLUMN_NAME,
 } from '../helpers/common';
+import DDLCaptureScript from './ddlCaptureScript';
 import CDCField from './fields';
 import TablePicker from './tablemapping';
 
@@ -167,6 +168,13 @@ export default function CDCConfigForm({
     return !isPostgresToPostgres && label.includes('type system');
   };
 
+  const shouldHideReplicateDDL = (label: string) => {
+    return (
+      label === 'replicate ddl' &&
+      !(isPostgresSource() && isPostgresDestination())
+    );
+  };
+
   const shouldHideColumnName = (label: string) => {
     return !isBigQueryDestination() && label.includes('column name');
   };
@@ -223,6 +231,7 @@ export default function CDCConfigForm({
       shouldHideStagingPath(label),
       shouldHideEventhubsSettings(label),
       shouldHideTypeSystem(label),
+      shouldHideReplicateDDL(label),
       shouldHideColumnName(label),
       shouldHideSoftDelete(label),
       shoudlHideHardDelete(label),
@@ -337,6 +346,10 @@ export default function CDCConfigForm({
                 />
               )
           )}
+
+        {mirrorConfig.postgresCdcConfig?.replicateDdl && (
+          <DDLCaptureScript peerName={mirrorConfig.sourceName} />
+        )}
 
         <TablePicker
           sourcePeerName={mirrorConfig.sourceName}
