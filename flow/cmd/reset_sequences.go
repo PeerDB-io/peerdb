@@ -73,8 +73,8 @@ func queryColumnSequences(ctx context.Context, conn *pgx.Conn, tables []string) 
 }
 
 type sourceSequence struct {
-	ref       sequenceRef
 	lastValue *int64
+	ref       sequenceRef
 }
 
 func querySourceSequences(ctx context.Context, conn *pgx.Conn, schemas []string) ([]sourceSequence, error) {
