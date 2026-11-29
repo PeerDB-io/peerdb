@@ -368,18 +368,3 @@ func (n *normalizeStmtGenerator) generateUpdateStatements(quotedCols []string, u
 	}
 	return updateStmts
 }
-
-/*
-afterLastTruncate returns the condition that keeps only the raw rows after the table's last TRUNCATE in the batch,
-or "" for a table without one. Everything before that TRUNCATE is gone on the source, and normalizeBatch truncates
-the destination table before applying the rest. prefix is how the statement names the raw table's columns
-("_peerdb_" unqualified, or "x._peerdb_"), and batch and table are its SQL for the batch ID and table name.
-*/
-func (n *normalizeStmtGenerator) afterLastTruncate(dstTable string, prefix string, batch string, table string) string {
-	if _, ok := n.truncated[dstTable]; !ok {
-		return ""
-	}
-	return fmt.Sprintf(` AND %[1]srecord_type <> %[2]d AND %[1]stimestamp > (SELECT max(t._peerdb_timestamp) FROM %[3]s.%[4]s t
-		WHERE t._peerdb_batch_id = %[5]s AND t._peerdb_destination_table_name = %[6]s AND t._peerdb_record_type = %[2]d)`,
-		prefix, truncateRecordType, n.metadataSchema, n.rawTableName, batch, table)
-}

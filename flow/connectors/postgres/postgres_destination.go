@@ -183,14 +183,14 @@ func syncRecordsCore[Items model.Items](
 				continue
 
 			case *model.TruncateRecord[Items]:
-				// one row per table, with the same timestamp: normalize truncates them together
-				timestamp := time.Now().UnixNano()
-				for _, table := range typedRecord.DestinationTableNames {
-					pendingRows = append(pendingRows, []any{
-						uuid.New(), timestamp, table, "{}", truncateRecordType, "{}", req.SyncBatchID, "",
-					})
+				rows, err := truncateRows(req.Version, req.SyncBatchID, typedRecord)
+				if err != nil {
+					return nil, err
 				}
-				row, pendingRows = pendingRows[0], pendingRows[1:]
+				if len(rows) == 0 {
+					continue
+				}
+				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)

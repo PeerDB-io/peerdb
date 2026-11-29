@@ -1187,7 +1187,7 @@ func processMessage[Items model.Items](
 
 		return processRelationMessage[Items](ctx, p, currentClientXlogPos, msg, mappedRelID)
 	case *pglogrepl.TruncateMessage:
-		return processTruncateMessage[Items](p, xld.WALStart, msg)
+		return processTruncateMessage[Items](p, xld.WALStart, msg), nil
 	case *pglogrepl.LogicalDecodingMessage:
 		logger.Debug("LogicalDecodingMessage",
 			slog.Bool("Transactional", msg.Transactional),
@@ -1333,20 +1333,19 @@ func processUpdateMessage[Items model.Items](
 }
 
 /*
-processTruncateMessage returns a TruncateRecord for the mirrored tables a TRUNCATE emptied, or nil when it emptied none.
-Mirrors older than InternalVersion_PostgresTruncate, and tables outside the PG type system, ignore TRUNCATE as before.
+processTruncateMessage returns a TruncateRecord of the mirrored tables a TRUNCATE emptied, or nil when it emptied none.
+Only Postgres destinations apply TRUNCATE, so it's ignored for the others; the destination decides what to do with it.
 
 A message lists every table the statement truncated, including those it cascaded to. A partition or inheritance child
-is mapped to its parent table on the destination: truncating it alone can't be applied there without emptying the
-whole parent, so that is an error. When the parent is in the same message, the parent's truncate covers its children.
+is part of its parent's destination table, so truncating it is reported separately, unless the parent is truncated too.
 */
 func processTruncateMessage[Items model.Items](
 	p *PostgresCDCSource,
 	lsn pglogrepl.LSN,
 	msg *pglogrepl.TruncateMessage,
-) (model.Record[Items], error) {
-	if p.internalVersion < shared.InternalVersion_PostgresTruncate {
-		return nil, nil
+) model.Record[Items] {
+	if p.cdcDestinationType != protos.DBType_POSTGRES {
+		return nil
 	}
 	truncated := make(map[uint32]struct{}, len(msg.RelationIDs))
 	for _, relID := range msg.RelationIDs {
@@ -1354,31 +1353,20 @@ func processTruncateMessage[Items model.Items](
 	}
 	record := &model.TruncateRecord[Items]{BaseRecord: p.baseRecord(lsn)}
 	for _, relID := range msg.RelationIDs {
-		tableName, mirrored := p.srcTableIDNameMapping[relID]
-		if !mirrored {
-			parentRelID := p.getParentRelIDIfPartitioned(relID)
-			if _, parentMirrored := p.srcTableIDNameMapping[parentRelID]; !parentMirrored || parentRelID == relID {
-				continue // not a mirrored table
-			}
-			if _, parentTruncated := truncated[parentRelID]; parentTruncated {
-				continue
-			}
-			return nil, fmt.Errorf("TRUNCATE of relation %d, a partition or child of mirrored table %s, can't be applied to "+
-				"the destination, where it's part of %s: resync the table", relID, p.srcTableIDNameMapping[parentRelID],
-				p.tableNameMapping[p.srcTableIDNameMapping[parentRelID]].Name)
-		}
-		destination := p.tableNameMapping[tableName].Name
-		if schema, ok := p.tableNameSchemaMapping[destination]; !ok || schema.System != protos.TypeSystem_PG {
+		if tableName, ok := p.srcTableIDNameMapping[relID]; ok {
+			record.DestinationTableNames = append(record.DestinationTableNames, p.tableNameMapping[tableName].Name)
 			continue
 		}
-		record.SourceTableNames = append(record.SourceTableNames, tableName)
-		record.DestinationTableNames = append(record.DestinationTableNames, destination)
+		parentRelID := p.getParentRelIDIfPartitioned(relID)
+		parentName, parentMirrored := p.srcTableIDNameMapping[parentRelID]
+		if _, parentTruncated := truncated[parentRelID]; parentMirrored && !parentTruncated {
+			record.ChildOnlyDestinationTableNames = append(record.ChildOnlyDestinationTableNames, p.tableNameMapping[parentName].Name)
+		}
 	}
-	if len(record.DestinationTableNames) == 0 {
-		return nil, nil
+	if len(record.DestinationTableNames) == 0 && len(record.ChildOnlyDestinationTableNames) == 0 {
+		return nil
 	}
-	p.logger.Info("TRUNCATE on the source", slog.Any("tables", record.SourceTableNames), slog.Any("LSN", lsn))
-	return record, nil
+	return record
 }
 
 // processDeleteMessage processes a delete message and returns a DeleteRecord

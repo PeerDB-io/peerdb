@@ -175,9 +175,11 @@ func (r *RelationRecord[T]) PopulateCountMap(mapOfCounts map[string]*RecordTypeC
 // TruncateRecord is one TRUNCATE on the source. A statement that truncates several tables, explicitly or with
 // CASCADE, is one record, so a batch has all of its tables and the destination can truncate them together.
 type TruncateRecord[T Items] struct {
-	// the mirrored tables it truncates, in the order of the source's message
-	SourceTableNames      []string
+	// the destination tables of the mirrored tables it truncated
 	DestinationTableNames []string
+	// destination tables of which it truncated only a partition or inheritance child: the destination table has
+	// the child's rows mixed with the rest, so this can't be applied by truncating it
+	ChildOnlyDestinationTableNames []string
 	BaseRecord
 }
 

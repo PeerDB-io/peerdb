@@ -59,9 +59,6 @@ func (c *PostgresConnector) normalizeBatch(
 	return rows, nil
 }
 
-// _peerdb_record_type of a raw row for a TRUNCATE; 0, 1 and 2 are insert, update and delete
-const truncateRecordType = 3
-
 // batchTable is a destination table with changes in the batch.
 type batchTable struct {
 	name string
@@ -225,42 +222,6 @@ func (c *PostgresConnector) planBatch(
 		args:    []any{batchID, flowJobName},
 		failure: "failed to update metadata for NormalizeTables",
 	})
-}
-
-/*
-truncateStatements empties the tables the source truncated during the batch; each table then applies only its
-changes after its last TRUNCATE. The tables are truncated in one statement, so foreign keys between tables truncated
-together don't stop it. With soft delete, the rows are marked deleted instead, as a DELETE would be.
-*/
-func truncateStatements(tables []batchTable, gen *normalizeStmtGenerator) []batchStatement {
-	var truncated []string
-	for _, t := range tables {
-		if t.truncated {
-			parsed, _ := common.ParseTableIdentifier(t.name)
-			truncated = append(truncated, parsed.String())
-		}
-	}
-	if len(truncated) == 0 {
-		return nil
-	}
-	softDelete, syncedAt := gen.peerdbCols.SoftDeleteColName, gen.peerdbCols.SyncedAtColName
-	if softDelete == "" {
-		return []batchStatement{{
-			sql: "TRUNCATE " + strings.Join(truncated, ", "), failure: "failed to truncate " + strings.Join(truncated, ", "),
-		}}
-	}
-	set := common.QuoteIdentifier(softDelete) + " = TRUE"
-	if syncedAt != "" {
-		set += ", " + common.QuoteIdentifier(syncedAt) + " = CURRENT_TIMESTAMP"
-	}
-	statements := make([]batchStatement, 0, len(truncated))
-	for _, table := range truncated {
-		statements = append(statements, batchStatement{
-			sql:     fmt.Sprintf("UPDATE %s SET %s WHERE %s IS NOT TRUE", table, set, common.QuoteIdentifier(softDelete)),
-			failure: "failed to mark the rows of truncated table " + table + " deleted",
-		})
-	}
-	return statements
 }
 
 /*

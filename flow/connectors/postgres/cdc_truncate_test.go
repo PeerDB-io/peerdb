@@ -8,70 +8,60 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/model"
-	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
-// TestProcessTruncateMessage checks which TRUNCATEs on the source become a TruncateRecord: only for mirrors at
-// InternalVersion_PostgresTruncate or later, only for mirrored tables of the PG type system, and never one that
-// would empty a destination parent table for a partition or child truncated alone.
+// TestProcessTruncateMessage checks what the source reports for a TRUNCATE: nothing unless the destination is
+// Postgres, else the destination tables of the mirrored tables it emptied, and separately the parents of which it
+// emptied only a partition or child.
 func TestProcessTruncateMessage(t *testing.T) {
 	t.Parallel()
-	const otherRelID, qRelID, unmirroredRelID uint32 = 200, 300, 400
-	source := func(t *testing.T, version uint32) *PostgresCDCSource {
+	const otherRelID, unmirroredRelID uint32 = 200, 400
+	source := func(t *testing.T, destination protos.DBType) *PostgresCDCSource {
 		t.Helper()
 		p := newInheritanceTestCDCSource(t)
-		p.internalVersion = version
-		p.tableNameSchemaMapping["parent"].System = protos.TypeSystem_PG
+		p.cdcDestinationType = destination
 		p.srcTableIDNameMapping[otherRelID] = "public.other"
 		p.tableNameMapping["public.other"] = model.SourceTableMapping{Name: "other"}
-		p.tableNameSchemaMapping["other"] = &protos.TableSchema{TableIdentifier: "public.other", System: protos.TypeSystem_PG}
-		p.srcTableIDNameMapping[qRelID] = "public.q"
-		p.tableNameMapping["public.q"] = model.SourceTableMapping{Name: "q"}
-		p.tableNameSchemaMapping["q"] = &protos.TableSchema{TableIdentifier: "public.q", System: protos.TypeSystem_Q}
 		return p
 	}
-	truncate := func(t *testing.T, p *PostgresCDCSource, relIDs ...uint32) (*model.TruncateRecord[model.RecordItems], error) {
+	truncate := func(t *testing.T, p *PostgresCDCSource, relIDs ...uint32) *model.TruncateRecord[model.RecordItems] {
 		t.Helper()
-		rec, err := processTruncateMessage[model.RecordItems](p, 1, &pglogrepl.TruncateMessage{RelationIDs: relIDs})
+		rec := processTruncateMessage[model.RecordItems](p, 1, &pglogrepl.TruncateMessage{RelationIDs: relIDs})
 		if rec == nil {
-			return nil, err
+			return nil
 		}
-		return rec.(*model.TruncateRecord[model.RecordItems]), err
+		return rec.(*model.TruncateRecord[model.RecordItems])
 	}
 
-	t.Run("older mirrors ignore TRUNCATE", func(t *testing.T) {
+	t.Run("ignored unless the destination is Postgres", func(t *testing.T) {
 		t.Parallel()
-		rec, err := truncate(t, source(t, shared.InternalVersion_PostgresTruncate-1), inhParentRelID)
-		require.NoError(t, err)
-		require.Nil(t, rec)
+		require.Nil(t, truncate(t, source(t, protos.DBType_CLICKHOUSE), inhParentRelID))
 	})
 
-	t.Run("one record for every mirrored PG table the statement truncated", func(t *testing.T) {
+	t.Run("one record for every mirrored table the statement truncated", func(t *testing.T) {
 		t.Parallel()
-		// a CASCADE truncate lists every table it emptied; unmirrored and Q type system tables are left out
-		rec, err := truncate(t, source(t, shared.InternalVersion_Latest), inhParentRelID, unmirroredRelID, otherRelID, qRelID)
-		require.NoError(t, err)
+		// a CASCADE truncate lists every table it emptied, mirrored or not
+		rec := truncate(t, source(t, protos.DBType_POSTGRES), inhParentRelID, unmirroredRelID, otherRelID)
 		require.Equal(t, []string{"parent", "other"}, rec.DestinationTableNames)
-		require.Equal(t, []string{"public.parent", "public.other"}, rec.SourceTableNames)
+		require.Empty(t, rec.ChildOnlyDestinationTableNames)
 	})
 
 	t.Run("nothing mirrored, no record", func(t *testing.T) {
 		t.Parallel()
-		rec, err := truncate(t, source(t, shared.InternalVersion_Latest), unmirroredRelID, qRelID)
-		require.NoError(t, err)
-		require.Nil(t, rec)
+		require.Nil(t, truncate(t, source(t, protos.DBType_POSTGRES), unmirroredRelID))
 	})
 
-	t.Run("a parent truncated with its children truncates the parent once", func(t *testing.T) {
+	t.Run("a parent truncated with its children is the parent alone", func(t *testing.T) {
 		t.Parallel()
-		rec, err := truncate(t, source(t, shared.InternalVersion_Latest), inhParentRelID, inhChildARelID, inhChildBRelID)
-		require.NoError(t, err)
+		rec := truncate(t, source(t, protos.DBType_POSTGRES), inhParentRelID, inhChildARelID, inhChildBRelID)
 		require.Equal(t, []string{"parent"}, rec.DestinationTableNames)
+		require.Empty(t, rec.ChildOnlyDestinationTableNames)
 	})
 
-	t.Run("a child truncated alone is an error, not an empty parent", func(t *testing.T) {
+	t.Run("a child truncated without its parent is reported as such", func(t *testing.T) {
 		t.Parallel()
-		_, err := truncate(t, source(t, shared.InternalVersion_Latest), inhChildARelID)
-		require.ErrorContains(t, err, "partition or child of mirrored table public.parent")
+		rec := truncate(t, source(t, protos.DBType_POSTGRES), inhChildARelID)
+		require.Empty(t, rec.DestinationTableNames)
+		require.Equal(t, []string{"parent"}, rec.ChildOnlyDestinationTableNames)
 	})
 }
