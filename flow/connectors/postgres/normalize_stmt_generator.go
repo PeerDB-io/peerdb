@@ -156,10 +156,14 @@ func (n *normalizeStmtGenerator) generateFallbackStatements(
 		}
 		deleteUpdate += " FROM"
 	}
+	quotedPrimaryKeys := make([]string, 0, len(normalizedTableSchema.PrimaryKeyColumns))
+	for _, column := range normalizedTableSchema.PrimaryKeyColumns {
+		quotedPrimaryKeys = append(quotedPrimaryKeys, common.QuoteIdentifier(column))
+	}
 	fallbackUpsertStatement := fmt.Sprintf(fallbackUpsertStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
 		n.rawTableName, parsedDstTable.String(), insertColumnsSQL, n.overridingClause(dstTableName), flattenedCastsSQL,
-		strings.Join(normalizedTableSchema.PrimaryKeyColumns, ","), conflictAction)
+		strings.Join(quotedPrimaryKeys, ","), conflictAction)
 	fallbackDeleteStatement := fmt.Sprintf(fallbackDeleteStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
 		n.rawTableName, deleteUpdate, deleteWhereClauseSQL)
