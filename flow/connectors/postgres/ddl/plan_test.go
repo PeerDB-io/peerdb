@@ -22,12 +22,16 @@ var ensureKinds = map[ObjectKind]bool{
 	KindSchema: true, KindExtension: true, KindType: true, KindFunction: true, KindRelation: true,
 }
 
+func isEnsure(st Statement) bool {
+	return st.OnlyIfMissing != nil && st.OnlyIfExists == nil && ensureKinds[st.OnlyIfMissing.Kind]
+}
+
 // diffSQLs drops the guarded "ensure" statements of step (b), leaving what the message changed.
 func diffSQLs(plan Plan) []string {
 	var out []string
 	ensured := make(map[string]bool)
 	for _, st := range plan.Statements {
-		if st.OnlyIfMissing != nil && st.OnlyIfExists == nil && ensureKinds[st.OnlyIfMissing.Kind] {
+		if isEnsure(st) {
 			ensured[st.OnlyIfMissing.Name] = true
 			continue
 		}
