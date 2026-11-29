@@ -100,24 +100,24 @@ const batchTablesSQL = `WITH mirror_tables AS (
 	SELECT t.name, t.v->>'q' AS quoted_name, ARRAY(SELECT jsonb_array_elements_text(t.v->'k')) AS keys
 	FROM jsonb_each($2::jsonb) t(name, v)
 ), batch_tables AS (
-	SELECT x._peerdb_destination_table_name AS name, m.quoted_name, m.keys,
+	SELECT x._peerdb_destination_table_name AS name,
 		bool_or(x._peerdb_record_type = 2 OR x._peerdb_record_type = 1 AND x._peerdb_match_data <> '{}') AS has_old_tuple,
-		bool_or(x._peerdb_record_type = 1 AND EXISTS(SELECT FROM unnest(m.keys) k
+		bool_or(x._peerdb_record_type = 1 AND x._peerdb_match_data IS DISTINCT FROM '{}' AND EXISTS(SELECT FROM unnest(m.keys) k
 				WHERE (x._peerdb_data || x._peerdb_match_data)->k IS DISTINCT FROM x._peerdb_data->k)
 			OR x._peerdb_record_type = 2 AND EXISTS(SELECT FROM unnest(m.keys) k WHERE x._peerdb_data->>k IS NULL)) AS key_moved
 	FROM %s.%s x LEFT JOIN mirror_tables m ON m.name = x._peerdb_destination_table_name
 	WHERE x._peerdb_batch_id = $1
-	GROUP BY 1, 2, 3
+	GROUP BY 1
 )
 SELECT b.name, coalesce(b.has_old_tuple AND b.key_moved, false) AS primary_key_moves,
 	coalesce(d.pk_unique, false), coalesce(d.secondary_unique, false)
-FROM batch_tables b LEFT JOIN LATERAL (
+FROM batch_tables b LEFT JOIN mirror_tables m ON m.name = b.name LEFT JOIN LATERAL (
 	SELECT bool_or(indisunique AND indpred IS NULL AND keyed = indnkeyatts) AS pk_unique,
 		bool_or((indisunique OR indisexclusion) AND indimmediate
-			AND NOT (indpred IS NULL AND keyed = indnkeyatts AND keyed = cardinality(b.keys))) AS secondary_unique
+			AND NOT (indpred IS NULL AND keyed = indnkeyatts AND keyed = cardinality(m.keys))) AS secondary_unique
 	FROM (SELECT i.*, (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = i.indrelid
-			AND a.attnum = ANY((i.indkey::int2[])[0:i.indnkeyatts-1]) AND a.attname = ANY(b.keys)) AS keyed
-		FROM pg_index i WHERE i.indrelid = to_regclass(b.quoted_name)) i
+			AND a.attnum = ANY((i.indkey::int2[])[0:i.indnkeyatts-1]) AND a.attname = ANY(m.keys)) AS keyed
+		FROM pg_index i WHERE i.indrelid = to_regclass(m.quoted_name)) i
 ) d ON true`
 
 // readBatchTables returns the batch's destination tables, with what batchTablesSQL reads about each.

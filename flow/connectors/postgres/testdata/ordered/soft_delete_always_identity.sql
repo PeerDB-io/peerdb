@@ -1,8 +1,8 @@
 DO $_peerdb_apply$#variable_conflict use_column
-<<_peerdb_apply>> DECLARE r record; BEGIN
+<<_peerdb_apply>> DECLARE r record; batch_id bigint := current_setting('peerdb.normalize_batch_id')::bigint; BEGIN
 FOR r IN SELECT x._peerdb_record_type AS t,n."id" AS n0,o."id" AS o0,n."v" AS n1 FROM _peerdb_internal._peerdb_raw_mirror x, jsonb_to_record(x._peerdb_data) n("id" int8,"v" text),
 jsonb_to_record(x._peerdb_data || coalesce(x._peerdb_match_data, '{}')) o("id" int8)
-WHERE x._peerdb_batch_id = current_setting('peerdb.normalize_batch_id')::bigint AND x._peerdb_destination_table_name = 'public.t' ORDER BY x._peerdb_timestamp
+WHERE x._peerdb_batch_id = _peerdb_apply.batch_id AND x._peerdb_destination_table_name = 'public.t' ORDER BY x._peerdb_timestamp
 LOOP
   IF r.t = 2 THEN
     IF _peerdb_apply.r.o0 IS NULL THEN
