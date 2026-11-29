@@ -335,3 +335,19 @@ func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Views() {
 	require.Contains(s.t, dst, "view v2")
 	require.NotContains(s.t, dst, "view v3")
 }
+
+// Functions that mirrored tables come to depend on are created on the destination, redefined where
+// they exist, and dropped.
+func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Functions() {
+	dst := s.runScenario("functions", nil,
+		"CREATE FUNCTION S.twice(x int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT x * 2'",
+		"ALTER TABLE S.t1 ADD COLUMN tw int GENERATED ALWAYS AS (S.twice(b)) STORED",
+		"CREATE FUNCTION S.positive(x int) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT x > 0'",
+		"ALTER TABLE S.t2 ADD CONSTRAINT b_positive CHECK (S.positive(b))",
+		"CREATE OR REPLACE FUNCTION S.positive(x int) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT x >= 0'",
+		"CREATE FUNCTION S.unused() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+		"DROP FUNCTION S.unused()",
+		"INSERT INTO S.t1 (id, b) VALUES (1000, 21)",
+	)
+	require.Contains(s.t, dst, "SELECT x >= 0")
+}
