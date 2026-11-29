@@ -161,6 +161,7 @@ func (d *tableDiff) diff() {
 	d.diffConstraints()
 	d.diffIndexes()
 	d.diffTriggers()
+	d.diffPolicies()
 	d.diffChildren()
 }
 
