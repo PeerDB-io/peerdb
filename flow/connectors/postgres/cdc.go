@@ -1482,6 +1482,15 @@ func processRelationMessage[Items model.Items](
 	if err != nil {
 		return nil, err
 	}
+	// A relation message carries a generated column only from a Postgres 18+ publication with
+	// publish_generated_columns. The destination then generates it too, as it does for the columns it was created
+	// with, which also computes the column for the rows it already has.
+	var generatedCols map[string]generatedColumn
+	if prevSchema.System == protos.TypeSystem_PG && len(addedColumnNames) > 0 {
+		if generatedCols, err = p.getGeneratedColumns(ctx, mappedRelID); err != nil {
+			return nil, err
+		}
+	}
 
 	for _, column := range currRel.Columns {
 		if shouldAddColumn(column.Name) {
@@ -1516,6 +1525,13 @@ func processRelationMessage[Items model.Items](
 				Nullable:       !catalogInfo.notNull,
 				TypeSchemaName: typeSchemaNameMapping[column.DataType],
 				DefaultExpr:    defaultExpr,
+			}
+			if generated, ok := generatedCols[column.Name]; ok && !slices.ContainsFunc(generated.references, func(name string) bool {
+				_, isExcluded := currRelDstInfo.Exclude[name]
+				return isExcluded
+			}) {
+				addedColumn.GeneratedKind = generated.kind
+				addedColumn.GeneratedExpr = generated.expr
 			}
 			schemaDelta.AddedColumns = append(schemaDelta.AddedColumns, addedColumn)
 			p.logger.Info("Detected added column",

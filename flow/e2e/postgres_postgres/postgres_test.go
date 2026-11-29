@@ -2213,3 +2213,73 @@ func (s PeerFlowE2ETestSuitePG) Test_PG_PG_Target_Foreign_Keys() {
 	env.Cancel(s.t.Context())
 	e2e.RequireEnvCanceled(s.t, env)
 }
+
+// pgoutput never sends a generated column, so the mirror creates it generated on the destination, where it is
+// computed for the initial load, CDC inserts and updates, and a primary key move alike.
+func (s PeerFlowE2ETestSuitePG) Test_Generated_Columns_PG() {
+	srcTableName := s.attachSchemaSuffix("test_generated_columns")
+	dstTableName := s.attachSchemaSuffix("test_generated_columns_dst")
+	const cols = "id,a,b,g,label"
+
+	_, err := s.Conn().Exec(s.t.Context(), fmt.Sprintf(`
+		CREATE TABLE %[1]s (
+			id INT PRIMARY KEY,
+			a INT,
+			b INT,
+			g INT GENERATED ALWAYS AS (a * 2 + b) STORED,
+			label TEXT GENERATED ALWAYS AS ('row ' || id) STORED
+		);
+		INSERT INTO %[1]s(id,a,b) VALUES (1,101,0),(2,2,3)`, srcTableName))
+	require.NoError(s.t, err)
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:      s.attachSuffix("test_generated_columns"),
+		TableNameMapping: map[string]string{srcTableName: dstTableName},
+		Destination:      s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+	flowConnConfig.System = protos.TypeSystem_PG
+	flowConnConfig.SoftDeleteColName = ""
+	flowConnConfig.SyncedAtColName = ""
+	flowConnConfig.MaxBatchSize = 100
+
+	tc := e2e.NewTemporalClient(s.t)
+	env := e2e.ExecutePeerflow(s.t, tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.t, env, flowConnConfig)
+
+	waitForMatch := func(reason string) {
+		e2e.EnvWaitFor(s.t, env, 3*time.Minute, reason, func() bool {
+			err := s.comparePGTables(srcTableName, dstTableName, cols)
+			if err != nil {
+				s.t.Log(err.Error())
+			}
+			return err == nil
+		})
+	}
+	waitForMatch("initial load")
+
+	var generated int64
+	e2e.EnvNoError(s.t, env, s.Conn().QueryRow(s.t.Context(),
+		"SELECT count(*) FROM pg_attribute WHERE attrelid = $1::regclass AND attgenerated = 's'", dstTableName).Scan(&generated))
+	e2e.EnvTrue(s.t, env, generated == 2)
+
+	_, err = s.Conn().Exec(s.t.Context(), fmt.Sprintf(`INSERT INTO %s(id,a,b) VALUES (3,101,202),(4,4,4)`, srcTableName))
+	e2e.EnvNoError(s.t, env, err)
+	waitForMatch("cdc inserts")
+
+	_, err = s.Conn().Exec(s.t.Context(), fmt.Sprintf(`UPDATE %s SET b = b + 10 WHERE id IN (1, 3)`, srcTableName))
+	e2e.EnvNoError(s.t, env, err)
+	waitForMatch("cdc updates")
+
+	// a primary key move replays the batch in source order, and changes label as well
+	s.execInTx(env, srcTableName,
+		`UPDATE %s SET id = 102, a = a + 1 WHERE id = 2`,
+		`DELETE FROM %s WHERE id = 4`,
+		`INSERT INTO %s(id,a,b) VALUES (4,40,40)`,
+	)
+	waitForMatch("primary key move")
+
+	env.Cancel(s.t.Context())
+	e2e.RequireEnvCanceled(s.t, env)
+}

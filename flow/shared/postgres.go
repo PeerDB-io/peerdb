@@ -28,6 +28,7 @@ const (
 	POSTGRES_15 PGVersion = 150000
 	POSTGRES_16 PGVersion = 160000
 	POSTGRES_17 PGVersion = 170000
+	POSTGRES_18 PGVersion = 180000
 )
 
 // ConnectPostgres creates a connection with timestamp decoding in UTC.

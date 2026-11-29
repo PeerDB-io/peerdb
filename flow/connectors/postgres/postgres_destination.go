@@ -500,10 +500,27 @@ func (c *PostgresConnector) SetupNormalizedTable(
 		c.logger.Info("[postgres] dropped resync table for resync", slog.String("resyncTable", parsedNormalizedTable.String()))
 	}
 
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return false, fmt.Errorf("error getting destination Postgres version: %w", err)
+	}
+
 	// convert the column names and types to Postgres types
-	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema)
+	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema, pgVersion)
 	_, err = c.execWithLoggingTx(ctx, normalizedTableCreateSQL, createNormalizedTablesTx)
 	if err != nil {
+		// a generation expression can use a function, type or operator that the destination lacks
+		var generated []string
+		for _, column := range tableSchema.Columns {
+			if column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+				generated = append(generated, fmt.Sprintf("%s AS (%s)", common.QuoteIdentifier(column.Name), column.GeneratedExpr))
+			}
+		}
+		if len(generated) > 0 {
+			return false, fmt.Errorf("error while creating normalized table %s, which has the source's generated columns %s;"+
+				" every generation expression must also be valid on the destination: %w",
+				parsedNormalizedTable, strings.Join(generated, ", "), err)
+		}
 		return false, fmt.Errorf("error while creating normalized table: %w", err)
 	}
 
@@ -534,6 +551,18 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 			err)
 	}
 	defer shared.RollbackTx(tableSchemaModifyTx, c.logger)
+
+	// Ask conn, not c.conn: during sync, c.conn has the raw records' transaction open.
+	var pgVersion shared.PGVersion
+	if slices.ContainsFunc(schemaDeltas, func(delta *protos.TableSchemaDelta) bool {
+		return slices.ContainsFunc(delta.GetAddedColumns(), func(column *protos.FieldDescription) bool {
+			return column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE
+		})
+	}) {
+		if pgVersion, err = shared.GetMajorVersion(ctx, conn); err != nil {
+			return fmt.Errorf("error getting destination Postgres version: %w", err)
+		}
+	}
 
 	for _, schemaDelta := range schemaDeltas {
 		if schemaDelta == nil || len(schemaDelta.AddedColumns) == 0 {
@@ -568,11 +597,16 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 			}
 
 			_, err = c.execWithLoggingTx(ctx, fmt.Sprintf(
-				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s",
+				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s%s",
 				common.QuoteIdentifier(dstSchemaTable.Namespace),
 				common.QuoteIdentifier(dstSchemaTable.Table),
-				common.QuoteIdentifier(addedColumn.Name), columnType), tableSchemaModifyTx)
+				common.QuoteIdentifier(addedColumn.Name), columnType, generatedClause(addedColumn, pgVersion)), tableSchemaModifyTx)
 			if err != nil {
+				if addedColumn.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+					return fmt.Errorf("failed to add column %s for table %s, generated on the source as (%s),"+
+						" an expression that must also be valid on the destination: %w",
+						addedColumn.Name, schemaDelta.DstTableName, addedColumn.GeneratedExpr, err)
+				}
 				return fmt.Errorf("failed to add column %s for table %s: %w", addedColumn.Name,
 					schemaDelta.DstTableName, err)
 			}
