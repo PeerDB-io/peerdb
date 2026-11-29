@@ -214,6 +214,10 @@ lose DDL.
 - **Normalize.** Normalize merges a batch segment by segment. Between segments it applies the
   statements `ddl.PlanMessage` derives from the stored state and the message's `post`, all in the
   batch's transaction, under `session_replication_role = replica`.
+- **No concurrent tables.** `PEERDB_POSTGRES_NORMALIZE_PARALLELISM` doesn't apply to a mirror
+  with replicate_ddl: each batch is merged in that one transaction, with no worker connections.
+  A table merged on a connection of its own could not see the batch's uncommitted DDL, so its rows
+  would not apply in order with it. Mirrors without replicate_ddl normalize as that setting says.
 - **Object state.** The new state is written to `peerdb_ddl_object_state` in the same
   transaction, so a retried batch diffs against the same before state.
 - **Dependencies come from the stored state.** The source reads the types a relation depends on
