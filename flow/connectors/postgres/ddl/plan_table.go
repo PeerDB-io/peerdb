@@ -120,6 +120,7 @@ func (d *tableDiff) diff() {
 	d.diffConstraints()
 	d.diffIndexes()
 	d.diffTriggers()
+	d.diffPolicies()
 }
 
 func (d *tableDiff) excluded(name string) bool {
