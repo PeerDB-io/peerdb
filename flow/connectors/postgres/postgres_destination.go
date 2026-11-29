@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -96,6 +97,13 @@ func syncRecordsCore[Items model.Items](
 
 	numRecords := int64(0)
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
+	// with replicated DDL, raw rows carry the number of DDL statements before them in the batch
+	var ddls []ddl.PendingDDL
+	if req.ReplicateDDL {
+		if err := c.ddlApplier().EnsureTables(ctx, rawTableIdentifier); err != nil {
+			return nil, err
+		}
+	}
 	streamReadFunc := func() ([]any, error) {
 		for record := range req.Records.GetRecords() {
 			var row []any
@@ -174,10 +182,25 @@ func syncRecordsCore[Items model.Items](
 			case *model.MessageRecord[Items]:
 				continue
 
+			case *model.DDLRecord[Items]:
+				if !req.ReplicateDDL {
+					continue
+				}
+				ddls = append(ddls, ddl.PendingDDL{
+					Seq:            int32(len(ddls)),
+					LSN:            typedRecord.CheckpointID,
+					Payload:        typedRecord.Payload,
+					MirroredTables: typedRecord.MirroredTables,
+				})
+				continue
+
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)
 			}
 
+			if req.ReplicateDDL {
+				row = append(row, int32(len(ddls)))
+			}
 			record.PopulateCountMap(tableNameRowsMapping)
 			numRecords += 1
 			return row, nil
@@ -192,12 +215,15 @@ func syncRecordsCore[Items model.Items](
 	}
 	defer shared.RollbackTx(syncRecordsTx, c.logger)
 
+	copyColumns := []string{
+		"_peerdb_uid", "_peerdb_timestamp", "_peerdb_destination_table_name", "_peerdb_data",
+		"_peerdb_record_type", "_peerdb_match_data", "_peerdb_batch_id", "_peerdb_unchanged_toast_columns",
+	}
+	if req.ReplicateDDL {
+		copyColumns = append(copyColumns, ddl.SeqColumn)
+	}
 	syncedRecordsCount, err := syncRecordsTx.CopyFrom(ctx, pgx.Identifier{c.metadataSchema, rawTableIdentifier},
-		[]string{
-			"_peerdb_uid", "_peerdb_timestamp", "_peerdb_destination_table_name", "_peerdb_data",
-			"_peerdb_record_type", "_peerdb_match_data", "_peerdb_batch_id", "_peerdb_unchanged_toast_columns",
-		},
-		pgx.CopyFromFunc(streamReadFunc))
+		copyColumns, pgx.CopyFromFunc(streamReadFunc))
 	if err != nil {
 		return nil, fmt.Errorf("error syncing records: %w", err)
 	}
@@ -208,6 +234,13 @@ func syncRecordsCore[Items model.Items](
 
 	c.logger.Info(fmt.Sprintf("synced %d records to Postgres table %s via COPY",
 		syncedRecordsCount, rawTableIdentifier))
+
+	if len(ddls) > 0 {
+		if err := c.ddlApplier().StoreBatch(ctx, syncRecordsTx, req.FlowJobName, req.SyncBatchID, ddls); err != nil {
+			return nil, err
+		}
+		c.logger.Info("synced replicated DDL", slog.Int("statements", len(ddls)))
+	}
 
 	if len(req.Records.SchemaDeltas) != 0 {
 		if err := c.prepareSyncSchema(ctx, req.FlowJobName, req.Records.SchemaDeltas); err != nil {
@@ -290,7 +323,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
-	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	alwaysIdentityColumns, err := getAlwaysIdentityColumns(ctx, c.conn, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	if err != nil {
 		return model.NormalizeResponse{}, err
 	}
@@ -306,6 +339,20 @@ func (c *PostgresConnector) NormalizeRecords(
 		supportsMerge:         pgversion >= shared.POSTGRES_15,
 		metadataSchema:        c.metadataSchema,
 		alwaysIdentityColumns: alwaysIdentityColumns,
+	}
+
+	if req.ReplicateDDL {
+		res, err := c.normalizeRecordsWithDDL(ctx, req, normBatchID, &normalizeStmtGen)
+		if err != nil {
+			return model.NormalizeResponse{}, err
+		}
+		c.logger.Info(fmt.Sprintf("normalized %d records", res.Rows))
+		c.cleanupOldRawBatches(ctx, req.Env, rawTableIdentifier, req.SyncBatchID)
+		return model.NormalizeResponse{
+			StartBatchID: normBatchID + 1,
+			EndBatchID:   req.SyncBatchID,
+			DDLNotices:   res.Notices,
+		}, nil
 	}
 
 	totalRowsAffected := 0
@@ -377,7 +424,11 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 // getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
 // (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
 // and must not update.
-func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+func getAlwaysIdentityColumns(
+	ctx context.Context, conn interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	}, tables []string,
+) (map[string][]string, error) {
 	quotedTables := make([]string, 0, len(tables))
 	for _, table := range tables {
 		parsed, err := common.ParseTableIdentifier(table)
@@ -387,7 +438,7 @@ func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables
 		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+	rows, err := conn.Query(ctx, `SELECT t.idx, a.attname
 		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
 		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
 		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
