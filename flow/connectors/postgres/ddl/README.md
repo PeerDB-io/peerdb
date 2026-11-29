@@ -44,6 +44,9 @@ DDL from it, by running the script with the command below.
   so no name can end a comment or a dollar quote. The operator runs
   `psql -X -1 -v ON_ERROR_STOP=1 -v role=<peer user> -f peerdb_ddl_capture.sql`
   (`InstallCommand`). Without `role`, the `GRANT`s fail and the whole transaction rolls back.
+- **Where operators get it.** `GET /v1/peers/postgres/ddl_capture_script`
+  (`flow/cmd/ddl_capture_script.go`) returns the script and its version and, for a saved peer, the
+  command quoted for a shell with the peer's user, and the version installed there now.
 - **What it creates.** The `_peerdb_ddl` schema, with one `UNLOGGED` table, `SECURITY DEFINER`
   functions and the event triggers. The peer's user gets only `USAGE` on the schema and `EXECUTE`
   on `capture_version()` and `baseline()`. The trigger functions run as the role that installed

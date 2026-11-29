@@ -262,6 +262,28 @@ message PostgresPeerActivityInfoRequest {
   string flow_job_name = 3;
 }
 
+message PostgresDDLCaptureScriptRequest {
+  // Postgres source peer, optional; command and installed_version are only set when given
+  string peer_name = 1 [(peerdb_peers.peerdb_log_key) = "peerName"];
+  reserved 2;
+  reserved "role";
+}
+
+message PostgresDDLCaptureScriptResponse {
+  // psql script that a role able to create event triggers (a superuser, or the provider's
+  // administrator role such as rds_superuser) runs on the source database before creating a
+  // mirror that replicates DDL; psql variable role names the user it grants to
+  string script = 1;
+  // capture version the script installs, which mirrors need installed
+  int32 version = 2;
+  // version installed on the peer's database now, 0 when none; unset when peer_name is empty or
+  // the peer cannot be reached
+  optional int32 installed_version = 3;
+  // shell command that runs the script, saved as peerdb_ddl_capture.sql, for the peer's user;
+  // set only with peer_name
+  string command = 4;
+}
+
 message PeerInfoRequest { string peer_name = 1 [(peerdb_peers.peerdb_log_key) = "peerName"]; }
 
 message PeerInfoResponse {
@@ -721,6 +743,14 @@ service FlowService {
       returns (PeerPublicationsResponse) {
     option (google.api.http) = {
       get : "/v1/peers/publications"
+    };
+  }
+
+  // DDL capture script to run on the source before creating mirrors that replicate DDL
+  rpc GetPostgresDDLCaptureScript(PostgresDDLCaptureScriptRequest)
+      returns (PostgresDDLCaptureScriptResponse) {
+    option (google.api.http) = {
+      get : "/v1/peers/postgres/ddl_capture_script"
     };
   }
 

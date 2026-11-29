@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/proto"
 
@@ -107,6 +108,10 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 		}
 	}
 
+	if apiErr := h.checkReplicateDDL(ctx, connectionConfigs); apiErr != nil {
+		return nil, apiErr
+	}
+
 	if apiErr := h.checkTableMappings(ctx, connectionConfigs); apiErr != nil {
 		return nil, apiErr
 	}
@@ -196,6 +201,94 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 	}
 
 	return &protos.ValidateCDCMirrorResponse{}, nil
+}
+
+// checkReplicateDDL accepts replicate_ddl only for Postgres to Postgres CDC mirrors that can
+// reproduce the source schema on the destination.
+func (h *FlowRequestHandler) checkReplicateDDL(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) APIError {
+	if !cfg.GetPostgresCdcConfig().GetReplicateDdl() {
+		return nil
+	}
+	replicateDDLField := NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "replicate_ddl"})
+	enabled, err := internal.PeerDBPGDDLReplication(ctx, cfg.Env)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("unable to load dynamic config: %w", err))
+	}
+	if !enabled {
+		return NewFailedPreconditionApiError(
+			errors.New("DDL replication is not enabled on this PeerDB (PEERDB_PG_DDL_REPLICATION)"), replicateDDLField)
+	}
+	for _, peer := range []string{cfg.SourceName, cfg.DestinationName} {
+		peerType, err := connectors.LoadPeerType(ctx, h.pool, peer)
+		if err != nil {
+			return NewFailedPreconditionApiError(fmt.Errorf("failed to load peer %s: %w", peer, err))
+		}
+		if peerType != protos.DBType_POSTGRES {
+			return NewInvalidArgumentApiError(
+				errors.New("replicate_ddl is only supported for mirrors from Postgres to Postgres"), replicateDDLField)
+		}
+	}
+	if cfg.InitialSnapshotOnly {
+		return NewInvalidArgumentApiError(
+			errors.New("replicate_ddl needs CDC, it cannot be used with initial_snapshot_only"), replicateDDLField)
+	}
+	// replayed DDL fires the destination's event triggers like any other DDL, so with mirrors in
+	// both directions every statement would come back to the database it started on
+	reverse, err := h.reverseDDLMirror(ctx, cfg)
+	if err != nil {
+		return NewInternalApiError(err)
+	}
+	if reverse != "" {
+		return NewFailedPreconditionApiError(fmt.Errorf(
+			"mirror %s already replicates DDL from %s to %s; DDL can only be replicated in one direction between two peers",
+			reverse, cfg.DestinationName, cfg.SourceName), replicateDDLField)
+	}
+	// replicated DDL creates source types on the destination, which the Q type system maps away
+	if cfg.System != protos.TypeSystem_PG {
+		return NewInvalidArgumentApiError(errors.New("replicate_ddl requires the PG type system"),
+			NewMirrorErrorInfo(map[string]string{common.ErrorMetadataOffendingField: "system"}))
+	}
+	// replicated DDL changes indexes, constraints and the like, so the destination must start
+	// as a copy of the source schema, not as tables PeerDB derived from it
+	schemaDump, err := internal.PeerDBPGAutomatedSchemaDump(ctx, cfg.Env)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("unable to load dynamic config: %w", err))
+	}
+	if !schemaDump && !cfg.Resync {
+		return NewInvalidArgumentApiError(
+			errors.New("replicate_ddl requires PEERDB_PG_AUTOMATED_SCHEMA_DUMP=true"), replicateDDLField)
+	}
+	return nil
+}
+
+// reverseDDLMirror returns the name of a CDC mirror other than cfg's that replicates DDL from cfg's
+// destination to cfg's source, or "" when there is none.
+func (h *FlowRequestHandler) reverseDDLMirror(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) (string, error) {
+	rows, err := h.pool.Query(ctx, `SELECT f.name, f.config_proto FROM flows f
+		JOIN peers s ON s.id = f.source_peer JOIN peers d ON d.id = f.destination_peer
+		WHERE s.name = $1 AND d.name = $2 AND f.name <> $3 AND f.config_proto IS NOT NULL AND f.query_string IS NULL`,
+		cfg.DestinationName, cfg.SourceName, cfg.FlowJobName)
+	if err != nil {
+		return "", fmt.Errorf("failed to look for mirrors from %s to %s: %w", cfg.DestinationName, cfg.SourceName, err)
+	}
+	type flowRow struct {
+		Name   string
+		Config []byte
+	}
+	flows, err := pgx.CollectRows(rows, pgx.RowToStructByPos[flowRow])
+	if err != nil {
+		return "", fmt.Errorf("failed to look for mirrors from %s to %s: %w", cfg.DestinationName, cfg.SourceName, err)
+	}
+	for _, flow := range flows {
+		var existing protos.FlowConnectionConfigsCore
+		if err := proto.Unmarshal(flow.Config, &existing); err != nil {
+			return "", fmt.Errorf("failed to unmarshal config for flow %s: %w", flow.Name, err)
+		}
+		if existing.GetPostgresCdcConfig().GetReplicateDdl() {
+			return flow.Name, nil
+		}
+	}
+	return "", nil
 }
 
 // checkBigQueryCDCDestination rejects BigQuery CDC mirrors whose destination is not ClickHouse:
