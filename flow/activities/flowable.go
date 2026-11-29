@@ -231,6 +231,7 @@ func (a *FlowableActivity) CreateRawTable(
 		}
 		defer dstClose(ctx)
 
+		config.ReplicateDdl = flowConfig.GetPostgresCdcConfig().GetReplicateDdl()
 		res, err := dstConn.CreateRawTable(ctx, config)
 		if err != nil {
 			return nil, a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
