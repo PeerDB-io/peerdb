@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -85,6 +86,11 @@ func (c *PostgresConnector) SyncPg(ctx context.Context, req *model.SyncRecordsRe
 	return syncRecordsCore(ctx, c, req)
 }
 
+// ddlApplier stores and applies DDL replicated from a Postgres source (connectors/postgres/ddl).
+func (c *PostgresConnector) ddlApplier() *ddl.Applier {
+	return ddl.NewApplier(c.conn, c.logger, c.metadataSchema)
+}
+
 // syncRecordsCore pushes records to the destination.
 func syncRecordsCore[Items model.Items](
 	ctx context.Context,
@@ -98,6 +104,8 @@ func syncRecordsCore[Items model.Items](
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
 	// rows of a record that writes more than one, waiting for the next calls
 	var pendingRows [][]any
+	// with replicated DDL, raw rows carry the number of DDL statements before them in the batch
+	var ddls []ddl.PendingDDL
 	streamReadFunc := func() ([]any, error) {
 		if len(pendingRows) > 0 {
 			row := pendingRows[0]
@@ -192,6 +200,18 @@ func syncRecordsCore[Items model.Items](
 				}
 				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
+			case *model.DDLRecord[Items]:
+				if !req.ReplicateDDL {
+					return nil, fmt.Errorf("DDL record at LSN %d in a mirror that does not replicate DDL", typedRecord.CheckpointID)
+				}
+				ddls = append(ddls, ddl.PendingDDL{
+					Seq:            int32(len(ddls)),
+					LSN:            typedRecord.CheckpointID,
+					Payload:        typedRecord.Payload,
+					MirroredTables: typedRecord.MirroredTables,
+				})
+				continue
+
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)
 			}
@@ -203,6 +223,16 @@ func syncRecordsCore[Items model.Items](
 
 		return nil, nil
 	}
+	readRow := streamReadFunc
+	if req.ReplicateDDL {
+		readRow = func() ([]any, error) {
+			row, err := streamReadFunc()
+			if row != nil {
+				row = append(row, int32(len(ddls)))
+			}
+			return row, err
+		}
+	}
 
 	syncRecordsTx, err := c.conn.Begin(ctx)
 	if err != nil {
@@ -210,12 +240,15 @@ func syncRecordsCore[Items model.Items](
 	}
 	defer shared.RollbackTx(syncRecordsTx, c.logger)
 
+	copyColumns := []string{
+		"_peerdb_uid", "_peerdb_timestamp", "_peerdb_destination_table_name", "_peerdb_data",
+		"_peerdb_record_type", "_peerdb_match_data", "_peerdb_batch_id", "_peerdb_unchanged_toast_columns",
+	}
+	if req.ReplicateDDL {
+		copyColumns = append(copyColumns, ddl.SeqColumn)
+	}
 	syncedRecordsCount, err := syncRecordsTx.CopyFrom(ctx, pgx.Identifier{c.metadataSchema, rawTableIdentifier},
-		[]string{
-			"_peerdb_uid", "_peerdb_timestamp", "_peerdb_destination_table_name", "_peerdb_data",
-			"_peerdb_record_type", "_peerdb_match_data", "_peerdb_batch_id", "_peerdb_unchanged_toast_columns",
-		},
-		pgx.CopyFromFunc(streamReadFunc))
+		copyColumns, pgx.CopyFromFunc(readRow))
 	if err != nil {
 		return nil, fmt.Errorf("error syncing records: %w", err)
 	}
@@ -226,6 +259,12 @@ func syncRecordsCore[Items model.Items](
 
 	c.logger.Info(fmt.Sprintf("synced %d records to Postgres table %s via COPY",
 		syncedRecordsCount, rawTableIdentifier))
+
+	if len(ddls) > 0 {
+		if err := c.ddlApplier().StoreBatch(ctx, syncRecordsTx, req.FlowJobName, req.SyncBatchID, ddls); err != nil {
+			return nil, err
+		}
+	}
 
 	if len(req.Records.SchemaDeltas) != 0 {
 		if err := c.prepareSyncSchema(ctx, req.FlowJobName, req.Records.SchemaDeltas); err != nil {
@@ -241,6 +280,9 @@ func syncRecordsCore[Items model.Items](
 	}
 	if err := syncRecordsTx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	if len(ddls) > 0 {
+		c.logger.Info("synced replicated DDL", slog.Int64("batchID", req.SyncBatchID), slog.Int("statements", len(ddls)))
 	}
 
 	return &model.SyncResponse{
@@ -478,6 +520,12 @@ func (c *PostgresConnector) CreateRawTable(ctx context.Context, req *protos.Crea
 		return nil, fmt.Errorf("error creating destination table index on raw table: %w", err)
 	}
 
+	if req.ReplicateDdl {
+		if err := c.ddlApplier().EnsureTables(ctx, createRawTableTx, rawTableIdentifier); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := createRawTableTx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("error committing transaction for creating raw table: %w", err)
 	}
@@ -633,6 +681,9 @@ func (c *PostgresConnector) SyncFlowCleanup(ctx context.Context, jobName string)
 		fmt.Sprintf(dropTableIfExistsSQL, c.metadataSchema, getRawTableIdentifier(jobName)), syncFlowCleanupTx,
 	); err != nil {
 		return fmt.Errorf("unable to drop raw table: %w", err)
+	}
+	if err := c.ddlApplier().DropMirror(ctx, syncFlowCleanupTx, jobName); err != nil {
+		return err
 	}
 
 	mirrorJobsTableExists, err := c.tableExists(ctx, &common.QualifiedTable{
