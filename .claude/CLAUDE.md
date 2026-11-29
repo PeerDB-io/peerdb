@@ -8,6 +8,7 @@ See `docs/` for detailed architecture and design documents:
 
 - `docs/peerdb-architecture.md` — Architecture overview: system components, connector matrix, data flows (CDC, QRep, snapshot), type system, configuration, and observability.
 - `docs/deep-dive-design-document.md` — Implementation-level deep dive: code-level details for each CDC connector, normalization engine, snapshot system, workflow orchestration, and known limitations.
+- `flow/connectors/postgres/ddl/README.md` — Postgres → Postgres DDL replication: event-trigger capture, pull, segmented normalize, paging, and what it cannot see.
 - `docs/tricky-areas.md` — Tricky code areas: what to watch for in a PR and known traps. Read the matching section before changing or reviewing files under its paths.
 
 ## CI test results
