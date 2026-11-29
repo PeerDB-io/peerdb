@@ -31,15 +31,16 @@ var scenarioSetup = []string{
 		FROM generate_series(1, 20) g`,
 }
 
-// runScenario runs statements on a mirror of scenarioSetup, plus extraSetup, and requires the
-// destination to converge.
-func (s PeerFlowE2ETestSuitePG) runScenario(name string, extraSetup []string, stmts ...string) {
+// runScenario runs statements on a mirror of scenarioSetup, plus extraSetup, requires the
+// destination to converge, and returns the destination's description.
+func (s PeerFlowE2ETestSuitePG) runScenario(name string, extraSetup []string, stmts ...string) string {
 	m := s.newDDLMirror(name, append(slices.Clone(scenarioSetup), extraSetup...), "t1", "t2")
 	for _, stmt := range stmts {
 		m.exec(stmt)
 	}
-	m.converge(2 * time.Minute)
+	dst := m.converge(2 * time.Minute)
 	m.stop()
+	return dst
 }
 
 // The first ALTER DOMAIN on a domain that existed before the mirror, but that no mirrored table
@@ -212,6 +213,25 @@ func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Rejects_Reverse_Mirror() {
 	require.Equal(s.t, codes.FailedPrecondition, st.Code())
 	require.Equal(s.t, "mirror "+m.config.FlowJobName+" already replicates DDL from "+m.config.SourceName+" to "+
 		m.config.DestinationName+"; DDL can only be replicated in one direction between two peers", st.Message())
-
 	m.stop()
+}
+
+// Triggers on mirrored tables are created, renamed, enabled and disabled, recreated when their
+// definition changes, and dropped.
+func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Triggers() {
+	dst := s.runScenario("triggers",
+		[]string{"CREATE FUNCTION S.fill_a() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.a := coalesce(NEW.a, 'trg'); RETURN NEW; END $$"},
+		"CREATE TRIGGER t1_fill BEFORE INSERT ON S.t1 FOR EACH ROW EXECUTE FUNCTION S.fill_a()",
+		"CREATE TRIGGER t2_fill BEFORE INSERT ON S.t2 FOR EACH ROW EXECUTE FUNCTION S.fill_a()",
+		"ALTER TRIGGER t1_fill ON S.t1 RENAME TO t1_fill_renamed",
+		"ALTER TABLE S.t1 DISABLE TRIGGER t1_fill_renamed",
+		"ALTER TABLE S.t2 ENABLE ALWAYS TRIGGER t2_fill",
+		"CREATE OR REPLACE TRIGGER t2_fill BEFORE INSERT OR UPDATE ON S.t2 FOR EACH ROW EXECUTE FUNCTION S.fill_a()",
+		"CREATE TRIGGER t2_gone AFTER DELETE ON S.t2 FOR EACH ROW EXECUTE FUNCTION S.fill_a()",
+		"DROP TRIGGER t2_gone ON S.t2",
+		"INSERT INTO S.t1 (id) VALUES (1000)",
+	)
+	require.Contains(s.t, dst, "t1_fill_renamed")
+	require.Contains(s.t, dst, "t2_fill BEFORE INSERT OR UPDATE ON ")
+	require.NotContains(s.t, dst, "t2_gone")
 }
