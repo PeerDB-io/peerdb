@@ -30,6 +30,7 @@ func (p *planner) planMirroredTable(tc *TableChange, target Target) {
 		return
 	}
 	post := tc.Post
+	p.deps.add(&post.DependsOn, post.QName)
 	if tc.Pre == nil {
 		p.notice(post.QName, false,
 			"PeerDB has no stored state of %s, so only its dependencies are ensured; the destination table is verified as is",
