@@ -673,6 +673,8 @@ func TestPlanPartitionMembership(t *testing.T) {
 			`CREATE TABLE IF NOT EXISTS "App"."P2" PARTITION OF "dst"."T1" FOR VALUES FROM (10) TO (20) PARTITION BY LIST (b)`,
 			`ALTER TABLE "dst"."T1" ATTACH PARTITION "App"."P2" FOR VALUES FROM (10) TO (20)`,
 			`ALTER TABLE "App"."P2" ADD CONSTRAINT "P2_b" CHECK ((b > 0))`,
+			// the destination's new partition is owned by the user that created it
+			`ALTER TABLE "App"."P2" OWNER TO "alice"`,
 		}, sqls(got))
 		require.Empty(t, got.Notices)
 	})

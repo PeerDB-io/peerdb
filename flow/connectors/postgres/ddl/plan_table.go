@@ -163,6 +163,7 @@ func (d *tableDiff) diff() {
 	d.diffTriggers()
 	d.diffPolicies()
 	d.diffTableSettings()
+	d.diffOwnership()
 	d.diffChildren()
 }
 
