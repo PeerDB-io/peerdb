@@ -51,7 +51,9 @@ func PlanMessage(msg *Message, r Resolver) (Plan, error) {
 		p.planRelation(&msg.Tables[i])
 	}
 	p.planDeps()
+	p.ensureFunctions()
 	p.planStandaloneTypes()
+	p.planStandaloneFunctions()
 	p.planDroppedObjects()
 
 	var plan Plan
@@ -107,6 +109,8 @@ func (p *planner) planDroppedObjects() {
 		}
 		var st Statement
 		switch d.ObjectType {
+		case "function", "procedure":
+			st = dropFunction(d)
 		case "type", "domain":
 			if strings.HasSuffix(d.Identity, "[]") {
 				continue
