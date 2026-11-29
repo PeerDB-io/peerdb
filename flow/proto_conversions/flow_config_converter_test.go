@@ -120,6 +120,23 @@ func TestFlowConnectionConfigsOneof(t *testing.T) {
 	require.Nil(t, unsetAPI.SourceConnectorConfig)
 }
 
+func TestFlowConnectionConfigsPostgresOneof(t *testing.T) {
+	api := &protos.FlowConnectionConfigs{
+		FlowJobName: "pg_oneof_test",
+		SourceConnectorConfig: &protos.FlowConnectionConfigs_PostgresCdcConfig{
+			PostgresCdcConfig: &protos.PostgresCdcConfig{ReplicateDdl: true},
+		},
+	}
+
+	core := FlowConnectionConfigsToCore(api)
+	require.True(t, core.GetPostgresCdcConfig().GetReplicateDdl())
+	require.Nil(t, core.GetBigqueryCdcConfig())
+
+	roundTripped := &protos.FlowConnectionConfigs{}
+	copyFieldsByNumber(core.ProtoReflect(), roundTripped.ProtoReflect())
+	require.Truef(t, proto.Equal(api, roundTripped), "round trip mismatch:\nbefore: %v\nafter:  %v", api, roundTripped)
+}
+
 func TestFlowConnectionConfigsNil(t *testing.T) {
 	require.Nil(t, FlowConnectionConfigsToCore(nil))
 }

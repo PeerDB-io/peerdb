@@ -145,6 +145,7 @@ func (c *CDCStore[T]) initPebbleDB() error {
 	gob.Register(&model.RelationRecord[T]{})
 	gob.Register(&model.MessageRecord[T]{})
 	gob.Register(&model.TruncateRecord[T]{})
+	gob.Register(&model.DDLRecord[T]{})
 
 	var err error
 	// we don't want a WAL since cache, we don't want to overwrite another DB either
