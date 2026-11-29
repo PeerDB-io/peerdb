@@ -124,7 +124,108 @@ func (c *PostgresConnector) CheckSourceTables(
 		}
 	}
 
+	if !noCDC {
+		if err := c.CheckReplicaIdentityFullGeneratedColumns(ctx, tableNames, pubName); err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+// CheckReplicaIdentityFullGeneratedColumns rejects tables that would break the source application's
+// writes once they are in the mirror's publication.
+//
+// Since Postgres 18, while a table with REPLICA IDENTITY FULL is in a publication that does not publish
+// all of its generated columns, Postgres rejects every UPDATE and DELETE on that table with
+// "Replica identity must not contain unpublished generated columns". INSERTs keep working, so the
+// breakage only surfaces once the application updates or deletes rows. Virtual generated columns can
+// never be published, and stored ones only when the publication has publish_generated_columns = stored,
+// which the publication PeerDB creates does not set. Postgres 17 and older allow these writes.
+//
+// The check runs on the tables themselves and on their partitions and inheritance children, since a
+// publication of a table covers its descendants and they have their own replica identity.
+// pubName is the user-provided publication, or empty when PeerDB creates the publication.
+func (c *PostgresConnector) CheckReplicaIdentityFullGeneratedColumns(
+	ctx context.Context, tableNames []*common.QualifiedTable, pubName string,
+) error {
+	if len(tableNames) == 0 {
+		return nil
+	}
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get server version: %w", err)
+	}
+	if pgVersion < shared.POSTGRES_18 {
+		return nil
+	}
+
+	publishesStoredGenerated := false
+	if pubName != "" {
+		if err := c.conn.QueryRow(ctx,
+			"SELECT pubgencols = 's' FROM pg_publication WHERE pubname = $1", pubName,
+		).Scan(&publishesStoredGenerated); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("failed to check publish_generated_columns of publication %s: %w", pubName, err)
+		}
+	}
+
+	schemas := make([]string, 0, len(tableNames))
+	tables := make([]string, 0, len(tableNames))
+	for _, table := range tableNames {
+		schemas = append(schemas, table.Namespace)
+		tables = append(tables, table.Table)
+	}
+	rows, err := c.conn.Query(ctx, `
+		WITH RECURSIVE rels(mirrored, relid) AS (
+			SELECT c.oid, c.oid
+			FROM unnest($1::text[], $2::text[]) AS input(schemaname, tablename)
+			JOIN pg_namespace n ON n.nspname = input.schemaname
+			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = input.tablename
+			UNION
+			SELECT rels.mirrored, i.inhrelid FROM rels JOIN pg_inherits i ON i.inhparent = rels.relid
+		)
+		SELECT format('%I.%I', mn.nspname, m.relname), format('%I.%I', n.nspname, c.relname),
+			array_agg(quote_ident(a.attname) ORDER BY a.attnum)
+		FROM rels
+		JOIN pg_class m ON m.oid = rels.mirrored
+		JOIN pg_namespace mn ON mn.oid = m.relnamespace
+		JOIN pg_class c ON c.oid = rels.relid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = rels.relid
+		WHERE c.relkind = 'r' AND c.relreplident = 'f'
+			AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated <> ''
+			AND (a.attgenerated = 'v' OR NOT $3)
+		GROUP BY 1, 2
+		ORDER BY 1, 2`,
+		schemas, tables, publishesStoredGenerated)
+	if err != nil {
+		return fmt.Errorf("failed to check generated columns of REPLICA IDENTITY FULL tables: %w", err)
+	}
+	offenders, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var mirrored, relation string
+		var columns []string
+		if err := row.Scan(&mirrored, &relation, &columns); err != nil {
+			return "", err
+		}
+		if relation != mirrored {
+			relation = fmt.Sprintf("%s (descendant of %s)", relation, mirrored)
+		}
+		return fmt.Sprintf("%s: %s", relation, strings.Join(columns, ", ")), nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to check generated columns of REPLICA IDENTITY FULL tables: %w", err)
+	}
+	if len(offenders) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("on Postgres 18 and later, tables with REPLICA IDENTITY FULL must not have generated columns "+
+		"that the publication does not publish: while such a table is in the mirror's publication, Postgres rejects "+
+		"every UPDATE and DELETE on it (\"Replica identity must not contain unpublished generated columns\"). "+
+		"Affected tables and generated columns: %s. "+
+		"Hint: give these tables REPLICA IDENTITY DEFAULT (with a primary key) or REPLICA IDENTITY USING INDEX, "+
+		"for example ALTER TABLE <table> REPLICA IDENTITY DEFAULT, or remove them from the mirror",
+		strings.Join(offenders, "; "))
 }
 
 func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, username string) error {
