@@ -30,7 +30,7 @@ calls it directly: the source from `cdc_ddl.go` and `postgres_source.go`, the de
 | `capture.sql` | The event triggers and their functions, installed on the source |
 | `capture.go` | `Script` (capture.sql, embedded), `Version`, `InstallCommand` |
 | `payload.go` | The message format |
-| `source.go` | Checking the installation, the baseline, decoding at pull time |
+| `source.go` | Checking the installation, the baseline, decoding at pull time and the partition routing it changes |
 | `plan*.go` | Turning a message into destination statements |
 | `object_state.go` | The stored before state, and completing messages from it |
 | `apply.go` | Running the plans in normalize |
@@ -55,9 +55,11 @@ DDL from it, by running the script with the command below.
   `SetupReplication` fail with a precondition error, before the replication slot exists, unless
   capture is installed at exactly this PeerDB's version and the peer's user can describe the
   mirror's tables with it. Validation describes them in a transaction that it rolls back.
-- **Upgrades.** When a PeerDB upgrade changes `Version`, every mirror that replicates DDL from the
-  database stops with a DDL replication error when its next pull starts, until an operator runs
-  the new script.
+- **Upgrades.** When a PeerDB upgrade changes `Version`, mirrors that replicate DDL from the
+  database keep replicating rows. The first DDL message of the other version stops the pull with a
+  blocking `DDLReplicationError` (see Pull). The message stays in the slot, so each retried pull
+  stops on it again: an operator runs the new script, then resyncs the mirror. Until the script
+  runs, validation and `SetupReplication` reject new mirrors.
 - **Removal**, by an operator, after the mirrors that replicate DDL are dropped. Dropping mirrors
   leaves capture in place.
 

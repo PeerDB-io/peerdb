@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
@@ -174,6 +175,7 @@ type Decoded struct {
 	Payload []byte
 	// RelIDs are the source relids the message describes
 	RelIDs []uint32
+	tables []TableChange
 }
 
 // Decode checks that this PeerDB can apply a captured message's payload. The source is trusted:
@@ -188,5 +190,69 @@ func Decode(payload []byte) (Decoded, error) {
 	for _, table := range msg.Tables {
 		relIDs = append(relIDs, uint32(table.OID))
 	}
-	return Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs}, nil
+	return Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs, tables: msg.Tables}, nil
+}
+
+// FollowHierarchy returns a copy of the child-to-parent relid map that follows the partitions and
+// inheritance children the message attached, detached, created or dropped, and the relkinds of
+// the mirrored parents it remapped: rows of a detached child must stop going to the parent, whose
+// destination no longer has it. Inheritance children are remapped only with inheritance.
+func (d *Decoded) FollowHierarchy(
+	childToParent map[uint32]uint32, mirrored map[uint32]string, inheritance bool,
+) (map[uint32]uint32, map[uint32]byte) {
+	out := maps.Clone(childToParent)
+	if out == nil {
+		out = make(map[uint32]uint32)
+	}
+	relkinds := make(map[uint32]byte)
+	remaps := func(parentRelkind string) bool {
+		return parentRelkind == "p" || (parentRelkind == "r" && inheritance)
+	}
+	for i := range d.tables {
+		t := &d.tables[i]
+		relID := uint32(t.OID)
+		if t.Post == nil {
+			delete(out, relID)
+			continue
+		}
+		if _, ok := mirrored[relID]; ok {
+			if !remaps(t.Post.Relkind) {
+				continue
+			}
+			children := make(map[uint32]struct{}, len(t.Post.Children))
+			for _, child := range t.Post.Children {
+				children[uint32(child.OID)] = struct{}{}
+			}
+			for child, parent := range out {
+				if _, ok := children[child]; parent == relID && !ok {
+					delete(out, child)
+				}
+			}
+			for child := range children {
+				_, mapped := out[child]
+				if _, childMirrored := mirrored[child]; !mapped && !childMirrored {
+					out[child] = relID
+				}
+			}
+			relkinds[relID] = t.Post.Relkind[0]
+			continue
+		}
+		// as a child: remapped to its first mirrored parent, as getChildToParentRelIDMap does
+		delete(out, relID)
+		parentRelkind := "r"
+		if t.Post.PartitionBound != nil {
+			parentRelkind = "p"
+		}
+		if !remaps(parentRelkind) {
+			continue
+		}
+		for _, parent := range t.Post.Parents {
+			if _, ok := mirrored[uint32(parent.OID)]; ok {
+				out[relID] = uint32(parent.OID)
+				relkinds[uint32(parent.OID)] = parentRelkind[0]
+				break
+			}
+		}
+	}
+	return out, relkinds
 }

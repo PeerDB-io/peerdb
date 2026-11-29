@@ -79,3 +79,58 @@ func TestCaptureInstallScript(t *testing.T) {
 	installCapture(t, conn, role)
 	require.NoError(t, CheckCapture(ctx, u, []string{"s.t"}))
 }
+
+// Partitions and inheritance children a DDL message attaches, detaches, creates or drops are
+// remapped to, or no longer remapped to, their mirrored parent from the message on.
+func TestFollowHierarchy(t *testing.T) {
+	// 10 is a mirrored partitioned table with partitions 11 and 12; 20 a mirrored table with an
+	// inheritance child 21; 30 a table that is not mirrored, with a partition 31
+	mirrored := map[uint32]string{10: "App.Parent", 20: "App.Base"}
+	childToParent := map[uint32]uint32{11: 10, 12: 10}
+	inheritance := false
+	follow := func(tables string) map[uint32]byte {
+		t.Helper()
+		decoded, err := Decode(fmt.Appendf(nil, `{"v": %d, "tag": "ALTER TABLE", "tables": %s}`, Version, tables))
+		require.NoError(t, err)
+		var relkinds map[uint32]byte
+		childToParent, relkinds = decoded.FollowHierarchy(childToParent, mirrored, inheritance)
+		return relkinds
+	}
+
+	// DETACH 11, ATTACH 13: the parent's children list
+	require.Equal(t, map[uint32]byte{10: 'p'},
+		follow(`[{"oid": "10", "post": {"relkind": "p", "children": [{"oid": "12"}, {"oid": "13"}]}}]`))
+	require.Equal(t, map[uint32]uint32{12: 10, 13: 10}, childToParent)
+	// CREATE TABLE ... PARTITION OF: the child's parents
+	require.Equal(t, map[uint32]byte{10: 'p'}, follow(`[{"oid": "14", "post": {"relkind": "r",
+		"partition_bound": "FOR VALUES IN (4)", "parents": [{"oid": "10", "schema": "App", "name": "Parent"}]}}]`))
+	require.Equal(t, map[uint32]uint32{12: 10, 13: 10, 14: 10}, childToParent)
+	// DROP TABLE of a partition
+	require.Empty(t, follow(`[{"oid": "12", "post": null}]`))
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, childToParent)
+	// a partition of a table that is not mirrored stays as it is
+	require.Empty(t, follow(`[{"oid": "31", "post": {"relkind": "r", "partition_bound": "DEFAULT", "parents": [{"oid": "30"}]}},
+		{"oid": "30", "post": {"relkind": "p", "children": [{"oid": "31"}]}}]`))
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, childToParent)
+
+	// inheritance children are remapped only when the mirror handles inheritance
+	inherit := `[{"oid": "21", "post": {"relkind": "r", "parents": [{"oid": "20", "schema": "App", "name": "Base"}]}}]`
+	require.Empty(t, follow(inherit))
+	require.NotContains(t, childToParent, uint32(21))
+	inheritance = true
+	require.Equal(t, map[uint32]byte{20: 'r'}, follow(inherit))
+	require.Equal(t, uint32(20), childToParent[21])
+	// NO INHERIT
+	require.Empty(t, follow(`[{"oid": "21", "post": {"relkind": "r", "parents": null}}]`))
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, childToParent)
+
+	// the map passed in is left as it was
+	before := map[uint32]uint32{13: 10}
+	decoded, err := Decode(fmt.Appendf(nil, `{"v": %d, "tag": "DROP TABLE", "tables": [{"oid": "13", "post": null}]}`, Version))
+	require.NoError(t, err)
+	after, _ := decoded.FollowHierarchy(before, mirrored, inheritance)
+	require.Empty(t, after)
+	require.Equal(t, map[uint32]uint32{13: 10}, before)
+	after, _ = decoded.FollowHierarchy(nil, mirrored, inheritance)
+	require.Equal(t, map[uint32]uint32{}, after, "a map the caller can add to")
+}

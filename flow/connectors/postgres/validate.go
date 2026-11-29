@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
@@ -249,6 +250,7 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 	}
 
 	sourceTables := make([]*common.QualifiedTable, 0, len(cfg.TableMappings))
+	sourceTableIdentifiers := make([]string, 0, len(cfg.TableMappings))
 	for _, tableMapping := range cfg.TableMappings {
 		parsedTable, parseErr := common.ParseTableIdentifier(tableMapping.SourceTableIdentifier)
 		if parseErr != nil {
@@ -256,6 +258,7 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		}
 
 		sourceTables = append(sourceTables, parsedTable)
+		sourceTableIdentifiers = append(sourceTableIdentifiers, tableMapping.SourceTableIdentifier)
 	}
 
 	pubName := cfg.PublicationName
@@ -264,7 +267,11 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		return fmt.Errorf("provided source tables invalidated: %w", err)
 	}
 
-	if pubName == "" && !noCDC {
+	if noCDC {
+		return nil
+	}
+
+	if pubName == "" {
 		srcTableNames := make([]string, 0, len(sourceTables))
 		for _, srcTable := range sourceTables {
 			srcTableNames = append(srcTableNames, srcTable.String())
@@ -275,6 +282,9 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		}
 	}
 
+	if cfg.GetPostgresCdcConfig().GetReplicateDdl() {
+		return ddl.CheckCapture(ctx, c.conn, sourceTableIdentifiers)
+	}
 	return nil
 }
 
