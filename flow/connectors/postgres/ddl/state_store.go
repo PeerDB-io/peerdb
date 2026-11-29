@@ -1,0 +1,309 @@
+package ddl
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// PeerDB keeps the last state it applied of every source relation and type a mirror's DDL
+// described, on the destination in peerdb_ddl_object_state, written in the transaction that
+// applies it. That state is the "before" each new message is diffed against: messages carry only
+// the state after their statement. A mirror starts from the baseline message its source emits
+// right after the replication slot is created.
+const ddlObjectStateTable = "peerdb_ddl_object_state"
+
+const (
+	classRelation = "pg_class"
+	classType     = "pg_type"
+)
+
+type objectKey struct {
+	class string
+	oid   OID
+}
+
+// objectStates is the stored state, as a batch's messages are planned in order.
+type objectStates map[objectKey]json.RawMessage
+
+// stateUpdate sets (or, with a nil state, removes) an object's stored state.
+type stateUpdate struct {
+	state json.RawMessage
+	key   objectKey
+}
+
+func (s objectStates) table(oid OID) (*TableState, error) {
+	raw, ok := s[objectKey{class: classRelation, oid: oid}]
+	if !ok {
+		return nil, nil
+	}
+	var state TableState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("invalid stored state of relation %d: %w", oid, err)
+	}
+	return &state, nil
+}
+
+func (s objectStates) typ(oid OID) (*TypeState, error) {
+	raw, ok := s[objectKey{class: classType, oid: oid}]
+	if !ok {
+		return nil, nil
+	}
+	var state TypeState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, fmt.Errorf("invalid stored state of type %d: %w", oid, err)
+	}
+	return &state, nil
+}
+
+func (s objectStates) setTable(oid OID, state *TableState) (stateUpdate, error) {
+	key := objectKey{class: classRelation, oid: oid}
+	if state == nil {
+		return s.remove(key), nil
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return stateUpdate{}, err
+	}
+	return s.store(key, raw), nil
+}
+
+func (s objectStates) setType(oid OID, state *TypeState) (stateUpdate, error) {
+	key := objectKey{class: classType, oid: oid}
+	if state == nil {
+		return s.remove(key), nil
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return stateUpdate{}, err
+	}
+	return s.store(key, raw), nil
+}
+
+func (s objectStates) store(key objectKey, raw json.RawMessage) stateUpdate {
+	s[key] = raw
+	return stateUpdate{key: key, state: raw}
+}
+
+func (s objectStates) remove(key objectKey) stateUpdate {
+	delete(s, key)
+	return stateUpdate{key: key}
+}
+
+// prepareMessage gives a message its before states from the stored ones, turns scoped and
+// partial messages into complete changes, and returns the state updates applying it implies.
+// A baseline message only updates the stored state.
+func prepareMessage(msg *Message, states objectStates) ([]stateUpdate, error) {
+	var updates []stateUpdate
+
+	if msg.Scope == ScopeIndex {
+		// only the indexes the statement created: the rest of the table state may be stale
+		created := make(map[OID]struct{})
+		for _, cmd := range msg.Commands {
+			if cmd.ObjectType == "index" && cmd.ObjID != nil {
+				created[*cmd.ObjID] = struct{}{}
+			}
+		}
+		for i := range msg.Tables {
+			change := &msg.Tables[i]
+			pre, err := states.table(change.OID)
+			if err != nil {
+				return nil, err
+			}
+			if pre == nil || change.Post == nil {
+				continue
+			}
+			post, err := copyTableState(pre)
+			if err != nil {
+				return nil, err
+			}
+			change.Pre = pre
+			for _, idx := range change.Post.Indexes {
+				if _, ok := created[idx.OID]; !ok {
+					continue
+				}
+				// CREATE INDEX CONCURRENTLY releases its table lock before its trigger runs, so DDL that
+				// committed meanwhile can stream first and describe the index as not yet valid: this
+				// message's copy replaces it
+				if j := slices.IndexFunc(post.Indexes, func(i Index) bool { return i.OID == idx.OID }); j >= 0 {
+					post.Indexes[j] = idx
+				} else {
+					post.Indexes = append(post.Indexes, idx)
+				}
+			}
+			change.Post = post
+		}
+	}
+
+	// A dropped index (DROP INDEX) leaves its table behind without the source describing it;
+	// the stored state says which table it belonged to.
+	for i := range msg.Dropped {
+		dropped := &msg.Dropped[i]
+		if dropped.ObjectType != "index" {
+			continue
+		}
+		for key := range states {
+			if key.class != classRelation || slices.ContainsFunc(msg.Tables, func(t TableChange) bool { return t.OID == key.oid }) {
+				continue
+			}
+			pre, err := states.table(key.oid)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(pre.Indexes, func(i Index) bool { return i.OID == dropped.ObjID }) {
+				continue
+			}
+			post, err := copyTableState(pre)
+			if err != nil {
+				return nil, err
+			}
+			post.Indexes = slices.DeleteFunc(post.Indexes, func(i Index) bool { return i.OID == dropped.ObjID })
+			msg.Tables = append(msg.Tables, TableChange{OID: key.oid, Pre: pre, Post: post})
+		}
+	}
+
+	for i := range msg.Tables {
+		change := &msg.Tables[i]
+		// read before this message updates it; changes made up above already have theirs
+		if change.Pre == nil {
+			pre, err := states.table(change.OID)
+			if err != nil {
+				return nil, err
+			}
+			change.Pre = pre
+		}
+		if msg.Scope == "" && change.Pre != nil && change.Post != nil {
+			keepUnserializedState(msg, change.Pre, change.Post)
+		}
+		u, err := states.setTable(change.OID, change.Post)
+		if err != nil {
+			return nil, err
+		}
+		updates = append(updates, u)
+	}
+	for i := range msg.Types {
+		change := &msg.Types[i]
+		pre, err := states.typ(change.OID)
+		if err != nil {
+			return nil, err
+		}
+		change.Pre = pre
+		renames, err := noteEnumRenames(states, change)
+		if err != nil {
+			return nil, err
+		}
+		if renames != nil {
+			updates = append(updates, *renames)
+		}
+		u, err := states.setType(change.OID, change.Post)
+		if err != nil {
+			return nil, err
+		}
+		updates = append(updates, u)
+	}
+	if msg.Event == EventBaseline {
+		// the starting point: nothing to apply
+		msg.Tables, msg.Types = nil, nil
+	}
+	if err := refreshDependencies(msg, states); err != nil {
+		return nil, err
+	}
+	return updates, nil
+}
+
+// refreshDependencies replaces the types a message's relations depend on with their stored
+// state. The source reads dependencies without locking them, so a statement can read a type
+// before another transaction changes it (ALTER TYPE ... RENAME VALUE) and commit after it: its
+// snapshot is then older than the stream, and ensuring it would bring back what the change
+// removed. The stored state has every change that committed before the message, so it is never
+// older than the snapshot.
+func refreshDependencies(msg *Message, states objectStates) error {
+	for i := range msg.Tables {
+		post := msg.Tables[i].Post
+		if post == nil {
+			continue
+		}
+		for j := range post.DependsOn.Types {
+			dep := &post.DependsOn.Types[j]
+			stored, err := states.typ(dep.OID)
+			if err != nil {
+				return err
+			}
+			if stored != nil {
+				*dep = *stored
+			}
+		}
+	}
+	return nil
+}
+
+// keepUnserializedState keeps, in a message's post state, the stored state of what DDL on the
+// table can change without being ordered against the message. For a message from a REPEATABLE
+// READ or SERIALIZABLE transaction, that is the indexes: its snapshot can predate a CREATE INDEX
+// or DROP INDEX (neither is ordered with other DDL), so it only changes the indexes its own
+// statement created, altered, dropped or rebuilt.
+func keepUnserializedState(msg *Message, pre, post *TableState) {
+	if !msg.Snapshot {
+		return
+	}
+	own := make(map[OID]struct{})
+	for _, cmd := range msg.Commands {
+		if cmd.ObjectType == "index" && cmd.ObjID != nil {
+			own[*cmd.ObjID] = struct{}{}
+		}
+	}
+	dropped := make(map[OID]struct{})
+	for i := range msg.Dropped {
+		if msg.Dropped[i].ObjectType == "index" {
+			dropped[msg.Dropped[i].ObjID] = struct{}{}
+		}
+	}
+	// ALTER TABLE rebuilds the indexes on a column whose type it changes, with new OIDs and the
+	// same names
+	rebuilds := strings.HasPrefix(msg.Tag, "ALTER TABLE")
+	indexes := make([]Index, 0, len(pre.Indexes))
+	taken := make(map[OID]struct{})
+	for _, stored := range pre.Indexes {
+		if _, ok := dropped[stored.OID]; ok {
+			continue
+		}
+		j := slices.IndexFunc(post.Indexes, func(i Index) bool { return i.OID == stored.OID })
+		if j < 0 && rebuilds {
+			j = slices.IndexFunc(post.Indexes, func(i Index) bool {
+				_, seen := taken[i.OID]
+				return i.Name == stored.Name && !seen
+			})
+		}
+		if j < 0 {
+			// absent from a snapshot that predates it: still there
+			indexes = append(indexes, stored)
+			continue
+		}
+		indexes = append(indexes, post.Indexes[j])
+		taken[post.Indexes[j].OID] = struct{}{}
+	}
+	for _, idx := range post.Indexes {
+		if _, ok := taken[idx.OID]; ok {
+			continue
+		}
+		// the statement's own new indexes, and those backing its constraints (which the
+		// constraints' diff handles); any other is one the snapshot still sees after a DROP INDEX
+		if _, ok := own[idx.OID]; ok || idx.ConstraintOID != nil {
+			indexes = append(indexes, idx)
+		}
+	}
+	post.Indexes = indexes
+}
+
+// EventBaseline is the event of the message describing what a mirror starts from.
+const EventBaseline = "baseline"
+
+func copyTableState(s *TableState) (*TableState, error) {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	var c TableState
+	return &c, json.Unmarshal(raw, &c)
+}
