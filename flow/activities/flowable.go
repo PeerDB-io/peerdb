@@ -2377,13 +2377,20 @@ func (a *FlowableActivity) RunPgDumpSchema(
 		fmt.Sprintf("starting pg_dump schema migration from %s to %s", input.SourceName, input.DestinationName))
 
 	start := time.Now()
-	ignoredErrors, err := connpostgres.RunPgDumpSchema(ctx, srcPgConfig.PostgresConfig, dstPgConfig.PostgresConfig)
+	result, err := connpostgres.RunPgDumpSchema(ctx, srcPgConfig.PostgresConfig, dstPgConfig.PostgresConfig)
 	if err != nil {
-		return false, a.Alerter.LogFlowError(ctx, input.FlowName, fmt.Errorf("pg_dump schema migration failed: %w", err))
+		// WrapError keeps a non-retryable cause (an extension the destination can't
+		// install) non-retryable, so setup fails now instead of retrying forever.
+		return false, a.Alerter.LogFlowError(ctx, input.FlowName, shared.WrapError("pg_dump schema migration failed", err))
+	}
+
+	for _, warning := range result.ExtensionWarnings {
+		logger.Warn("pg_dump schema migration: " + warning)
+		a.Alerter.LogFlowWarning(ctx, input.FlowName, fmt.Errorf("pg_dump schema migration: %s", warning))
 	}
 
 	elapsed := time.Since(start).Round(time.Millisecond)
-	if ignoredErrors != "" {
+	if ignoredErrors := result.IgnoredErrors; ignoredErrors != "" {
 		logger.Warn("pg_dump schema migration completed with skipped statements",
 			slog.Duration("elapsed", elapsed), slog.String("errors", ignoredErrors))
 		a.Alerter.LogFlowWarning(ctx, input.FlowName,
