@@ -115,6 +115,13 @@ message BigqueryCdcConfig {
   QueryCdcConfig query_cdc = 2;
 }
 
+message PostgresCdcConfig {
+  // Capture DDL on the source with event triggers that emit transactional logical messages,
+  // and apply it on the destination in WAL order. Only supported for Postgres destinations and
+  // Postgres 14+ sources, and requires privileges to create event triggers on the source.
+  bool replicate_ddl = 1;
+}
+
 // FlowConnectionConfigs is for external use by the API, maintaining backwards compatibility
 // When adding fields here, add them to FlowConnectionConfigsCore too
 message FlowConnectionConfigs {
@@ -167,6 +174,7 @@ message FlowConnectionConfigs {
   // connector-specific mirror config, mirroring Peer's per-connector config oneof
   oneof source_connector_config {
     BigqueryCdcConfig bigquery_cdc_config = 29;
+    PostgresCdcConfig postgres_cdc_config = 31;
   }
 
   // Deprecated: use BigqueryCdcConfig.query_cdc.pull_sync_parallelism instead.
@@ -226,6 +234,7 @@ message FlowConnectionConfigsCore {
 
   oneof source_connector_config {
     BigqueryCdcConfig bigquery_cdc_config = 29;
+    PostgresCdcConfig postgres_cdc_config = 31;
   }
 
   // Deprecated: use BigqueryCdcConfig.query_cdc.pull_sync_parallelism instead.
@@ -301,6 +310,8 @@ message SetupReplicationInput {
   string existing_replication_slot_name = 7;
   string peer_name = 8;
   string destination_name = 9;
+  // install DDL capture (event triggers) on the source before creating the slot
+  bool replicate_ddl = 10;
 }
 
 message SetupReplicationOutput {

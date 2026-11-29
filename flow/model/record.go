@@ -172,6 +172,38 @@ func (r *RelationRecord[T]) GetItems() T {
 func (r *RelationRecord[T]) PopulateCountMap(mapOfCounts map[string]*RecordTypeCounts) {
 }
 
+// DDLRecord is a DDL statement captured on a Postgres source by event triggers (see
+// connectors/postgres/ddl). Its position in the stream is its position in the source WAL, so
+// destinations apply it between the rows before and after it.
+type DDLRecord[T Items] struct {
+	// MirroredTables maps the source relids the message describes that the mirror replicates
+	// to their source table names in the mirror's table mappings. Only the source knows relids.
+	MirroredTables map[uint32]string
+	// Payload is the authenticated JSON payload of the peerdb_ddl logical message.
+	Payload string
+	BaseRecord
+}
+
+func (*DDLRecord[T]) Kind() string {
+	return "ddl"
+}
+
+func (r *DDLRecord[T]) GetDestinationTableName() string {
+	return ""
+}
+
+func (r *DDLRecord[T]) GetSourceTableName() string {
+	return ""
+}
+
+func (r *DDLRecord[T]) GetItems() T {
+	var none T
+	return none
+}
+
+func (r *DDLRecord[T]) PopulateCountMap(mapOfCounts map[string]*RecordTypeCounts) {
+}
+
 type MessageRecord[T Items] struct {
 	Prefix  string
 	Content string
