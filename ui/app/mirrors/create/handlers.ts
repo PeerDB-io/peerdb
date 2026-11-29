@@ -250,6 +250,12 @@ function processCDCConfig(a: CDCConfig): FlowConnectionConfigs {
   if (a.envString) {
     a.env = JSON.parse(a.envString);
   }
+  if (a.postgresCdcConfig?.replicateDdl) {
+    // replicated DDL recreates source types on the destination, and needs the destination to
+    // start as a copy of the source schema
+    a.system = TypeSystem.PG;
+    a.env = { PEERDB_PG_AUTOMATED_SCHEMA_DUMP: 'true', ...a.env };
+  }
   return a as FlowConnectionConfigs;
 }
 
