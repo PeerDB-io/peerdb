@@ -28,6 +28,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/alerting"
 	connmetadata "github.com/PeerDB-io/peerdb/flow/connectors/external_metadata"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/monitoring"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -80,6 +81,10 @@ type PostgresCDCSource struct {
 	flags                                    []string
 	nativeJSONEnabled                        bool
 	warnedTypeChanges                        sync.Map
+
+	// replicateDDL: captured DDL messages drive schema changes, and RelationMessages only update
+	// the layout used to decode tuples
+	replicateDDL bool
 }
 
 type PostgresCDCConfig struct {
@@ -99,7 +104,9 @@ type PostgresCDCConfig struct {
 	SourceSchemaAsDestinationColumn          bool
 	SourceSchemaFromInheritanceChild         bool
 	OriginMetaAsDestinationColumn            bool
-	InternalVersion                          uint32
+	// ReplicateDDL turns captured DDL messages into DDLRecords (see connectors/postgres/ddl)
+	ReplicateDDL    bool
+	InternalVersion uint32
 }
 
 const clockOffsetTTL = time.Hour
@@ -195,6 +202,7 @@ func (c *PostgresConnector) NewPostgresCDCSource(ctx context.Context, cdcConfig 
 		hushWarnUnknownTableDetected:             make(map[uint32]struct{}),
 		jsonApi:                                  jsonApi,
 		flowJobName:                              cdcConfig.FlowJobName,
+		replicateDDL:                             cdcConfig.ReplicateDDL,
 		fastProcessJsonColumns:                   cdcConfig.FastProcessJsonColumns,
 		handleInheritanceForNonPartitionedTables: cdcConfig.HandleInheritanceForNonPartitionedTables,
 		sourceSchemaFromInheritanceChild:         cdcConfig.SourceSchemaFromInheritanceChild,
@@ -1056,6 +1064,13 @@ func PullCdcRecords[Items model.Items](
 							records.AddSchemaDelta(req.TableNameMapping, tableSchemaDelta)
 						}
 
+					case *model.DDLRecord[Items]:
+						// counted like a row, so the slot is never acknowledged past it before the
+						// destination has stored it
+						if err := addRecordWithKey(model.TableWithPkey{}, rec); err != nil {
+							return err
+						}
+
 					case *model.MessageRecord[Items]:
 						// if there were no records, we can move lsn,
 						// otherwise push to records so destination can ack once all previous messages processed
@@ -1193,6 +1208,9 @@ func processMessage[Items model.Items](
 			slog.Bool("Transactional", msg.Transactional),
 			slog.String("Prefix", msg.Prefix),
 			slog.String("LSN", msg.LSN.String()))
+		if p.replicateDDL && msg.Transactional && msg.Prefix == ddl.MessagePrefix {
+			return processDDLMessage[Items](ctx, p, msg)
+		}
 		if !msg.Transactional {
 			batch.UpdateLatestCheckpointID(int64(msg.LSN))
 		}
@@ -1432,6 +1450,13 @@ func processRelationMessage[Items model.Items](
 	customTypeMapping, err := p.fetchCustomTypeMapping(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// With DDL replication the captured DDL messages, which precede this RelationMessage in the
+	// stream, describe the change completely; the RelationMessage only gives the new tuple layout.
+	if p.replicateDDL {
+		p.relationMessageMapping[currRel.RelationID] = currRel
+		return nil, nil
 	}
 
 	// retrieve current TableSchema for table changed, mapping uses dst table name as key, need to translate source name

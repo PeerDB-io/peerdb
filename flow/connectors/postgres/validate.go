@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
@@ -272,6 +273,16 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 
 		if err := c.CheckPublicationCreationPermissions(ctx, srcTableNames); err != nil {
 			return fmt.Errorf("invalid publication creation permissions: %w", err)
+		}
+	}
+
+	if cfg.GetPostgresCdcConfig().GetReplicateDdl() && !noCDC {
+		srcTableNames := make([]string, 0, len(cfg.TableMappings))
+		for _, tableMapping := range cfg.TableMappings {
+			srcTableNames = append(srcTableNames, tableMapping.SourceTableIdentifier)
+		}
+		if err := ddl.CheckCapture(ctx, c.conn, srcTableNames); err != nil {
+			return err
 		}
 	}
 
