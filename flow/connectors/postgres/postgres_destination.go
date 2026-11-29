@@ -290,7 +290,8 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
-	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	alwaysIdentityColumns, generatedColumns, err := c.getDestinationGeneratedColumns(ctx,
+		slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	if err != nil {
 		return model.NormalizeResponse{}, err
 	}
@@ -306,6 +307,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		supportsMerge:         pgversion >= shared.POSTGRES_15,
 		metadataSchema:        c.metadataSchema,
 		alwaysIdentityColumns: alwaysIdentityColumns,
+		generatedColumns:      generatedColumns,
 	}
 
 	totalRowsAffected := 0
@@ -374,37 +376,45 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 	)
 }
 
-// getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
-// (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
-// and must not update.
-func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+// getDestinationGeneratedColumns returns, per destination table, the columns the destination generates:
+// GENERATED ALWAYS AS IDENTITY columns (e.g. recreated by pg_dump from the source), which normalize must insert
+// with OVERRIDING SYSTEM VALUE and must not update, and generated columns (GENERATED ALWAYS AS (...)), which
+// the destination computes from the other columns, so normalize must never write them.
+func (c *PostgresConnector) getDestinationGeneratedColumns(
+	ctx context.Context, tables []string,
+) (map[string][]string, map[string][]string, error) {
 	quotedTables := make([]string, 0, len(tables))
 	for _, table := range tables {
 		parsed, err := common.ParseTableIdentifier(table)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname, a.attgenerated <> ''
 		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
 		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
-		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
+		WHERE a.attnum > 0 AND NOT a.attisdropped AND (a.attidentity = 'a' OR a.attgenerated <> '')`, quotedTables)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get identity columns of destination tables: %w", err)
+		return nil, nil, fmt.Errorf("failed to get identity and generated columns of destination tables: %w", err)
 	}
-	result := make(map[string][]string)
+	identity, generated := make(map[string][]string), make(map[string][]string)
 	var idx int64
 	var column string
-	if _, err := pgx.ForEachRow(rows, []any{&idx, &column}, func() error {
+	var isGenerated bool
+	if _, err := pgx.ForEachRow(rows, []any{&idx, &column, &isGenerated}, func() error {
 		table := tables[idx-1]
-		result[table] = append(result[table], column)
+		if isGenerated {
+			generated[table] = append(generated[table], column)
+		} else {
+			identity[table] = append(identity[table], column)
+		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to scan identity columns of destination tables: %w", err)
+		return nil, nil, fmt.Errorf("failed to scan identity and generated columns of destination tables: %w", err)
 	}
-	return result, nil
+	return identity, generated, nil
 }
 
 // CreateRawTable creates a raw table, implementing the Connector interface.
