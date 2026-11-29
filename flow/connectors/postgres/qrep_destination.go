@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -193,9 +194,17 @@ func syncQRepRecords(
 		if err != nil {
 			return -1, nil, fmt.Errorf("faild to get column names: %w", err)
 		}
+		// the staging table has them as plain columns, but the destination computes them
+		generated, err := destinationGeneratedColumns(ctx, tx, dstTableIdentifier, columnNames)
+		if err != nil {
+			return -1, nil, err
+		}
 		setClauseArray := make([]string, 0, len(upsertMatchColsList)+1)
 		selectStrArray := make([]string, 0, len(columnNames))
 		for _, col := range columnNames {
+			if slices.Contains(generated, col) {
+				continue
+			}
 			_, ok := upsertMatchCols[col]
 			quotedCol := common.QuoteIdentifier(col)
 			if !ok {

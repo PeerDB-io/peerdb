@@ -29,6 +29,9 @@ type normalizeStmtGenerator struct {
 	// destination table -> GENERATED ALWAYS AS IDENTITY columns, which need
 	// OVERRIDING SYSTEM VALUE on insert and can't be updated to a non-default value
 	alwaysIdentityColumns map[string][]string
+	// destination table -> generated columns (GENERATED ALWAYS AS (...)), which the destination computes,
+	// so they are never inserted or updated
+	generatedColumns map[string][]string
 	// destination table catalog info, read per batch
 	dst map[string]destinationTableIndexInfo
 	// destination tables with a TRUNCATE in the batch
@@ -48,6 +51,10 @@ func (n *normalizeStmtGenerator) overridingClause(dstTable string) string {
 
 func (n *normalizeStmtGenerator) isAlwaysIdentity(dstTable string, column string) bool {
 	return slices.Contains(n.alwaysIdentityColumns[dstTable], column)
+}
+
+func (n *normalizeStmtGenerator) isGenerated(dstTable string, column string) bool {
+	return slices.Contains(n.generatedColumns[dstTable], column)
 }
 
 func (n *normalizeStmtGenerator) columnTypeToPg(schema *protos.TableSchema, column *protos.FieldDescription) string {
@@ -116,11 +123,12 @@ func (n *normalizeStmtGenerator) generateFallbackStatements(
 		genericColumnType := column.Type
 		quotedCol := common.QuoteIdentifier(column.Name)
 		stringCol := utils.QuoteLiteral(column.Name)
-		columnNames = append(columnNames, quotedCol)
 		pgType := n.columnTypeToPg(normalizedTableSchema, column)
 		expr := n.generateExpr(normalizedTableSchema, genericColumnType, stringCol, pgType)
-
-		flattenedCastsSQLArray = append(flattenedCastsSQLArray, fmt.Sprintf("%s AS %s", expr, quotedCol))
+		if !n.isGenerated(dstTableName, column.Name) {
+			columnNames = append(columnNames, quotedCol)
+			flattenedCastsSQLArray = append(flattenedCastsSQLArray, fmt.Sprintf("%s AS %s", expr, quotedCol))
+		}
 		if slices.Contains(normalizedTableSchema.PrimaryKeyColumns, column.Name) {
 			primaryKeyColumnCasts[column.Name] = expr
 		}
@@ -131,7 +139,7 @@ func (n *normalizeStmtGenerator) generateFallbackStatements(
 	insertColumnsSQL := strings.Join(columnNames, ",")
 	updateColumnsSQLArray := make([]string, 0, columnCount)
 	for _, column := range normalizedTableSchema.Columns {
-		if n.isAlwaysIdentity(dstTableName, column.Name) {
+		if n.isAlwaysIdentity(dstTableName, column.Name) || n.isGenerated(dstTableName, column.Name) {
 			continue
 		}
 		quotedCol := common.QuoteIdentifier(column.Name)
@@ -231,13 +239,15 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 		}
 	}
 	selectExprsSQL := strings.Join(selectExprs, ",")
+	insertColumnNames := make([]string, 0, columnCount+2)
 	insertValuesSQLArray := make([]string, 0, columnCount+2)
-	for _, quotedCol := range quotedColumnNames {
-		insertValuesSQLArray = append(insertValuesSQLArray, "src."+quotedCol)
-	}
-
 	updatableColumnNames := make([]string, 0, columnCount)
 	for i, column := range normalizedTableSchema.Columns {
+		if n.isGenerated(dstTableName, column.Name) {
+			continue
+		}
+		insertColumnNames = append(insertColumnNames, quotedColumnNames[i])
+		insertValuesSQLArray = append(insertValuesSQLArray, "src."+quotedColumnNames[i])
 		if !n.isAlwaysIdentity(dstTableName, column.Name) {
 			updatableColumnNames = append(updatableColumnNames, quotedColumnNames[i])
 		}
@@ -246,15 +256,15 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 	overriding := n.overridingClause(dstTableName)
 	// append synced_at column
 	if n.peerdbCols.SyncedAtColName != "" {
-		quotedColumnNames = append(quotedColumnNames, common.QuoteIdentifier(n.peerdbCols.SyncedAtColName))
+		insertColumnNames = append(insertColumnNames, common.QuoteIdentifier(n.peerdbCols.SyncedAtColName))
 		insertValuesSQLArray = append(insertValuesSQLArray, "CURRENT_TIMESTAMP")
 	}
-	insertColumnsSQL := strings.Join(quotedColumnNames, ",")
+	insertColumnsSQL := strings.Join(insertColumnNames, ",")
 	insertValuesSQL := strings.Join(insertValuesSQLArray, ",")
 
 	if n.peerdbCols.SoftDeleteColName != "" {
 		softDeleteInsertColumnsSQL := strings.Join(
-			append(quotedColumnNames, common.QuoteIdentifier(n.peerdbCols.SoftDeleteColName)), ",")
+			append(insertColumnNames, common.QuoteIdentifier(n.peerdbCols.SoftDeleteColName)), ",")
 		softDeleteInsertValuesSQL := strings.Join(append(insertValuesSQLArray, "TRUE"), ",")
 
 		updateStatementsforToastCols = append(updateStatementsforToastCols,
