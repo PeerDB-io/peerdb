@@ -282,6 +282,19 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 		return nil // no need to validate schema for resync, as we will create or replace the tables
 	}
 
+	// Normalize relies on MERGE (Postgres 15+) to keep unchanged TOAST values. The older
+	// INSERT ... ON CONFLICT fallback writes NULL over them (or fails on NOT NULL columns),
+	// so new mirrors must not target older versions. Resyncs return above so existing
+	// mirrors on older destinations keep working.
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get destination Postgres version: %w", err)
+	}
+	if pgVersion < shared.POSTGRES_15 {
+		return fmt.Errorf("destination Postgres version %d is not supported, Postgres 15 or later is required "+
+			"so that unchanged TOAST values are preserved during CDC", pgVersion/10000)
+	}
+
 	if cfg.System == protos.TypeSystem_PG && cfg.Env["PEERDB_PG_AUTOMATED_SCHEMA_DUMP"] == "true" {
 		return nil // pg_dump will create the schema and tables on the destination
 	}
