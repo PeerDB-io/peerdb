@@ -518,10 +518,27 @@ func (c *PostgresConnector) SetupNormalizedTable(
 		c.logger.Info("[postgres] dropped resync table for resync", slog.String("resyncTable", parsedNormalizedTable.String()))
 	}
 
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return false, fmt.Errorf("error getting destination Postgres version: %w", err)
+	}
+
 	// convert the column names and types to Postgres types
-	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema)
+	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema, pgVersion)
 	_, err = c.execWithLoggingTx(ctx, normalizedTableCreateSQL, createNormalizedTablesTx)
 	if err != nil {
+		// a generation expression can use a function, type or operator that the destination lacks
+		var generated []string
+		for _, column := range tableSchema.Columns {
+			if column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+				generated = append(generated, fmt.Sprintf("%s AS (%s)", common.QuoteIdentifier(column.Name), column.GeneratedExpr))
+			}
+		}
+		if len(generated) > 0 {
+			return false, fmt.Errorf("error while creating normalized table %s, which has the source's generated columns %s;"+
+				" every generation expression must also be valid on the destination: %w",
+				parsedNormalizedTable, strings.Join(generated, ", "), err)
+		}
 		return false, fmt.Errorf("error while creating normalized table: %w", err)
 	}
 
