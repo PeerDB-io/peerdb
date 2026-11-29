@@ -351,3 +351,18 @@ func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Functions() {
 	)
 	require.Contains(s.t, dst, "SELECT x >= 0")
 }
+
+// Sequences that mirrored tables' defaults use are created on the destination, altered and owned
+// like on the source.
+func (s PeerFlowE2ETestSuitePG) Test_DDL_Replication_Sequences() {
+	dst := s.runScenario("sequences", nil,
+		"CREATE SEQUENCE S.t1_n_seq START 100",
+		// added with the default, nextval would rewrite t1 with values the destination can't reproduce, which pages
+		"ALTER TABLE S.t1 ADD COLUMN n bigint",
+		"ALTER TABLE S.t1 ALTER COLUMN n SET DEFAULT nextval('S.t1_n_seq')",
+		"ALTER SEQUENCE S.t1_n_seq INCREMENT BY 5 MAXVALUE 100000",
+		"ALTER SEQUENCE S.t1_n_seq OWNED BY S.t1.n",
+		"INSERT INTO S.t1 (id) VALUES (1000), (1001)",
+	)
+	require.Contains(s.t, dst, "sequence t1_n_seq bigint increment=5")
+}
