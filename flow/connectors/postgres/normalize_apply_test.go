@@ -4,6 +4,7 @@ package connpostgres
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -159,6 +160,38 @@ var applyCases = []applyCase{
 			`0|{"id":"2","v":"5"}|{}|`, `0|{"id":"3","v":"6"}|{}|`,
 		},
 		expect: "1:2 2:5 3:6",
+	},
+	// a generated column on the destination is never written: the destination computes it, and pgoutput doesn't
+	// send it, so the raw rows don't have it. Plain MERGE path:
+	{
+		table: "gmg", ddl: "create table gmg(id int primary key, a int, g int generated always as (a * 2) stored); insert into gmg(id, a) values (1,1)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"a", "int4"}, {"g", "int4"}},
+		raw:    []string{`1|{"id":"1","a":"7"}|{}|`, `0|{"id":"2","a":"5"}|{}|`},
+		expect: "1:7:14 2:5:10",
+	},
+	// ...the source order path, moving a row's key
+	{
+		table: "gpk", ddl: "create table gpk(id int primary key, a int, g int generated always as (a * 2) stored); insert into gpk(id, a) values (1,1)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"a", "int4"}, {"g", "int4"}},
+		raw:    []string{`1|{"id":"3","a":"4"}|{"id":"1","a":null}|`, `0|{"id":"1","a":"9"}|{}|`},
+		expect: "1:9:18 3:4:8",
+	},
+	// ...the MERGE-or-replay path, swapping a unique value
+	{
+		table: "gsw", ddl: "create table gsw(id int primary key, code text not null unique, g text generated always as (code || '!') stored); " +
+			"insert into gsw(id, code) values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}, {"g", "text"}},
+		raw:    []string{`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`},
+		expect: "1:b:b! 2:a:a!",
+	},
+	// ...and the whole-row replay of a table without a key: the old row doesn't have the generated column either,
+	// so it's matched on the other columns
+	{
+		table: "gfl", ddl: "create table gfl(a int, b text, g text generated always as (b || '!') stored); alter table gfl replica identity full; " +
+			"insert into gfl(a, b) values (1,'x'),(1,'x'),(2,'y')",
+		full: true, noKeys: true, cols: [][2]string{{"a", "int4"}, {"b", "text"}, {"g", "text"}},
+		raw:    []string{`2|{"a":"1","b":"x"}|{"a":"1","b":"x"}|`, `1|{"a":"2","b":"z"}|{"a":"2","b":"y"}|`},
+		expect: "1:x:x! 2:z:z!",
 	},
 	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
 	// and an insert then update whose TOAST value the pull side backfilled from the insert
@@ -349,7 +382,7 @@ func TestNormalizeRecordsWithoutMerge(t *testing.T) {
 	req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
 	var cases []applyCase
 	for i, ac := range applyCases {
-		if ac.table == "sw" || ac.table == "sh" || ac.table == "bk" {
+		if ac.table == "sw" || ac.table == "sh" || ac.table == "bk" || ac.table == "gmg" || ac.table == "gsw" {
 			setupApplyCase(t, c, job, ac, 1+100*i)
 			req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
 			cases = append(cases, ac)
@@ -364,6 +397,9 @@ func TestNormalizeRecordsWithoutMerge(t *testing.T) {
 		metadataSchema:     c.metadataSchema,
 	}
 	gen.unchangedToastColumnsMap, err = c.getTableNametoUnchangedCols(ctx, job, 1)
+	require.NoError(t, err)
+	gen.alwaysIdentityColumns, gen.generatedColumns, err = c.getDestinationGeneratedColumns(ctx,
+		slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	require.NoError(t, err)
 	_, err = c.normalizeBatch(ctx, 1, req, gen)
 	require.NoError(t, err)

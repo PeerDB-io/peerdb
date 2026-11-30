@@ -290,7 +290,8 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
-	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	alwaysIdentityColumns, generatedColumns, err := c.getDestinationGeneratedColumns(ctx,
+		slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	if err != nil {
 		return model.NormalizeResponse{}, err
 	}
@@ -306,6 +307,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		supportsMerge:         pgversion >= shared.POSTGRES_15,
 		metadataSchema:        c.metadataSchema,
 		alwaysIdentityColumns: alwaysIdentityColumns,
+		generatedColumns:      generatedColumns,
 	}
 
 	totalRowsAffected := 0
@@ -374,37 +376,45 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 	)
 }
 
-// getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
-// (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
-// and must not update.
-func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+// getDestinationGeneratedColumns returns, per destination table, the columns the destination generates:
+// GENERATED ALWAYS AS IDENTITY columns (e.g. recreated by pg_dump from the source), which normalize must insert
+// with OVERRIDING SYSTEM VALUE and must not update, and generated columns (GENERATED ALWAYS AS (...)), which
+// the destination computes from the other columns, so normalize must never write them.
+func (c *PostgresConnector) getDestinationGeneratedColumns(
+	ctx context.Context, tables []string,
+) (map[string][]string, map[string][]string, error) {
 	quotedTables := make([]string, 0, len(tables))
 	for _, table := range tables {
 		parsed, err := common.ParseTableIdentifier(table)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname, a.attgenerated <> ''
 		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
 		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
-		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
+		WHERE a.attnum > 0 AND NOT a.attisdropped AND (a.attidentity = 'a' OR a.attgenerated <> '')`, quotedTables)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get identity columns of destination tables: %w", err)
+		return nil, nil, fmt.Errorf("failed to get identity and generated columns of destination tables: %w", err)
 	}
-	result := make(map[string][]string)
+	identity, generated := make(map[string][]string), make(map[string][]string)
 	var idx int64
 	var column string
-	if _, err := pgx.ForEachRow(rows, []any{&idx, &column}, func() error {
+	var isGenerated bool
+	if _, err := pgx.ForEachRow(rows, []any{&idx, &column, &isGenerated}, func() error {
 		table := tables[idx-1]
-		result[table] = append(result[table], column)
+		if isGenerated {
+			generated[table] = append(generated[table], column)
+		} else {
+			identity[table] = append(identity[table], column)
+		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to scan identity columns of destination tables: %w", err)
+		return nil, nil, fmt.Errorf("failed to scan identity and generated columns of destination tables: %w", err)
 	}
-	return result, nil
+	return identity, generated, nil
 }
 
 // CreateRawTable creates a raw table, implementing the Connector interface.
@@ -490,10 +500,27 @@ func (c *PostgresConnector) SetupNormalizedTable(
 		c.logger.Info("[postgres] dropped resync table for resync", slog.String("resyncTable", parsedNormalizedTable.String()))
 	}
 
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return false, fmt.Errorf("error getting destination Postgres version: %w", err)
+	}
+
 	// convert the column names and types to Postgres types
-	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema)
+	normalizedTableCreateSQL := generateCreateTableSQLForNormalizedTable(config, parsedNormalizedTable, tableSchema, pgVersion)
 	_, err = c.execWithLoggingTx(ctx, normalizedTableCreateSQL, createNormalizedTablesTx)
 	if err != nil {
+		// a generation expression can use a function, type or operator that the destination lacks
+		var generated []string
+		for _, column := range tableSchema.Columns {
+			if column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+				generated = append(generated, fmt.Sprintf("%s AS (%s)", common.QuoteIdentifier(column.Name), column.GeneratedExpr))
+			}
+		}
+		if len(generated) > 0 {
+			return false, fmt.Errorf("error while creating normalized table %s, which has the source's generated columns %s;"+
+				" every generation expression must also be valid on the destination: %w",
+				parsedNormalizedTable, strings.Join(generated, ", "), err)
+		}
 		return false, fmt.Errorf("error while creating normalized table: %w", err)
 	}
 
@@ -524,6 +551,18 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 			err)
 	}
 	defer shared.RollbackTx(tableSchemaModifyTx, c.logger)
+
+	// Ask conn, not c.conn: during sync, c.conn has the raw records' transaction open.
+	var pgVersion shared.PGVersion
+	if slices.ContainsFunc(schemaDeltas, func(delta *protos.TableSchemaDelta) bool {
+		return slices.ContainsFunc(delta.GetAddedColumns(), func(column *protos.FieldDescription) bool {
+			return column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE
+		})
+	}) {
+		if pgVersion, err = shared.GetMajorVersion(ctx, conn); err != nil {
+			return fmt.Errorf("error getting destination Postgres version: %w", err)
+		}
+	}
 
 	for _, schemaDelta := range schemaDeltas {
 		if schemaDelta == nil || len(schemaDelta.AddedColumns) == 0 {
@@ -558,11 +597,16 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 			}
 
 			_, err = c.execWithLoggingTx(ctx, fmt.Sprintf(
-				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s",
+				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s%s",
 				common.QuoteIdentifier(dstSchemaTable.Namespace),
 				common.QuoteIdentifier(dstSchemaTable.Table),
-				common.QuoteIdentifier(addedColumn.Name), columnType), tableSchemaModifyTx)
+				common.QuoteIdentifier(addedColumn.Name), columnType, generatedClause(addedColumn, pgVersion)), tableSchemaModifyTx)
 			if err != nil {
+				if addedColumn.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+					return fmt.Errorf("failed to add column %s for table %s, generated on the source as (%s),"+
+						" an expression that must also be valid on the destination: %w",
+						addedColumn.Name, schemaDelta.DstTableName, addedColumn.GeneratedExpr, err)
+				}
 				return fmt.Errorf("failed to add column %s for table %s: %w", addedColumn.Name,
 					schemaDelta.DstTableName, err)
 			}
