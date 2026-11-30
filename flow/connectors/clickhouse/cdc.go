@@ -468,8 +468,14 @@ func (c *ClickHouseConnector) RemoveTableEntriesFromRawTable(
 	}
 
 	rawTableName := c.GetRawTableName(req.FlowJobName)
+
+	deleteSettings := chinternal.NewCHSettings(c.chVersion)
 	// Return as soon as the mutation is registered
-	deleteSettings := chinternal.NewCHSettingsString(c.chVersion, chinternal.SettingLightweightDeletesSync, "0")
+	deleteSettings.Add(chinternal.SettingLightweightDeletesSync, "0")
+	// Enforce deletes through mutations regardless of the server settings
+	deleteSettings.Add(chinternal.SettingLightweightDeleteMode, "'alter_update'")
+
+	deleteSettingsStr := deleteSettings.String()
 
 	// chunk to bound statement size, one mutation covers many tables instead of one mutation each
 	for chunk := range slices.Chunk(req.DestinationTableNames, 100) {
@@ -481,7 +487,7 @@ func (c *ClickHouseConnector) RemoveTableEntriesFromRawTable(
 			strings.Join(quoted, ","), req.NormalizeBatchId, req.SyncBatchId)
 		// Better to use lightweight deletes here as the main goal is to not have
 		// rows in the table be visible by the NormalizeRecords' INSERT INTO SELECT queries
-		if err := c.execWithLogging(ctx, fmt.Sprintf("DELETE FROM %s WHERE %s%s", rawTableName, condition, deleteSettings)); err != nil {
+		if err := c.execWithLogging(ctx, fmt.Sprintf("DELETE FROM %s WHERE %s%s", rawTableName, condition, deleteSettingsStr)); err != nil {
 			return fmt.Errorf("unable to remove tables from raw table: %w", err)
 		}
 

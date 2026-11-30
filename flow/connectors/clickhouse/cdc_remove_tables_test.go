@@ -87,7 +87,8 @@ func TestRemoveTableEntriesFromRawTableReturnsWhenNoRowsRemain(t *testing.T) {
 		require.NoError(t, c.RemoveTableEntriesFromRawTable(t.Context(), removeTablesInput("t1")))
 
 		require.Equal(t, []string{
-			"DELETE FROM _peerdb_raw_test_flow WHERE " + rawDeleteCondition + " SETTINGS lightweight_deletes_sync=0",
+			"DELETE FROM _peerdb_raw_test_flow WHERE " + rawDeleteCondition +
+				" SETTINGS lightweight_delete_mode='alter_update', lightweight_deletes_sync=0",
 		}, conn.deletes)
 		require.Equal(t, []string{"SELECT 1 FROM _peerdb_raw_test_flow WHERE " + rawDeleteCondition + " LIMIT 1"}, conn.probes)
 		require.Equal(t, []time.Duration{5 * time.Second}, conn.probedAt, "first check comes after the first interval")
@@ -163,10 +164,23 @@ func TestRemoveTableEntriesFromRawTableReturnsProbeError(t *testing.T) {
 	})
 }
 
+func TestRemoveTableEntriesFromRawTableOmitsDeleteModeBeforeItExists(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := &rawDeleteConn{remaining: func(string, int) bool { return false }}
+		// lightweight_delete_mode was added in ClickHouse 25.5, lightweight_deletes_sync in 24.4
+		c := newRawDeleteConnector(conn, &chproto.Version{Major: 25, Minor: 4})
+
+		require.NoError(t, c.RemoveTableEntriesFromRawTable(t.Context(), removeTablesInput("t1")))
+		require.Equal(t, []string{
+			"DELETE FROM _peerdb_raw_test_flow WHERE " + rawDeleteCondition + " SETTINGS lightweight_deletes_sync=0",
+		}, conn.deletes)
+	})
+}
+
 func TestRemoveTableEntriesFromRawTableOmitsSettingOnOldClickHouse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		conn := &rawDeleteConn{remaining: func(string, int) bool { return false }}
-		// lightweight_deletes_sync was added in ClickHouse 24.4
+		// lightweight_deletes_sync was added in ClickHouse 24.4, lightweight_delete_mode in 25.5
 		c := newRawDeleteConnector(conn, &chproto.Version{Major: 24, Minor: 3})
 
 		require.NoError(t, c.RemoveTableEntriesFromRawTable(t.Context(), removeTablesInput("t1")))
