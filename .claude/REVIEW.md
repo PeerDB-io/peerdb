@@ -13,7 +13,7 @@
 Flag violations of the "Writing code" and "Writing tests" rules in `.claude/CLAUDE.md`. They are Medium unless listed
 here:
 
-- High: fail loudly, typed errors, no per-record or per-batch queries, the Temporal 2MB payload limit, tests that
+- High: fail loudly, no per-record or per-batch queries, the Temporal 2MB payload limit, tests that
   must fail when the fix is reverted, and not deleting or weakening existing tests.
 - Low: comments and `//nolint` reasons.
 

@@ -27,9 +27,10 @@ These rules come from recurring human review feedback.
   default to "unknown", skip, or switch to a slower path. Use exhaustive switches with a default error. Reject bad
   configuration during mirror validation (`flow/cmd/validate_mirror.go`, `connectors/*/validate.go`) with a
   `FailedPrecondition` error rather than letting the workflow error-loop.
-- Wrap errors at their source in a typed error from `flow/shared/exceptions/` and classify on that type in
-  `flow/alerting/classifier.go`. Don't match on message strings or generic library errors. Wrap with `%w` or
-  `errors.Join` so `errors.As` keeps working. Put table and schema names in `AdditionalAttributes`.
+- Where you can, wrap errors at their source in a typed error from `flow/shared/exceptions/` and classify on that
+  type or on the driver's error code in `flow/alerting/classifier.go`. Match on a message string only when the
+  library exposes nothing else, and keep the string specific enough that it can't catch unrelated errors. Wrap with
+  `%w` or `errors.Join` so `errors.As` keeps working. Put table and schema names in `AdditionalAttributes`.
 - Code placement: `flow/pkg` is only for code used by other repositories, and it must not import `flow/shared`.
   Internal shared code goes in `flow/shared` or `flow/internal`. Connector-specific logic stays in the connector
   package; shared activities don't type-switch on connectors.
@@ -40,8 +41,6 @@ These rules come from recurring human review feedback.
   value that rarely changes. Read it once at connector setup, or batch the queries.
 - Keep lists that grow with the number of tables or partitions out of Temporal inputs and state, because of the
   2MB payload limit. Store them in the catalog.
-- Connectors return errors and warnings to the caller. Only the outermost activity reports them to the user
-  through the alerter.
 - Logs: put data in slog attributes, not in the message. Use Debug for anything emitted on every `PullRecords`. Log
   an outcome only after the action has succeeded.
 - Delete code made dead by your change in the same PR, including unused structs, fields and dynamic settings, and
