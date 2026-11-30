@@ -431,10 +431,10 @@ jobs:
           # libgeos-dev: geometry support; retry: used by the test-results
           # ingestion composite action's upload backoff.
           sudo apt-get install -y libgeos-dev retry
-          # pg_dump must be >= the server major version; install v18 so it
-          # can dump PG 16, 17, and 18 (backward compatible).
-          sudo apt-get install -y postgresql-client-18
-          echo /usr/lib/postgresql/18/bin >> $GITHUB_PATH
+          # pg_dump must be >= the server major version; install v19 so it
+          # can dump PG 16 through 19 (backward compatible).
+          sudo apt-get install -y postgresql-client-19
+          echo /usr/lib/postgresql/19/bin >> $GITHUB_PATH
 
       # Wait until the requested ancillary services (and their provisioning
       # steps) are confirmed up and running.
