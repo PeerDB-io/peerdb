@@ -1639,10 +1639,7 @@ func (a *FlowableActivity) recordSlotInformation(
 	}
 	defer srcClose(ctx)
 
-	slotName := connpostgres.GetDefaultSlotName(info.config.FlowJobName)
-	if info.config.ReplicationSlotName != "" {
-		slotName = info.config.ReplicationSlotName
-	}
+	slotName := connpostgres.GetSlotName(info.config.FlowJobName, info.config.ReplicationSlotName)
 	peerName := info.config.SourceName
 
 	if err := srcConn.HandleSlotInfo(ctx, a.Alerter, a.CatalogPool, &alerting.AlertKeys{

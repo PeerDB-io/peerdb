@@ -285,10 +285,7 @@ func pullCore[Items model.Items](
 		}
 	}()
 
-	slotName := GetDefaultSlotName(req.FlowJobName)
-	if req.OverrideReplicationSlotName != "" {
-		slotName = req.OverrideReplicationSlotName
-	}
+	slotName := GetSlotName(req.FlowJobName, req.OverrideReplicationSlotName)
 
 	publicationName := GetDefaultPublicationName(req.FlowJobName)
 	if req.OverridePublicationName != "" {
@@ -796,10 +793,7 @@ func (c *PostgresConnector) SetupReplication(
 		return model.SetupReplicationResult{}, fmt.Errorf("invalid flow job name: `%s`, it should be ^[a-z_][a-z0-9_]*$", req.FlowJobName)
 	}
 
-	slotName := GetDefaultSlotName(req.FlowJobName)
-	if req.ExistingReplicationSlotName != "" {
-		slotName = req.ExistingReplicationSlotName
-	}
+	slotName := GetSlotName(req.FlowJobName, req.ExistingReplicationSlotName)
 
 	publicationName := GetDefaultPublicationName(req.FlowJobName)
 	if req.ExistingPublicationName != "" {
