@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -237,6 +238,9 @@ func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *pro
 	if apiErr := h.checkTableMappings(ctx, cfg); apiErr != nil {
 		return apiErr
 	}
+	if apiErr := h.checkAdditionalPostgresSourceTables(ctx, cfg); apiErr != nil {
+		return apiErr
+	}
 	dstConn, dstClose, err := connectors.GetByNameAs[connectors.DestinationTableValidationConnector](
 		ctx, cfg.Env, h.pool, cfg.DestinationName,
 	)
@@ -249,6 +253,37 @@ func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *pro
 	defer dstClose(ctx)
 	if err := dstConn.ValidateDestinationTables(ctx, cfg.TableMappings); err != nil {
 		return NewInvalidArgumentApiError(err)
+	}
+	return nil
+}
+
+// checkAdditionalPostgresSourceTables runs, for tables being added to a mirror with a Postgres source,
+// the source table checks that keep the mirror's publication from breaking the source application's writes.
+func (h *FlowRequestHandler) checkAdditionalPostgresSourceTables(
+	ctx context.Context, cfg *protos.FlowConnectionConfigsCore,
+) APIError {
+	if cfg.DoInitialSnapshot && cfg.InitialSnapshotOnly {
+		return nil // no publication
+	}
+	srcConn, srcClose, err := connectors.GetByNameAs[*connpostgres.PostgresConnector](ctx, cfg.Env, h.pool, cfg.SourceName)
+	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return nil
+		}
+		return NewFailedPreconditionApiError(fmt.Errorf("failed to create source connector: %w", err))
+	}
+	defer srcClose(ctx)
+
+	tables := make([]*common.QualifiedTable, 0, len(cfg.TableMappings))
+	for _, tm := range cfg.TableMappings {
+		table, err := common.ParseTableIdentifier(tm.SourceTableIdentifier)
+		if err != nil {
+			return NewInvalidArgumentApiError(fmt.Errorf("invalid source table identifier: %w", err))
+		}
+		tables = append(tables, table)
+	}
+	if err := srcConn.CheckReplicaIdentityFullGeneratedColumns(ctx, tables, cfg.PublicationName); err != nil {
+		return NewFailedPreconditionApiError(err)
 	}
 	return nil
 }
