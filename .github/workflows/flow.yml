@@ -281,9 +281,12 @@ jobs:
         target:
           - {job: postgres_clickhouse,    version: '16',          ch: lts,    label: postgres-16_ch-lts}
           - {job: postgres_clickhouse,    version: '17',          ch: stable, label: postgres-17_ch-stable}
+          - {job: postgres_clickhouse,    version: '19',          ch: latest, label: postgres-19_ch-latest}
+          # Keep 18 as the last postgres row: scripts/generate-test-environment.sh uses it as the local default.
           - {job: postgres_clickhouse,    version: '18',          ch: latest, label: postgres-18_ch-latest}
           - {job: postgres_other,         version: '16',          label: postgres-16_other}
           - {job: postgres_other,         version: '17',          label: postgres-17_other}
+          - {job: postgres_other,         version: '19',          label: postgres-19_other}
           - {job: postgres_other,         version: '18',          label: postgres-18_other}
           - {job: mysql_clickhouse,       version: mysql-gtid,    ch: lts,    label: mysql-gtid_ch-lts}
           - {job: mysql_clickhouse,       version: mysql-pos,     ch: stable, label: mysql-pos_ch-stable}
@@ -343,7 +346,10 @@ jobs:
               pkg: ''
               services: otel-collector toxiproxy openssh clickhouse clickhouse-keeper clickhouse-02
         images:
-          - mysql:
+          # imresamu/postgis has no PG19 build yet; postgis/postgis is amd64-only.
+          - postgres:
+              '19': postgis/postgis:19-3.7-alpine
+            mysql:
               mysql-gtid: mysql:9.5
               mysql-pos: mysql:5.7
             mariadb:
@@ -371,7 +377,7 @@ jobs:
       ancillary_services: >-
         ${{ matrix.jobs[matrix.target.job].services }}
         ${{ matrix.target.job == 'mysql_clickhouse' && (startsWith(matrix.target.version, 'maria-') && 'mariadb' || matrix.target.version) || '' }}
-      postgres_image: ${{ startsWith(matrix.target.job, 'postgres_') && format('imresamu/postgis:{0}-3.5-alpine', matrix.target.version) || '' }}
+      postgres_image: ${{ startsWith(matrix.target.job, 'postgres_') && (matrix.images.postgres[matrix.target.version] || format('imresamu/postgis:{0}-3.5-alpine', matrix.target.version)) || '' }}
       mysql_gtid_image: ${{ matrix.target.job == 'mysql_clickhouse' && matrix.target.version == 'mysql-gtid' && matrix.images.mysql['mysql-gtid'] || '' }}
       mysql_pos_image: ${{ matrix.target.job == 'mysql_clickhouse' && matrix.target.version == 'mysql-pos' && matrix.images.mysql['mysql-pos'] || '' }}
       mariadb_image: ${{ matrix.target.job == 'mysql_clickhouse' && startsWith(matrix.target.version, 'maria-') && matrix.images.mariadb[matrix.target.version] || '' }}
