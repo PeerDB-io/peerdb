@@ -45,7 +45,7 @@ if [ -z "$POSTGRES_IMAGE" ]; then
     # Versions listed in the flow.yml postgres image map (e.g. 19) use that image.
     POSTGRES_IMAGE=$(flavor_image postgres "$POSTGRES_VERSION")
     if [ -z "$POSTGRES_IMAGE" ] || [ "$POSTGRES_IMAGE" = "null" ]; then
-        POSTGRES_IMAGE="imresamu/postgis:${POSTGRES_VERSION}-3.6-alpine"
+        POSTGRES_IMAGE="imresamu/postgis:${POSTGRES_VERSION}-3.5-alpine"
     fi
 fi;
 
