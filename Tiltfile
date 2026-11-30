@@ -103,9 +103,9 @@ local_resource(
     cmd='for i in $(seq 240); do docker exec catalog pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 0.5; done; exit 1',
     resource_deps=['catalog'],
     labels=['PeerDB'],
+    allow_parallel=True,
 )
 dc_resource('flow-migrate', resource_deps=['proto-gen', 'catalog-ready'], labels=['PeerDB'])
-# An external Temporal must already have the namespace and MirrorName, so only the bundled one is waited for.
 temporal_deps = [] if external_temporal else ['temporal-ready']
 dc_resource('flow-api', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'], links=[
     link('http://localhost:' + str(flow_api_grpc_port), 'Flow API gRPC'),
@@ -122,6 +122,7 @@ if not external_temporal:
         cmd='for i in $(seq 240); do docker exec temporal-admin-tools temporal operator search-attribute list --namespace default 2>/dev/null | grep -qw MirrorName && exit 0; sleep 0.5; done; exit 1',
         resource_deps=['temporal-admin-tools'],
         labels=['PeerDB'],
+        allow_parallel=True,
     )
 dc_resource('catalog', labels=['PeerDB'])
 dc_resource('flow-worker', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'])

@@ -516,7 +516,7 @@ jobs:
           # feeds the image builds; flow-migrate applies the catalog schema;
           # catalog/flow-api/flow-worker/flow-snapshot-worker back the
           # suites; minio supports S3 staging.
-          MAIN_SERVICES="proto-gen catalog flow-migrate flow-api flow-worker flow-snapshot-worker minio"
+          MAIN_SERVICES="proto-gen catalog catalog-ready flow-migrate temporal-ready flow-api flow-worker flow-snapshot-worker minio"
           # Per-attempt wait budget (generous, since flow images are built here).
           PER_ATTEMPT_TIMEOUT=600
 
