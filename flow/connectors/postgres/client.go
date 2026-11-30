@@ -861,6 +861,14 @@ func GetDefaultSlotName(jobName string) string {
 	return DefaultSlotPrefix + jobName
 }
 
+// GetSlotName returns the replication slot that a flow uses: its custom slot if it has one, otherwise the default one.
+func GetSlotName(jobName string, customSlotName string) string {
+	if customSlotName != "" {
+		return customSlotName
+	}
+	return GetDefaultSlotName(jobName)
+}
+
 func GetDefaultPublicationName(jobName string) string {
 	return "peerflow_pub_" + jobName
 }
