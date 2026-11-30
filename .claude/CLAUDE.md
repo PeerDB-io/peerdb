@@ -46,7 +46,6 @@ These rules come from recurring human review feedback.
   an outcome only after the action has succeeded.
 - Delete code made dead by your change in the same PR, including unused structs, fields and dynamic settings, and
   logs or configs that still name the old behavior. Keep each PR to one scope.
-- QRep (non-snapshot) is deprecated, so don't add new features to it.
 
 ## Writing tests
 
