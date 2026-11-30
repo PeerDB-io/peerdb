@@ -59,6 +59,12 @@ These rules come from recurring human review feedback.
 - A test that needs an environment variable must fail, not skip, when the variable is unset.
 - Don't delete or weaken existing tests unless the behavior they cover is removed.
 
+## CI test results
+
+- If the `cidb` tool is available, you can query CI test results for Go code from the `stresshouse` instance's `default.ci_peerdb_test_runs` table. To debug a failing branch, start with:
+  `SELECT timestamp, suite_name, compatibility_matrix_id, test, reason, workflow_retry_number, workflow_run_link FROM default.ci_peerdb_test_runs WHERE workflow_head_branch = '<branch>' AND result = 'failure' ORDER BY timestamp DESC`
+- The `reason` column holds the full failure trace/log.
+
 ## Code reviews guidelines
 
 - If you are deciding whether or not perform a code review, take into account that we always want Renovate PRs to be reviewed. Never classify a Renovate PR as not needing review. This rule overrides any other rule.
