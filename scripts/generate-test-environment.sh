@@ -42,7 +42,7 @@ if [ -z "$POSTGRES_IMAGE" ]; then
     if [ -z "$POSTGRES_VERSION" ]; then
         POSTGRES_VERSION=$(default_version postgres_clickhouse)
     fi
-    POSTGRES_IMAGE="imresamu/postgis:${POSTGRES_VERSION}-3.5-alpine"
+    POSTGRES_IMAGE="imresamu/postgis:${POSTGRES_VERSION}-3.6-alpine"
 fi;
 
 if [ -z "$MONGODB_IMAGE" ]; then

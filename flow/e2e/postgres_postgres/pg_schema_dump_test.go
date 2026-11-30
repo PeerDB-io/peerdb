@@ -14,7 +14,20 @@ import (
 	e2e "github.com/PeerDB-io/peerdb/flow/e2e"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 )
+
+// skipIfPgDumpOlderThanServer skips on PG19+ sources: the flow-worker image
+// ships pg_dump 18, which refuses to dump newer servers, and Alpine has no
+// PG19 client package yet.
+// TODO(DBI-1391): remove once the flow-worker image ships pg_dump 19.
+func skipIfPgDumpOlderThanServer(s PeerFlowE2ETestSuitePG) {
+	version, err := shared.GetMajorVersion(s.t.Context(), s.Conn())
+	require.NoError(s.t, err)
+	if version >= 190000 {
+		s.t.Skip("flow-worker pg_dump 18 cannot dump PG19+ servers")
+	}
+}
 
 // setupDedicatedPgDumpSource creates a fresh database on the primary PG instance
 // to serve as the source for schema-dump tests. pg_dump dumps a whole database,
@@ -74,6 +87,7 @@ func setupDedicatedPgDumpSource(t *testing.T, suffix string) (*pgx.Conn, string,
 }
 
 func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_And_CDC() {
+	skipIfPgDumpOlderThanServer(s)
 	srcConn, srcPeerName, srcSchema := setupDedicatedPgDumpSource(s.t, s.suffix)
 
 	dstDBName := "e2e_pgdump_" + s.suffix
@@ -349,6 +363,7 @@ func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_And_CDC() {
 // Also verifies initial load + CDC into the dumped table on the destination
 // cluster, so we know the table is usable end-to-end.
 func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_No_Owner_No_Privileges() {
+	skipIfPgDumpOlderThanServer(s)
 	srcConn, srcPeerName, srcSchema := setupDedicatedPgDumpSource(s.t, s.suffix)
 
 	dstCfg := internal.GetSecondaryPostgresConfigFromEnv()

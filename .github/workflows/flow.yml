@@ -377,7 +377,7 @@ jobs:
       ancillary_services: >-
         ${{ matrix.jobs[matrix.target.job].services }}
         ${{ matrix.target.job == 'mysql_clickhouse' && (startsWith(matrix.target.version, 'maria-') && 'mariadb' || matrix.target.version) || '' }}
-      postgres_image: ${{ startsWith(matrix.target.job, 'postgres_') && (matrix.images.postgres[matrix.target.version] || format('imresamu/postgis:{0}-3.5-alpine', matrix.target.version)) || '' }}
+      postgres_image: ${{ startsWith(matrix.target.job, 'postgres_') && (matrix.images.postgres[matrix.target.version] || format('imresamu/postgis:{0}-3.6-alpine', matrix.target.version)) || '' }}
       mysql_gtid_image: ${{ matrix.target.job == 'mysql_clickhouse' && matrix.target.version == 'mysql-gtid' && matrix.images.mysql['mysql-gtid'] || '' }}
       mysql_pos_image: ${{ matrix.target.job == 'mysql_clickhouse' && matrix.target.version == 'mysql-pos' && matrix.images.mysql['mysql-pos'] || '' }}
       mariadb_image: ${{ matrix.target.job == 'mysql_clickhouse' && startsWith(matrix.target.version, 'maria-') && matrix.images.mariadb[matrix.target.version] || '' }}
