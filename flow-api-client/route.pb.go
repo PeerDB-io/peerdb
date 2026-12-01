@@ -3408,8 +3408,10 @@ type PostgresPeerActivityInfoRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	PeerName          string                 `protobuf:"bytes,1,opt,name=peer_name,json=peerName,proto3" json:"peer_name,omitempty"`
 	PeerdbManagedOnly bool                   `protobuf:"varint,2,opt,name=peerdb_managed_only,json=peerdbManagedOnly,proto3" json:"peerdb_managed_only,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// GetSlotInfo only: return just the replication slot used by this flow
+	FlowJobName   string `protobuf:"bytes,3,opt,name=flow_job_name,json=flowJobName,proto3" json:"flow_job_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PostgresPeerActivityInfoRequest) Reset() {
@@ -3454,6 +3456,13 @@ func (x *PostgresPeerActivityInfoRequest) GetPeerdbManagedOnly() bool {
 		return x.PeerdbManagedOnly
 	}
 	return false
+}
+
+func (x *PostgresPeerActivityInfoRequest) GetFlowJobName() string {
+	if x != nil {
+		return x.FlowJobName
+	}
+	return ""
 }
 
 type PeerInfoRequest struct {
@@ -7140,10 +7149,11 @@ const file_route_proto_rawDesc = "" +
 	"\x05qkind\x18\x01 \x01(\tR\x05qkind\x12+\n" +
 	"\x11destination_types\x18\x02 \x03(\tR\x10destinationTypes\"f\n" +
 	"\x1dColumnsTypeConversionResponse\x12E\n" +
-	"\vconversions\x18\x01 \x03(\v2#.peerdb_route.ColumnsTypeConversionR\vconversions\"n\n" +
+	"\vconversions\x18\x01 \x03(\v2#.peerdb_route.ColumnsTypeConversionR\vconversions\"\x92\x01\n" +
 	"\x1fPostgresPeerActivityInfoRequest\x12\x1b\n" +
 	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\x12.\n" +
-	"\x13peerdb_managed_only\x18\x02 \x01(\bR\x11peerdbManagedOnly\".\n" +
+	"\x13peerdb_managed_only\x18\x02 \x01(\bR\x11peerdbManagedOnly\x12\"\n" +
+	"\rflow_job_name\x18\x03 \x01(\tR\vflowJobName\".\n" +
 	"\x0fPeerInfoRequest\x12\x1b\n" +
 	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\"T\n" +
 	"\x10PeerInfoResponse\x12&\n" +
