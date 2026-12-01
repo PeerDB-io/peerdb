@@ -51,8 +51,9 @@ These rules come from recurring human review feedback.
 - Add tests to the existing `_test.go` file for that code. Don't create a new file for one or two tests.
 - Use `testify/require`. Assert exact values, not just "no error" or "non-zero". A test must fail when the fix it
   covers is reverted.
-- Cover the non-happy path, both snapshot and CDC, updates and deletes, and mixed-case schema and table names.
-  For MySQL changes, cover every flavor in the test matrix, including MariaDB.
+- Cover the non-happy path. When the change touches how rows are read, converted or written, also cover both
+  snapshot and CDC, updates and deletes, and mixed-case schema and table names. Changes to validation, setup or
+  configuration don't need these. For MySQL changes, cover every flavor in the test matrix, including MariaDB.
 - Prefer integration tests against a real database over Temporal e2e tests or hand-crafted protocol bytes.
 - A test that needs an environment variable must fail, not skip, when the variable is unset.
 - Don't delete or weaken existing tests unless the behavior they cover is removed.
