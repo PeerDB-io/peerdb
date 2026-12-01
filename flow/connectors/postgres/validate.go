@@ -214,11 +214,11 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 func checkWalLevel(serverVersion shared.PGVersion, inRecovery bool, walLevel string, effectiveWalLevel string) error {
 	pg19AndAbove := serverVersion >= shared.POSTGRES_19
 	switch {
-	case !pg19 && walLevel != "logical":
+	case !pg19AndAbove && walLevel != "logical":
 		return errors.New("wal_level is not logical")
-	case pg19 && inRecovery && effectiveWalLevel != "logical":
+	case pg19AndAbove && inRecovery && effectiveWalLevel != "logical":
 		return fmt.Errorf("effective_wal_level is %q on the standby, logical decoding must be enabled on the primary", effectiveWalLevel)
-	case pg19 && walLevel == "minimal":
+	case pg19AndAbove && walLevel == "minimal":
 		return fmt.Errorf("wal_level is %q, must be replica or logical", walLevel)
 	default:
 		return nil
