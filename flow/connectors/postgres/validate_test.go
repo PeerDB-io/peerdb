@@ -78,6 +78,15 @@ func TestCheckWalLevel(t *testing.T) {
 			expectedErr: `effective_wal_level is "replica" on the standby, logical decoding must be enabled on the primary`,
 		},
 		{name: "pg20 primary replica", version: 200000, walLevel: "replica"},
+		{
+			name: "pg20 primary unknown level", version: 200000, walLevel: "future",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
+		{
+			name: "pg20 standby unknown level", version: 200000, inRecovery: true,
+			walLevel: "future", effectiveWalLevel: "logical",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

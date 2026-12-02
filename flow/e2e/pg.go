@@ -140,6 +140,16 @@ func SetupPostgresTestContainerSource(t *testing.T, suffix string, serverArgs ..
 	image := os.Getenv("POSTGRES_IMAGE")
 	require.NotEmpty(t, image, "POSTGRES_IMAGE must be set")
 
+	// These throwaway servers run alongside every other container on the machine, so keep their
+	// resource usage low. serverArgs come last, so a test can override any of these.
+	cmd := append([]string{
+		"postgres",
+		"-c", "shared_buffers=16MB",
+		"-c", "max_connections=30",
+		"-c", "fsync=off",
+		"-c", "autovacuum=off",
+	}, serverArgs...)
+
 	config := internal.GetAncillaryPostgresConfigFromEnv()
 	ctr, err := testcontainers.GenericContainer(t.Context(), testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
@@ -149,7 +159,7 @@ func SetupPostgresTestContainerSource(t *testing.T, suffix string, serverArgs ..
 				"POSTGRES_PASSWORD": config.Password,
 				"POSTGRES_DB":       config.Database,
 			},
-			Cmd:          append([]string{"postgres"}, serverArgs...),
+			Cmd:          cmd,
 			ExposedPorts: []string{"5432/tcp"},
 			// the entrypoint starts a temporary server for initdb before the real one
 			WaitingFor: wait.ForLog("database system is ready to accept connections").

@@ -218,7 +218,7 @@ func checkWalLevel(serverVersion shared.PGVersion, inRecovery bool, walLevel str
 		return errors.New("wal_level is not logical")
 	case pg19AndAbove && inRecovery && effectiveWalLevel != "logical":
 		return fmt.Errorf("effective_wal_level is %q on the standby, logical decoding must be enabled on the primary", effectiveWalLevel)
-	case pg19AndAbove && walLevel == "minimal":
+	case pg19AndAbove && walLevel != "replica" && walLevel != "logical":
 		return fmt.Errorf("wal_level is %q, must be replica or logical", walLevel)
 	default:
 		return nil
