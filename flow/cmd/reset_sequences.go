@@ -29,9 +29,10 @@ type columnRef struct {
 	Column string
 }
 
-// Every sequence a column draws values from: owned (serial/identity), referenced by
-// DEFAULT nextval('seq'::regclass), or referenced by a legacy DEFAULT nextval('seq'::text),
-// which leaves no pg_depend entry and so has to be parsed out of the default expression.
+// Every sequence a column draws values from that the catalog knows about: owned
+// (serial/identity) or referenced by DEFAULT nextval('seq'::regclass). A legacy
+// DEFAULT nextval('seq'::text) is late-bound and leaves no pg_depend entry, so such
+// sequences are only reached through the by-name match in ResetMirrorSequences.
 const columnSequencesQuery = `
 SELECT n.nspname, c.relname, a.attname, sn.nspname, s.relname
 FROM pg_attribute a
@@ -47,10 +48,6 @@ CROSS JOIN LATERAL (
 	FROM pg_attrdef ad
 	JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = ad.oid
 		AND d.refclassid = 'pg_class'::regclass
-	WHERE ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-	UNION
-	SELECT to_regclass(substring(pg_get_expr(ad.adbin, ad.adrelid) FROM 'nextval\(+''([^'']+)'''))::oid
-	FROM pg_attrdef ad
 	WHERE ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 ) seqs
 JOIN pg_class s ON s.oid = seqs.seqoid AND s.relkind = 'S'
