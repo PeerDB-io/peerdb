@@ -246,7 +246,7 @@ func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *pro
 			return NewFailedPreconditionApiError(fmt.Errorf("failed to create source connector: %w", err))
 		}
 		defer srcClose(ctx)
-		if err := srcConn.ValidateAdditionalTables(ctx, cfg.TableMappings); err != nil {
+		if err := srcConn.ValidateDeletePreimage(ctx, cfg.TableMappings); err != nil {
 			return NewFailedPreconditionApiError(
 				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
 		}

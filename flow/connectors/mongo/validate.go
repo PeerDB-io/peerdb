@@ -38,19 +38,16 @@ func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.F
 		return nil
 	}
 
-	if err := c.validateDeletePreimage(ctx, cfg.TableMappings); err != nil {
+	if err := c.ValidateDeletePreimage(ctx, cfg.TableMappings); err != nil {
 		return err
 	}
 
 	return shared_mongo.ValidateOplogRetention(ctx, c.client)
 }
 
-// ValidateAdditionalTables checks that the source is ready to replicate the tables added to an existing mirror.
-func (c *MongoConnector) ValidateAdditionalTables(ctx context.Context, additionalTables []*protos.TableMapping) error {
-	return c.validateDeletePreimage(ctx, additionalTables)
-}
-
-func (c *MongoConnector) validateDeletePreimage(ctx context.Context, tableMappings []*protos.TableMapping) error {
+// ValidateDeletePreimage checks that changeStreamPreAndPostImages is enabled on the collections whose table
+// mapping enables delete pre-images.
+func (c *MongoConnector) ValidateDeletePreimage(ctx context.Context, tableMappings []*protos.TableMapping) error {
 	var tables []*common.QualifiedTable
 	for _, tm := range tableMappings {
 		if tm.MongoConfig.GetDeletePreimage() {
