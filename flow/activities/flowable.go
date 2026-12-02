@@ -384,14 +384,29 @@ func (a *FlowableActivity) DrainFlow(ctx context.Context, config *protos.FlowCon
 	shutdown := common.HeartbeatRoutine(ctx, func() string { return "draining committed CDC batches" })
 	defer shutdown()
 
-	metadata := connmetadata.NewPostgresMetadataFromCatalog(internal.LoggerFromCtx(ctx), a.CatalogPool)
-	batchID, err := metadata.GetLastSyncBatchID(ctx, config.FlowJobName)
+	logger := internal.LoggerFromCtx(ctx)
+	sourceType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.SourceName)
 	if err != nil {
 		return err
 	}
-	responses := concurrency.NewLastChan()
-	defer responses.Close()
-	if err := a.startNormalize(ctx, config, batchID, responses); err != nil {
+	destinationType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.DestinationName)
+	if err != nil {
+		return err
+	}
+	lastNormBatchID, err := getInitialNormalizeBatchID(
+		ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+	)
+	if err != nil {
+		return err
+	}
+	batchID, err := getLastSyncBatchID(
+		ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+	)
+	if err != nil {
+		return err
+	}
+	progress := newSyncNormalizeProgress(batchID, lastNormBatchID)
+	if err := a.startNormalize(ctx, config, sourceType, batchID, progress); err != nil {
 		return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
 	}
 	return nil
