@@ -464,10 +464,20 @@ func (h *FlowRequestHandler) FlowStateChange(
 	}
 
 	if req.Drain {
-		if req.RequestedFlowState != protos.FlowStatus_STATUS_PAUSED ||
-			currState != protos.FlowStatus_STATUS_RUNNING || req.FlowConfigUpdate != nil {
+		if req.RequestedFlowState != protos.FlowStatus_STATUS_PAUSED {
 			return nil, NewInvalidArgumentApiError(fmt.Errorf(
-				"drain requires a running CDC mirror and a pause request without config updates; resume a paused mirror first",
+				"drain requires a pause request",
+			))
+		}
+		if req.FlowConfigUpdate != nil {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf(
+				"drain requires a pause request without config updates",
+			))
+		}
+		if currState != protos.FlowStatus_STATUS_PAUSED &&
+			currState != protos.FlowStatus_STATUS_RUNNING {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf(
+				"drain requires a running or paused CDC mirror",
 			))
 		}
 		isCDC, err := h.isCDCFlow(ctx, req.FlowJobName)
@@ -556,11 +566,14 @@ func (h *FlowRequestHandler) FlowStateChange(
 
 	slog.InfoContext(ctx, "[flow-state-change] received request", logs,
 		slog.Any("requestedFlowState", req.RequestedFlowState), slog.Any("currState", currState))
-	if req.RequestedFlowState != currState {
+	// req.Drain here can only be true if `req.RequestedFlowState == protos.FlowStatus_STATUS_PAUSED`
+	if req.RequestedFlowState != currState || req.Drain {
 		var changeErr error
 		switch req.RequestedFlowState {
 		case protos.FlowStatus_STATUS_PAUSED:
-			if currState == protos.FlowStatus_STATUS_RUNNING || currState == protos.FlowStatus_STATUS_DRAINING {
+			if currState == protos.FlowStatus_STATUS_RUNNING ||
+				currState == protos.FlowStatus_STATUS_DRAINING ||
+				currState == protos.FlowStatus_STATUS_PAUSED {
 				if req.Drain {
 					changeErr = model.FlowSignalStateChange.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", req)
 				} else {

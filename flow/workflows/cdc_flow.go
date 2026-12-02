@@ -826,8 +826,18 @@ func handlePaused(
 			state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_PAUSING)
 		}
 	})
+	// This adds the callback on signals received while in pause flow.
+	// These callbacks are part of the temporal flow execution line and therefore
+	// should be deterministic (only depend on the events flow and run code that generates
+	// the same events for the same inputs) too.
 	flowSignalStateChangeChan.AddToSelector(selector, func(val *protos.FlowStateChangeRequest, _ bool) {
 		switch val.RequestedFlowState {
+		case protos.FlowStatus_STATUS_PAUSED:
+			// A drain request that arrives while already draining (the drain block below uses this
+			// selector too) is ignored.
+			if val.Drain && state.CurrentFlowStatus == protos.FlowStatus_STATUS_PAUSED {
+				state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_DRAINING)
+			}
 		case protos.FlowStatus_STATUS_TERMINATING:
 			processTerminate(ctx, cfg, state, val)
 		case protos.FlowStatus_STATUS_RESYNC:
@@ -835,21 +845,19 @@ func handlePaused(
 		}
 	})
 	addCdcPropertiesSignalListener(ctx, logger, selector, state)
+	// if DRAINING, run the drain activity...
 	if state.CurrentFlowStatus == protos.FlowStatus_STATUS_DRAINING {
 		drainCtx, cancelDrain := workflow.WithCancel(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			// Virtually infinite draining time (1 year)
 			StartToCloseTimeout: 365 * 24 * time.Hour,
 			HeartbeatTimeout:    time.Minute,
 			WaitForCancellation: true,
 		}))
 		defer cancelDrain()
 		future := workflow.ExecuteActivity(drainCtx, flowable.DrainFlow, cfg)
-		var drained bool
-		var drainErr error
-		selector.AddFuture(future, func(f workflow.Future) {
-			drainErr = f.Get(ctx, nil)
-			drained = true
-		})
-		for !drained && state.ActiveSignal == model.PauseSignal &&
+		// Registered only so the selector wakes when the drain finishes.
+		selector.AddFuture(future, func(workflow.Future) {})
+		for !future.IsReady() && state.ActiveSignal == model.PauseSignal &&
 			state.CurrentFlowStatus == protos.FlowStatus_STATUS_DRAINING && ctx.Err() == nil {
 			selector.Select(ctx)
 		}
@@ -866,7 +874,8 @@ func handlePaused(
 				state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_RUNNING)
 				return nextRunCDC, nil
 			}
-		} else if drainErr != nil {
+		} else if drainErr := future.Get(ctx, nil); drainErr != nil {
+			// does not block: the loop above only ends here once the future is ready
 			return nextRunNone, drainErr
 		}
 	}
@@ -874,16 +883,38 @@ func handlePaused(
 	state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_PAUSED)
 
 	for state.ActiveSignal == model.PauseSignal {
-		// only place we block on receive, so signal processing is immediate
-		for state.ActiveSignal == model.PauseSignal && state.FlowConfigUpdate == nil && ctx.Err() == nil {
+		// block on receive external flow signals unless the status is "DRAINING".
+		// In this latter case, the next call to handlePaused will run the drain activity
+		// and wait for its finalization or a relevant external signal.
+		// If the draining is allowed to finish, the flow reaches the pause-wait point
+		// implemented by this loop as with any regular pause.
+		for state.ActiveSignal == model.PauseSignal && state.FlowConfigUpdate == nil &&
+			state.CurrentFlowStatus != protos.FlowStatus_STATUS_DRAINING && ctx.Err() == nil {
 			logger.Info(fmt.Sprintf("mirror has been paused for %s", time.Since(startTime).Round(time.Second)))
 			selector.Select(ctx)
+		}
+		if state.CurrentFlowStatus == protos.FlowStatus_STATUS_DRAINING {
+			// A terminate, resync, resume or pause can arrive in the same workflow task as the drain
+			// request. Handle it now, otherwise the ContinueAsNew below drops it.
+			for ctx.Err() == nil && selector.HasPending() {
+				selector.Select(ctx)
+			}
+			// A pause received while draining moves to PAUSING (see flowSignalChan handler above),
+			// which cancels the drain; the mirror simply stays paused.
+			if state.CurrentFlowStatus == protos.FlowStatus_STATUS_PAUSING {
+				state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_PAUSED)
+			}
 		}
 		if err := terminateIfCancelled(ctx, logger, state); err != nil {
 			return nextRunNone, err
 		}
 		if dropRequested(state) {
 			return nextRunDrop, nil
+		}
+		if state.CurrentFlowStatus == protos.FlowStatus_STATUS_DRAINING && state.ActiveSignal == model.PauseSignal {
+			// Re-enter handlePaused in a new run, where the drain block above runs DrainFlow.
+			// A resume (ActiveSignal != PauseSignal) falls through and resumes without draining.
+			return nextRunCDC, nil
 		}
 
 		if state.FlowConfigUpdate != nil {
