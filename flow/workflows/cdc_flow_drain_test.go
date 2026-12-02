@@ -247,23 +247,49 @@ func queryDrainState(t *testing.T, env *testsuite.TestWorkflowEnvironment) cdc_s
 	return state
 }
 
-// A drain request on a paused mirror leaves the pause loop and continues as new in DRAINING,
-// so the next run's handlePaused runs DrainFlow (covered by TestPauseDrainWaitsForNormalize).
-func TestPausedMirrorDrainContinuesAsNewIntoDrain(t *testing.T) {
+// A drain request on a paused mirror runs DrainFlow in the same run and returns to PAUSED.
+func TestPausedMirrorDrainRunsThenPauses(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
+	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_PAUSED)
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 	}, time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+		// a second drain request while draining is ignored
+		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
+	}, 5*time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_PAUSED)
+		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
+	}, 20*time.Second)
+	executePausedWorkflow(env)
+	requireContinueAsNew(t, env, "CDCFlowWorkflow")
+	env.AssertExpectations(t)
+	require.Equal(t, []protos.FlowStatus{
+		protos.FlowStatus_STATUS_PAUSED, protos.FlowStatus_STATUS_DRAINING,
+		protos.FlowStatus_STATUS_PAUSED, protos.FlowStatus_STATUS_RUNNING,
+	}, statuses)
+}
+
+// A resume during a drain that started from PAUSED cancels the drain and resumes the mirror.
+func TestPausedMirrorDrainCanBeInterrupted(t *testing.T) {
+	env := drainTestEnvironment(t)
+	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
+	}, time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
+	}, 5*time.Second)
 	executePausedWorkflow(env)
 	requireContinueAsNew(t, env, "CDCFlowWorkflow")
 	state := queryDrainState(t, env)
-	require.Equal(t, model.PauseSignal, state.ActiveSignal)
-	require.Equal(t, protos.FlowStatus_STATUS_DRAINING, state.CurrentFlowStatus)
-	require.Equal(t, []protos.FlowStatus{protos.FlowStatus_STATUS_PAUSED, protos.FlowStatus_STATUS_DRAINING}, statuses)
-	// DrainFlow runs in the next run, not in this one.
-	env.AssertNotCalled(t, "DrainFlow", mock.Anything, mock.Anything)
+	require.Equal(t, model.NoopSignal, state.ActiveSignal)
+	require.Equal(t, protos.FlowStatus_STATUS_RUNNING, state.CurrentFlowStatus)
 }
 
 // A pause request without drain on a paused mirror is ignored.
@@ -282,9 +308,10 @@ func TestPausedMirrorPauseWithoutDrainStaysPaused(t *testing.T) {
 	assertDrainStatus(t, env, protos.FlowStatus_STATUS_RUNNING)
 }
 
-// A terminate sent in the same workflow task as the drain request must not be dropped by ContinueAsNew.
+// A terminate sent in the same workflow task as the drain request cancels the drain and drops the mirror.
 func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 	env := drainTestEnvironment(t)
+	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterActivity(flowable.UpdateCDCConfigInCatalogActivity)
 	env.OnActivity(flowable.UpdateCDCConfigInCatalogActivity, mock.Anything, mock.Anything).Return(nil)
 	env.RegisterDelayedCallback(func() {
@@ -302,10 +329,11 @@ func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 	require.Equal(t, model.TerminateSignal, queryDrainState(t, env).ActiveSignal)
 }
 
-// A resume sent with the drain request resumes the mirror without draining. It must not continue
-// as new in DRAINING with a NoopSignal, which would send the next run into setup and snapshot.
+// A resume sent with the drain request resumes the mirror. It must not continue as new in DRAINING
+// with a NoopSignal, which would send the next run into setup and snapshot.
 func TestPausedMirrorDrainThenResumeResumes(t *testing.T) {
 	env := drainTestEnvironment(t)
+	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
