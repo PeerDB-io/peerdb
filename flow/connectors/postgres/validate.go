@@ -132,18 +132,32 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 		return fmt.Errorf("check replication permissions: conn is nil")
 	}
 
-	// check wal_level
+	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
+	if err != nil {
+		return fmt.Errorf("failed to get server version: %w", err)
+	}
+
+	inRecovery, err := c.IsInRecovery(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check if Postgres is in recovery: %w", err)
+	}
+
 	var walLevel string
 	if err := c.conn.QueryRow(ctx, "SHOW wal_level").Scan(&walLevel); err != nil {
 		return err
 	}
-
-	if walLevel != "logical" {
-		return fmt.Errorf("wal_level is not logical")
+	var effectiveWalLevel string
+	if serverVersion >= shared.POSTGRES_19 && inRecovery {
+		if err := c.conn.QueryRow(ctx, "SHOW effective_wal_level").Scan(&effectiveWalLevel); err != nil {
+			return err
+		}
+	}
+	if err := checkWalLevel(serverVersion, inRecovery, walLevel, effectiveWalLevel); err != nil {
+		return err
 	}
 
 	var replicationRes bool
-	err := c.conn.QueryRow(ctx, "SELECT rolreplication FROM pg_roles WHERE rolname = $1", username).Scan(&replicationRes)
+	err = c.conn.QueryRow(ctx, "SELECT rolreplication FROM pg_roles WHERE rolname = $1", username).Scan(&replicationRes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.logger.Warn("No rows in pg_roles for user. Skipping rolereplication check",
@@ -176,14 +190,7 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 		return fmt.Errorf("max_wal_senders must be at least 2")
 	}
 
-	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
-	if err != nil {
-		return fmt.Errorf("failed to get server version: %w", err)
-	}
-
-	if recoveryRes, err := c.IsInRecovery(ctx); err != nil {
-		return fmt.Errorf("failed to check if Postgres is in recovery: %w", err)
-	} else if recoveryRes {
+	if inRecovery {
 		if serverVersion < shared.POSTGRES_16 {
 			return fmt.Errorf("cannot create replication slots on a standby server with version <16")
 		}
@@ -200,6 +207,22 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 	}
 
 	return nil
+}
+
+// From PG19 a primary with wal_level=replica enables logical decoding on the first logical slot,
+// and a standby can decode only once its primary has.
+func checkWalLevel(serverVersion shared.PGVersion, inRecovery bool, walLevel string, effectiveWalLevel string) error {
+	pg19AndAbove := serverVersion >= shared.POSTGRES_19
+	switch {
+	case !pg19AndAbove && walLevel != "logical":
+		return errors.New("wal_level is not logical")
+	case pg19AndAbove && inRecovery && effectiveWalLevel != "logical":
+		return fmt.Errorf("effective_wal_level is %q on the standby, logical decoding must be enabled on the primary", effectiveWalLevel)
+	case pg19AndAbove && walLevel != "replica" && walLevel != "logical":
+		return fmt.Errorf("wal_level is %q, must be replica or logical", walLevel)
+	default:
+		return nil
+	}
 }
 
 func (c *PostgresConnector) CheckReplicationConnectivity(ctx context.Context, env map[string]string) error {

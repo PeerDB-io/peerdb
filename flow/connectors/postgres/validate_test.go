@@ -44,3 +44,58 @@ func TestValidateMirrorDestinationRequiresPG15(t *testing.T) {
 		}, nil))
 	})
 }
+
+func TestCheckWalLevel(t *testing.T) {
+	t.Parallel()
+	const pg18 shared.PGVersion = 180000
+
+	for _, tc := range []struct {
+		name              string
+		walLevel          string
+		effectiveWalLevel string
+		expectedErr       string
+		version           shared.PGVersion
+		inRecovery        bool
+	}{
+		{name: "pg17 primary logical", version: shared.POSTGRES_17, walLevel: "logical"},
+		{name: "pg17 primary replica", version: shared.POSTGRES_17, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 primary replica", version: pg18, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 standby logical", version: pg18, inRecovery: true, walLevel: "logical"},
+		{name: "pg18 standby replica", version: pg18, inRecovery: true, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg19 primary logical", version: shared.POSTGRES_19, walLevel: "logical"},
+		{name: "pg19 primary replica", version: shared.POSTGRES_19, walLevel: "replica"},
+		{
+			name: "pg19 primary minimal", version: shared.POSTGRES_19, walLevel: "minimal",
+			expectedErr: `wal_level is "minimal", must be replica or logical`,
+		},
+		{
+			name: "pg19 standby effective logical", version: shared.POSTGRES_19, inRecovery: true,
+			walLevel: "replica", effectiveWalLevel: "logical",
+		},
+		{
+			name: "pg19 standby effective replica", version: shared.POSTGRES_19, inRecovery: true,
+			walLevel: "logical", effectiveWalLevel: "replica",
+			expectedErr: `effective_wal_level is "replica" on the standby, logical decoding must be enabled on the primary`,
+		},
+		{name: "pg20 primary replica", version: 200000, walLevel: "replica"},
+		{
+			name: "pg20 primary unknown level", version: 200000, walLevel: "future",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
+		{
+			name: "pg20 standby unknown level", version: 200000, inRecovery: true,
+			walLevel: "future", effectiveWalLevel: "logical",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkWalLevel(tc.version, tc.inRecovery, tc.walLevel, tc.effectiveWalLevel)
+			if tc.expectedErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.expectedErr)
+			}
+		})
+	}
+}
