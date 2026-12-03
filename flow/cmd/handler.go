@@ -584,8 +584,9 @@ func (h *FlowRequestHandler) FlowStateChange(
 			if currState == protos.FlowStatus_STATUS_PAUSED || currState == protos.FlowStatus_STATUS_DRAINING {
 				// A paused mirror resumes on its own once it has processed the config update. Resuming it here
 				// as well could skip the update, or resume the mirror after a table resync failed.
-				// A draining mirror does not stop draining for a config update, so it always needs the resume signal.
-				if currState == protos.FlowStatus_STATUS_DRAINING || !configUpdateSignaled {
+				// If resume is sent with a config change, we better allow draining to finish before the
+				// configuration change so no data loaded with the previous configuration is lost.
+				if !configUpdateSignaled {
 					changeErr = model.FlowSignal.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", model.NoopSignal)
 				}
 				if changeErr == nil {
