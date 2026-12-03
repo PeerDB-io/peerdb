@@ -485,7 +485,7 @@ message FlowStateChangeRequest {
   bool drop_mirror_stats = 6;
   bool skip_destination_drop = 7;
   // On pause, wait for all committed CDC batches to reach destination tables.
-  // Supported for running PostgreSQL to ClickHouse CDC mirrors.
+  // Supported for running or paused CDC mirrors with a ClickHouse destination.
   bool drain = 8;
 }
 message FlowStateChangeResponse {}
