@@ -654,8 +654,8 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 }
 
 // normalizeQueryCDCBatches inserts one table's staged batches startBatchID..endBatchID into its
-// destination table. normErr is a failed normalize the caller may retry; fatalErr means the
-// destination connector could not be created.
+// destination table. The first error is a failed normalize the caller may retry; the second means
+// the destination connector could not be created.
 func (a *FlowableActivity) normalizeQueryCDCBatches(
 	ctx context.Context,
 	logger log.Logger,
@@ -665,7 +665,7 @@ func (a *FlowableActivity) normalizeQueryCDCBatches(
 	normalizationSemaphore chan struct{},
 	startBatchID int64,
 	endBatchID int64,
-) (normCounts *model.RecordTypeCounts, normErr error, fatalErr error) {
+) (*model.RecordTypeCounts, error, error) {
 	// bounded parallelism: only normalize into the destination for up to
 	// normParallelism tables at once.
 	release, err := acquire(ctx, normalizationSemaphore, logger, "normalize")
@@ -683,7 +683,7 @@ func (a *FlowableActivity) normalizeQueryCDCBatches(
 
 	logger.Info("[cdc] starting normalize",
 		slog.Int64("startBatchID", startBatchID), slog.Int64("endBatchID", endBatchID))
-	normCounts, err = dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
+	normCounts, err := dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
 		Env:               config.Env,
 		FlowJobName:       config.FlowJobName,
 		TableMapping:      tableMapping,
@@ -718,8 +718,9 @@ func (a *FlowableActivity) reportQueryCDCNormalized(
 	logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", normalizedBatchID))
 }
 
-// queryCDCPendingBatches returns the batches a table has staged but not yet normalized.
-func queryCDCPendingBatches(state connmetadata.QueryCDCReplicationState) (startBatchID int64, endBatchID int64, pending bool) {
+// queryCDCPendingBatches returns the first and last batch a table has staged but not yet
+// normalized, and whether there is any.
+func queryCDCPendingBatches(state connmetadata.QueryCDCReplicationState) (int64, int64, bool) {
 	return state.NormalizedBatchID + 1, state.SyncedBatchID, state.SyncedBatchID > state.NormalizedBatchID
 }
 

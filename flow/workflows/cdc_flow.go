@@ -902,15 +902,16 @@ func handlePaused(
 }
 
 // runDrain runs the DrainActivity activity and waits on the pause selector until it completes or a
-// signal interrupts it. stop reports that handlePaused must return next and err; otherwise the
-// mirror stays paused, either because the drain completed or because a plain pause cancelled it.
+// signal interrupts it. The bool reports that handlePaused must return the nextRun and error;
+// otherwise the mirror stays paused, either because the drain completed or because a plain pause
+// cancelled it.
 func runDrain(
 	ctx workflow.Context,
 	logger log.Logger,
 	cfg *protos.FlowConnectionConfigsCore,
 	state *cdc_state.CDCFlowWorkflowState,
 	selector workflow.Selector,
-) (next nextRun, stop bool, err error) {
+) (nextRun, bool, error) {
 	drainCtx, cancelDrain := workflow.WithCancel(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		// Virtually infinite draining time (1 year)
 		StartToCloseTimeout: 365 * 24 * time.Hour,
