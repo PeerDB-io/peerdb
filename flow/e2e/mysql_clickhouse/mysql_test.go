@@ -2588,29 +2588,43 @@ func (s MySQLClickHouseSuite) Test_MySQL_DatetimeToDate_Error() {
 	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
 		`INSERT INTO %s (id, d) VALUES (3, '2012-04-17')`, srcFullName,
 	)))
-	e2e.EnvWaitForCount(env, s, "waiting for the row after the type change", dstTableName, "id,d", 3)
-
-	e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.PauseSignal)
-	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "pausing", func() bool {
-		return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_PAUSED
-	})
-	e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.NoopSignal)
-	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "resuming", func() bool {
-		return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_RUNNING
-	})
-	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
-		`INSERT INTO %s (id, d) VALUES (4, '2012-04-18')`, srcFullName,
-	)))
-
-	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for incompatible column type error", func() bool {
+	// Without column names in the binlog (no binlog_row_metadata, e.g. MySQL 5.7) the column name is unknown.
+	errorLogged := func() bool {
 		count, err := e2e.GetLogCount(s.T().Context(), catalogPool, flowConnConfig.FlowJobName, "error",
-			"Incompatible type for column d in table")
+			"Incompatible type for column % in table %"+srcTableName)
 		if err != nil {
 			s.T().Log("Error querying flow_errors:", err)
 			return false
 		}
 		return count > 0
+	}
+
+	// Servers that send column names keep the new type in memory until the sync restarts, so the row syncs;
+	// the others fail on it right away.
+	failedBeforeRestart := false
+	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for the row after the type change or its error", func() bool {
+		if errorLogged() {
+			failedBeforeRestart = true
+			return true
+		}
+		rows, err := s.GetRows(dstTableName, "id,d")
+		return err == nil && len(rows.Records) == 3
 	})
+
+	if !failedBeforeRestart {
+		e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.PauseSignal)
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "pausing", func() bool {
+			return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_PAUSED
+		})
+		e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.NoopSignal)
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "resuming", func() bool {
+			return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_RUNNING
+		})
+		require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+			`INSERT INTO %s (id, d) VALUES (4, '2012-04-18')`, srcFullName,
+		)))
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for incompatible column type error", errorLogged)
+	}
 
 	env.Cancel(s.T().Context())
 	e2e.RequireEnvCanceled(s.T(), env)
