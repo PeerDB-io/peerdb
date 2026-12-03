@@ -491,15 +491,11 @@ func (h *FlowRequestHandler) FlowStateChange(
 		if err != nil {
 			return nil, NewInternalApiError(err)
 		}
-		sourceType, err := connectors.LoadPeerType(ctx, h.pool, cfg.SourceName)
-		if err != nil {
-			return nil, NewInternalApiError(err)
-		}
 		destinationType, err := connectors.LoadPeerType(ctx, h.pool, cfg.DestinationName)
 		if err != nil {
 			return nil, NewInternalApiError(err)
 		}
-		if sourceType != protos.DBType_POSTGRES || destinationType != protos.DBType_CLICKHOUSE {
+		if destinationType != protos.DBType_CLICKHOUSE {
 			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a PostgreSQL to ClickHouse CDC mirror"))
 		}
 	}
