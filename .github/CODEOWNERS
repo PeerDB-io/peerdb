@@ -52,3 +52,6 @@ flow/cmd/reset_sequences.go                             @PeerDB-io/ch-postgres
 flow/cmd/row_counts.go                                  @PeerDB-io/ch-postgres
 
 flow/e2e/postgres_postgres/                             @PeerDB-io/ch-postgres
+
+# PG to PG DDL replication, reached from the PG source through flow/connectors/postgres/ddlhooks
+flow/connectors/postgres/ddl/                           @PeerDB-io/ch-postgres

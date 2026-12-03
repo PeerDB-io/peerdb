@@ -290,6 +290,18 @@ export const cdcSettings: MirrorSetting[] = [
     advanced: AdvancedSettingType.ALL,
   },
   {
+    label: 'Replicate DDL',
+    stateHandler: (value, setter) =>
+      setter((curr: CDCConfig): CDCConfig => ({
+        ...curr,
+        postgresCdcConfig: value === true ? { replicateDdl: true } : undefined,
+      })),
+    type: 'switch',
+    default: false,
+    tips: 'Replicate schema changes (columns, indexes, constraints, types, triggers, policies and more) from the source with event triggers. Needs Postgres 14+ and a source user that can create event triggers: a superuser, or the administrator role of your provider, such as rds_superuser. Use the same user for every mirror on a database. Uses the Postgres type system and copies the source schema to the destination when the mirror is created.',
+    advanced: AdvancedSettingType.ALL,
+  },
+  {
     label: 'Use Postgres type system',
     stateHandler: (value, setter) =>
       setter((curr: CDCConfig) => ({
