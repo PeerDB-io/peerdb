@@ -23,6 +23,7 @@ import (
 	e2e "github.com/PeerDB-io/peerdb/flow/e2e"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/clickhouse"
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	"github.com/PeerDB-io/peerdb/flow/shared"
@@ -2533,6 +2534,83 @@ func (s MySQLClickHouseSuite) Test_MySQL_DateCoercion() {
 	)))
 
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc", srcTableName, dstTableName, "id")
+
+	env.Cancel(s.T().Context())
+	e2e.RequireEnvCanceled(s.T(), env)
+}
+
+// Test_MySQL_DatetimeToDate_Error covers a column changed from DATETIME to DATE mid-CDC. Once the sync restarts,
+// the column's type comes from the catalog, still timestamp, so a date-only value is an incompatible column type.
+func (s MySQLClickHouseSuite) Test_MySQL_DatetimeToDate_Error() {
+	if s.IsCluster() {
+		s.T().Skip("source-side type change coverage does not need to run against ClickHouse cluster")
+	}
+	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
+		s.T().Skip("only applies to mysql")
+	}
+
+	srcTableName := "test_datetime_to_date"
+	srcFullName := e2e.AttachSchema(s, srcTableName)
+	dstTableName := "test_datetime_to_date_dst"
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`CREATE TABLE %s (id INT PRIMARY KEY, d DATETIME NOT NULL)`, srcFullName,
+	)))
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (1, '2012-04-15 10:00:00')`, srcFullName,
+	)))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:      e2e.AddSuffix(s, srcTableName),
+		TableNameMapping: map[string]string{srcFullName: dstTableName},
+		Destination:      s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+
+	tc := e2e.NewTemporalClient(s.T())
+	env := e2e.ExecutePeerflow(s.T(), tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.T(), env, flowConnConfig)
+
+	catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(s.T().Context())
+	require.NoError(s.T(), err)
+
+	e2e.EnvWaitForCount(env, s, "waiting on initial snapshot", dstTableName, "id,d", 1)
+	// Seeing the snapshot row does not prove the CDC activity has started, so replicate one row first.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (2, '2012-04-16 10:00:00')`, srcFullName,
+	)))
+	e2e.EnvWaitForCount(env, s, "waiting for CDC to replicate a row", dstTableName, "id,d", 2)
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`ALTER TABLE %s MODIFY COLUMN d DATE NOT NULL`, srcFullName,
+	)))
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (3, '2012-04-17')`, srcFullName,
+	)))
+	e2e.EnvWaitForCount(env, s, "waiting for the row after the type change", dstTableName, "id,d", 3)
+
+	e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.PauseSignal)
+	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "pausing", func() bool {
+		return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_PAUSED
+	})
+	e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.NoopSignal)
+	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "resuming", func() bool {
+		return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_RUNNING
+	})
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (4, '2012-04-18')`, srcFullName,
+	)))
+
+	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for incompatible column type error", func() bool {
+		count, err := e2e.GetLogCount(s.T().Context(), catalogPool, flowConnConfig.FlowJobName, "error",
+			"Incompatible type for column d in table")
+		if err != nil {
+			s.T().Log("Error querying flow_errors:", err)
+			return false
+		}
+		return count > 0
+	})
 
 	env.Cancel(s.T().Context())
 	e2e.RequireEnvCanceled(s.T(), env)

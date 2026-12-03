@@ -1,6 +1,8 @@
 package connmysql
 
 import (
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -257,4 +260,34 @@ func TestQValueFromMysql_MariaDBJSONKeepsText(t *testing.T) {
 			require.Equal(t, want, got.(types.QValueJSON).Val, "cdc in=%q wrap=%v", tc.in, wrap)
 		}
 	}
+}
+
+// TestQValueFromMysqlRowEvent_DateIntoTimestamp covers a source column changed from a datetime type to DATE
+// while the pipe keeps the timestamp type: the date-only value surfaces as an incompatible column type.
+func TestQValueFromMysqlRowEvent_DateIntoTimestamp(t *testing.T) {
+	logger := log.NewStructuredLogger(slog.New(slog.DiscardHandler))
+	var coercionReported bool
+
+	for _, mytype := range []byte{mysql.MYSQL_TYPE_DATE, mysql.MYSQL_TYPE_NEWDATE} {
+		ev := &replication.TableMapEvent{
+			Schema:     []byte("yamanai"),
+			Table:      []byte("squushy_overtide"),
+			ColumnName: [][]byte{[]byte("gamily")},
+			ColumnType: []byte{mytype},
+		}
+		_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, "2012-04-15",
+			nil, logger, &coercionReported, false)
+		incompatible, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)
+		require.True(t, ok, "mysql type %d: got %v", mytype, err)
+		require.Equal(t, "yamanai.squushy_overtide", incompatible.TableName)
+		require.Equal(t, "gamily", incompatible.ColumnName)
+	}
+
+	// a datetime column keeps returning the parse error, so a real parsing bug still classifies as OTHER
+	ev := &replication.TableMapEvent{ColumnType: []byte{mysql.MYSQL_TYPE_DATETIME2}}
+	_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, "2012-04-15",
+		nil, logger, &coercionReported, false)
+	require.Error(t, err)
+	_, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)
+	require.False(t, ok)
 }
