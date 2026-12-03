@@ -96,7 +96,15 @@ func syncRecordsCore[Items model.Items](
 
 	numRecords := int64(0)
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
+	// rows of a record that writes more than one, waiting for the next calls
+	var pendingRows [][]any
 	streamReadFunc := func() ([]any, error) {
+		if len(pendingRows) > 0 {
+			row := pendingRows[0]
+			pendingRows = pendingRows[1:]
+			numRecords += 1
+			return row, nil
+		}
 		for record := range req.Records.GetRecords() {
 			var row []any
 			switch typedRecord := record.(type) {
@@ -173,6 +181,16 @@ func syncRecordsCore[Items model.Items](
 
 			case *model.MessageRecord[Items]:
 				continue
+
+			case *model.TruncateRecord[Items]:
+				rows, err := truncateRows(req.Version, req.SyncBatchID, typedRecord)
+				if err != nil {
+					return nil, err
+				}
+				if len(rows) == 0 {
+					continue
+				}
+				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)

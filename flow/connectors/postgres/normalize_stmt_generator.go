@@ -31,6 +31,8 @@ type normalizeStmtGenerator struct {
 	alwaysIdentityColumns map[string][]string
 	// destination table catalog info, read per batch
 	dst map[string]destinationTableIndexInfo
+	// destination tables with a TRUNCATE in the batch
+	truncated map[string]struct{}
 	// Postgres metadata schema
 	metadataSchema string
 	// Postgres version 15 introduced MERGE, fallback statements before that
@@ -162,11 +164,12 @@ func (n *normalizeStmtGenerator) generateFallbackStatements(
 	}
 	fallbackUpsertStatement := fmt.Sprintf(fallbackUpsertStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
-		n.rawTableName, parsedDstTable.String(), insertColumnsSQL, n.overridingClause(dstTableName), flattenedCastsSQL,
+		n.rawTableName, n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"), parsedDstTable.String(), insertColumnsSQL,
+		n.overridingClause(dstTableName), flattenedCastsSQL,
 		strings.Join(quotedPrimaryKeys, ","), conflictAction)
 	fallbackDeleteStatement := fmt.Sprintf(fallbackDeleteStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
-		n.rawTableName, deleteUpdate, deleteWhereClauseSQL)
+		n.rawTableName, n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"), deleteUpdate, deleteWhereClauseSQL)
 
 	return []string{fallbackUpsertStatement, fallbackDeleteStatement}
 }
@@ -283,6 +286,7 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 			n.metadataSchema,
 			n.rawTableName,
 			strings.Join(recordDefs, ","),
+			n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"),
 			parsedDstTable.String(),
 			selectExprsSQL,
 			strings.Join(primaryKeySelectSQLArray, " AND "),
@@ -298,6 +302,7 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 			strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","),
 			n.metadataSchema,
 			n.rawTableName,
+			n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"),
 			parsedDstTable.String(),
 			selectExprsSQL,
 			strings.Join(primaryKeySelectSQLArray, " AND "),
