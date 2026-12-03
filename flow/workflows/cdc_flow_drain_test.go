@@ -49,9 +49,9 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 		t.Run(map[bool]string{false: "ordinary pause", true: "drain retries before paused"}[drain], func(t *testing.T) {
 			env := drainTestEnvironment(t)
 			if drain {
-				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
+				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).
 					Return(errors.New("destination unavailable")).Once()
-				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
+				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).
 					Return(nil).After(10 * time.Second).Once()
 			}
 			env.RegisterDelayedCallback(func() {
@@ -77,7 +77,7 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 			require.ErrorAs(t, env.GetWorkflowError(), &continueErr)
 			env.AssertExpectations(t)
 			if !drain {
-				env.AssertNotCalled(t, "DrainActivity", mock.Anything, mock.Anything)
+				env.AssertNotCalled(t, "DrainActivity", mock.Anything, mock.Anything, mock.Anything)
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 
 func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).
 		Return(temporal.NewNonRetryableApplicationError("cannot normalize", "test", nil)).Once()
 	env.ExecuteWorkflow(CDCFlowWorkflow, &protos.FlowConnectionConfigsCore{FlowJobName: "drain-test"},
 		&cdc_state.CDCFlowWorkflowState{
@@ -98,7 +98,7 @@ func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
 func TestPauseDrainCanBeInterrupted(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
@@ -205,7 +205,7 @@ func TestNormalPauseWhileSyncIsStoppingSkipsDrain(t *testing.T) {
 func TestPauseDrainNormalPauseCancelsNormalize(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
 		env.SignalWorkflow(model.FlowSignal.Name, model.PauseSignal)
@@ -251,7 +251,7 @@ func queryDrainState(t *testing.T, env *testsuite.TestWorkflowEnvironment) cdc_s
 func TestPausedMirrorDrainRunsThenPauses(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_PAUSED)
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
@@ -277,7 +277,7 @@ func TestPausedMirrorDrainRunsThenPauses(t *testing.T) {
 // A resume during a drain that started from PAUSED cancels the drain and resumes the mirror.
 func TestPausedMirrorDrainCanBeInterrupted(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 	}, time.Second)
@@ -311,7 +311,7 @@ func TestPausedMirrorPauseWithoutDrainStaysPaused(t *testing.T) {
 // A terminate sent in the same workflow task as the drain request cancels the drain and drops the mirror.
 func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterActivity(flowable.UpdateCDCConfigInCatalogActivity)
 	env.OnActivity(flowable.UpdateCDCConfigInCatalogActivity, mock.Anything, mock.Anything).Return(nil)
 	env.RegisterDelayedCallback(func() {
@@ -333,7 +333,7 @@ func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 // with a NoopSignal, which would send the next run into setup and snapshot.
 func TestPausedMirrorDrainThenResumeResumes(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
@@ -343,4 +343,36 @@ func TestPausedMirrorDrainThenResumeResumes(t *testing.T) {
 	state := queryDrainState(t, env)
 	require.Equal(t, model.NoopSignal, state.ActiveSignal)
 	require.Equal(t, protos.FlowStatus_STATUS_RUNNING, state.CurrentFlowStatus)
+}
+
+// The drain gets the sync options, whose table mappings include tables added after the mirror was
+// created; the workflow's cfg keeps only the original ones.
+func TestDrainReceivesCurrentTableMappings(t *testing.T) {
+	env := drainTestEnvironment(t)
+	var drained []string
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ *protos.FlowConnectionConfigsCore, options *protos.SyncFlowOptions) error {
+			for _, tableMapping := range options.GetTableMappings() {
+				drained = append(drained, tableMapping.SourceTableIdentifier)
+			}
+			return nil
+		}).Once()
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_PAUSED)
+		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
+	}, time.Second)
+	env.ExecuteWorkflow(CDCFlowWorkflow,
+		&protos.FlowConnectionConfigsCore{
+			FlowJobName:   "drain-test",
+			TableMappings: []*protos.TableMapping{{SourceTableIdentifier: "public.original"}},
+		},
+		&cdc_state.CDCFlowWorkflowState{
+			ActiveSignal: model.PauseSignal, CurrentFlowStatus: protos.FlowStatus_STATUS_DRAINING,
+			SyncFlowOptions: &protos.SyncFlowOptions{TableMappings: []*protos.TableMapping{
+				{SourceTableIdentifier: "public.original"}, {SourceTableIdentifier: "public.added"},
+			}},
+		})
+	requireContinueAsNew(t, env, "CDCFlowWorkflow")
+	env.AssertExpectations(t)
+	require.Equal(t, []string{"public.original", "public.added"}, drained)
 }

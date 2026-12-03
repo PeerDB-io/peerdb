@@ -378,36 +378,56 @@ func (a *FlowableActivity) CreateNormalizedTable(
 }
 
 // DrainActivity runs only after SyncFlow has stopped, so the committed batch boundary is stable.
-func (a *FlowableActivity) DrainActivity(ctx context.Context, config *protos.FlowConnectionConfigsCore) error {
+func (a *FlowableActivity) DrainActivity(
+	ctx context.Context,
+	config *protos.FlowConnectionConfigsCore,
+	options *protos.SyncFlowOptions,
+) error {
+	// Config keeps the table mappings the mirror started with, options also the tables added since.
+	// Normalize must see the column settings of added tables too (same as SyncFlow).
+	// Similar case as the one https://github.com/PeerDB-io/peerdb/pull/4998 fixed.
+	if options != nil {
+		config = proto.CloneOf(config)
+		config.TableMappings = options.TableMappings
+	}
+
 	ctx = context.WithValue(ctx, shared.FlowNameKey, config.FlowJobName)
 	ctx = internal.WithOperationContext(ctx, protos.FlowOperation_FLOW_OPERATION_NORMALIZE)
 	shutdown := common.HeartbeatRoutine(ctx, func() string { return "draining committed CDC batches" })
 	defer shutdown()
 
 	logger := internal.LoggerFromCtx(ctx)
-	sourceType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.SourceName)
-	if err != nil {
-		return err
-	}
 	destinationType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.DestinationName)
 	if err != nil {
 		return err
 	}
-	lastNormBatchID, err := getInitialNormalizeBatchID(
-		ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
-	)
-	if err != nil {
-		return err
-	}
-	batchID, err := getLastSyncBatchID(
-		ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
-	)
-	if err != nil {
-		return err
-	}
-	progress := newSyncNormalizeProgress(batchID, lastNormBatchID)
-	if err := a.startNormalize(ctx, config, sourceType, batchID, progress); err != nil {
-		return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+	// Query-based CDC tracks batches per table and has its own normalize.
+	// (e.g: BigQuery source)
+	if isQueryCDCPath(config, destinationType) {
+		if err := a.drainQueryCDC(ctx, config); err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+	} else { // Event subscription based CDC: Postgres, MySQL, MongoDB, ...
+		sourceType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.SourceName)
+		if err != nil {
+			return err
+		}
+		lastNormBatchID, err := getInitialNormalizeBatchID(
+			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+		)
+		if err != nil {
+			return err
+		}
+		batchID, err := getLastSyncBatchID(
+			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+		)
+		if err != nil {
+			return err
+		}
+		progress := newSyncNormalizeProgress(batchID, lastNormBatchID)
+		if err := a.startNormalize(ctx, config, sourceType, batchID, progress); err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
 	}
 	return nil
 }
