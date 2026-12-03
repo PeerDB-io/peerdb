@@ -46,6 +46,7 @@ func PlanMessage(msg *Message, r Resolver) (Plan, error) {
 		}}}, nil
 	}
 	p := &planner{msg: msg, r: r, deps: newDepSet()}
+	p.planDroppedViews()
 	for i := range msg.Tables {
 		p.planRelation(&msg.Tables[i])
 	}
@@ -78,11 +79,16 @@ func (p *planner) notice(object string, page bool, format string, args ...any) {
 	p.notices = append(p.notices, Notice{Object: object, Message: fmt.Sprintf(format, args...), Page: page})
 }
 
-// planRelation dispatches one relation of the message: mirrored tables are diffed, everything
-// else (partitions, tables outside the mirror) is ignored.
+// planRelation dispatches one relation of the message: mirrored tables are diffed, views and
+// materialized views are reproduced, everything else (partitions, tables outside the mirror)
+// is ignored.
 func (p *planner) planRelation(tc *TableChange) {
 	if target, ok := p.r.Target(tc.OID); ok {
 		p.planMirroredTable(tc, target)
+		return
+	}
+	if tc.Post != nil && (tc.Post.Relkind == "v" || tc.Post.Relkind == "m") {
+		p.planView(tc)
 	}
 }
 
