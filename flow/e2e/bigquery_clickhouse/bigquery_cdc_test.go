@@ -1871,6 +1871,43 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Replication_State_Handler() {
 	e2e.RequireEnvCanceled(t, env)
 }
 
+func (s BigQueryClickhouseSuite) pauseDrainSource() e2e.PauseDrainSource {
+	t := s.T()
+	source := s.Source().(*bigQuerySource)
+	insert := func(srcTable string, id int) {
+		tableFQN := fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, srcTable)
+		bqInsertRows(t.Context(), t, source, tableFQN, []bqCdcRow{{ID: int64(id), Val: "val"}})
+	}
+	return e2e.PauseDrainSource{
+		Setup: func(srcTable string, dstTable string) *protos.FlowConnectionConfigs {
+			createBigQueryCdcSourceTable(t.Context(), t, source, srcTable, false)
+			insert(srcTable, 1)
+			return bqCdcFlowConnectionConfig(s, srcTable, dstTable, bqCdcFlowParams{
+				eventsFunction:    protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
+				replicationMethod: protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS,
+			})
+		},
+		Insert: insert,
+		Cols:   "id,val",
+	}
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_From_Running() {
+	e2e.RunPauseDrainFromRunning(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_From_Paused() {
+	e2e.RunPauseDrainFromPaused(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Interrupted_By_Pause() {
+	e2e.RunPauseDrainInterruptedByPause(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Repeated() {
+	e2e.RunPauseDrainRepeated(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
 func readBigQueryTableCursor(t *testing.T, pool *pgxpool.Pool, flowJobName string, sourceTableIdentifier string) time.Time {
 	t.Helper()
 	var cursorText string
