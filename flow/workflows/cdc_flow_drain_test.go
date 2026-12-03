@@ -378,6 +378,31 @@ func TestConfigUpdateDuringDrainIsAppliedAfterDrain(t *testing.T) {
 	}, statuses)
 }
 
+// A terminate queued behind the resume that interrupts a drain is handled before the workflow
+// continues as new, so it drops the mirror instead of being lost with the resume.
+func TestTerminateBehindResumeDuringDrainDrops(t *testing.T) {
+	env := drainTestEnvironment(t)
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
+	env.RegisterActivity(flowable.UpdateCDCConfigInCatalogActivity)
+	env.OnActivity(flowable.UpdateCDCConfigInCatalogActivity, mock.Anything, mock.Anything).Return(nil)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
+	}, time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)
+		env.SignalWorkflow(model.FlowSignalStateChange.Name,
+			&protos.FlowStateChangeRequest{RequestedFlowState: protos.FlowStatus_STATUS_TERMINATING})
+	}, 5*time.Second)
+	env.ExecuteWorkflow(CDCFlowWorkflow, &protos.FlowConnectionConfigsCore{FlowJobName: "drain-test"},
+		&cdc_state.CDCFlowWorkflowState{
+			ActiveSignal: model.PauseSignal, CurrentFlowStatus: protos.FlowStatus_STATUS_PAUSED,
+			SyncFlowOptions: &protos.SyncFlowOptions{},
+		})
+	requireContinueAsNew(t, env, "DropFlowWorkflow")
+	require.Equal(t, model.TerminateSignal, queryDrainState(t, env).ActiveSignal)
+}
+
 // The drain gets the sync options, whose table mappings include tables added after the mirror was
 // created; the workflow's cfg keeps only the original ones.
 func TestDrainReceivesCurrentTableMappings(t *testing.T) {
