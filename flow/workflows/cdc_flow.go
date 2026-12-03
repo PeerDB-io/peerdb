@@ -931,6 +931,10 @@ func runDrain(
 		// interrupted: stop the activity and wait for it to end
 		cancelDrain()
 		_ = future.Get(ctx, nil)
+		// Signals that arrived during that wait would be dropped by ContinueAsNew.
+		for ctx.Err() == nil && selector.HasPending() {
+			selector.Select(ctx)
+		}
 		if err := ctx.Err(); err != nil {
 			return nextRunNone, true, err
 		}
