@@ -31,7 +31,7 @@ func drainTestEnvironment(t *testing.T, onStatus ...func(protos.FlowStatus)) *te
 	}
 	env.RegisterActivityWithOptions(updateStatus, activity.RegisterOptions{Name: "updateFlowStatusInCatalogActivity"})
 	env.OnActivity("updateFlowStatusInCatalogActivity", mock.Anything, mock.Anything, mock.Anything).Return(updateStatus)
-	env.RegisterActivity(flowable.DrainFlow)
+	env.RegisterActivity(flowable.DrainActivity)
 	return env
 }
 
@@ -49,9 +49,9 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 		t.Run(map[bool]string{false: "ordinary pause", true: "drain retries before paused"}[drain], func(t *testing.T) {
 			env := drainTestEnvironment(t)
 			if drain {
-				env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).
+				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
 					Return(errors.New("destination unavailable")).Once()
-				env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).
+				env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
 					Return(nil).After(10 * time.Second).Once()
 			}
 			env.RegisterDelayedCallback(func() {
@@ -77,7 +77,7 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 			require.ErrorAs(t, env.GetWorkflowError(), &continueErr)
 			env.AssertExpectations(t)
 			if !drain {
-				env.AssertNotCalled(t, "DrainFlow", mock.Anything, mock.Anything)
+				env.AssertNotCalled(t, "DrainActivity", mock.Anything, mock.Anything)
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 
 func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
 		Return(temporal.NewNonRetryableApplicationError("cannot normalize", "test", nil)).Once()
 	env.ExecuteWorkflow(CDCFlowWorkflow, &protos.FlowConnectionConfigsCore{FlowJobName: "drain-test"},
 		&cdc_state.CDCFlowWorkflowState{
@@ -98,7 +98,7 @@ func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
 func TestPauseDrainCanBeInterrupted(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).
 		Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
@@ -205,7 +205,7 @@ func TestNormalPauseWhileSyncIsStoppingSkipsDrain(t *testing.T) {
 func TestPauseDrainNormalPauseCancelsNormalize(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
 		env.SignalWorkflow(model.FlowSignal.Name, model.PauseSignal)
@@ -247,11 +247,11 @@ func queryDrainState(t *testing.T, env *testsuite.TestWorkflowEnvironment) cdc_s
 	return state
 }
 
-// A drain request on a paused mirror runs DrainFlow in the same run and returns to PAUSED.
+// A drain request on a paused mirror runs DrainActivity in the same run and returns to PAUSED.
 func TestPausedMirrorDrainRunsThenPauses(t *testing.T) {
 	var statuses []protos.FlowStatus
 	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
 	env.RegisterDelayedCallback(func() {
 		assertDrainStatus(t, env, protos.FlowStatus_STATUS_PAUSED)
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
@@ -277,7 +277,7 @@ func TestPausedMirrorDrainRunsThenPauses(t *testing.T) {
 // A resume during a drain that started from PAUSED cancels the drain and resumes the mirror.
 func TestPausedMirrorDrainCanBeInterrupted(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour)
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 	}, time.Second)
@@ -311,7 +311,7 @@ func TestPausedMirrorPauseWithoutDrainStaysPaused(t *testing.T) {
 // A terminate sent in the same workflow task as the drain request cancels the drain and drops the mirror.
 func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterActivity(flowable.UpdateCDCConfigInCatalogActivity)
 	env.OnActivity(flowable.UpdateCDCConfigInCatalogActivity, mock.Anything, mock.Anything).Return(nil)
 	env.RegisterDelayedCallback(func() {
@@ -333,7 +333,7 @@ func TestPausedMirrorDrainThenTerminateDrops(t *testing.T) {
 // with a NoopSignal, which would send the next run into setup and snapshot.
 func TestPausedMirrorDrainThenResumeResumes(t *testing.T) {
 	env := drainTestEnvironment(t)
-	env.OnActivity(flowable.DrainFlow, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything).Return(nil).After(time.Hour).Maybe()
 	env.RegisterDelayedCallback(func() {
 		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
 		env.SignalWorkflow(model.FlowSignal.Name, model.NoopSignal)

@@ -377,8 +377,8 @@ func (a *FlowableActivity) CreateNormalizedTable(
 	}, nil
 }
 
-// DrainFlow runs only after SyncFlow has stopped, so the committed batch boundary is stable.
-func (a *FlowableActivity) DrainFlow(ctx context.Context, config *protos.FlowConnectionConfigsCore) error {
+// DrainActivity runs only after SyncFlow has stopped, so the committed batch boundary is stable.
+func (a *FlowableActivity) DrainActivity(ctx context.Context, config *protos.FlowConnectionConfigsCore) error {
 	ctx = context.WithValue(ctx, shared.FlowNameKey, config.FlowJobName)
 	ctx = internal.WithOperationContext(ctx, protos.FlowOperation_FLOW_OPERATION_NORMALIZE)
 	shutdown := common.HeartbeatRoutine(ctx, func() string { return "draining committed CDC batches" })

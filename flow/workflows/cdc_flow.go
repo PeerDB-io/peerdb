@@ -901,7 +901,7 @@ func handlePaused(
 	return nextRunCDC, nil
 }
 
-// runDrain runs the DrainFlow activity and waits on the pause selector until it completes or a
+// runDrain runs the DrainActivity activity and waits on the pause selector until it completes or a
 // signal interrupts it. stop reports that handlePaused must return next and err; otherwise the
 // mirror stays paused, either because the drain completed or because a plain pause cancelled it.
 func runDrain(
@@ -918,7 +918,7 @@ func runDrain(
 		WaitForCancellation: true,
 	}))
 	defer cancelDrain()
-	future := workflow.ExecuteActivity(drainCtx, flowable.DrainFlow, cfg)
+	future := workflow.ExecuteActivity(drainCtx, flowable.DrainActivity, cfg)
 	// Registered only so the selector wakes when the drain finishes.
 	selector.AddFuture(future, func(workflow.Future) {})
 	for !future.IsReady() && state.ActiveSignal == model.PauseSignal &&
