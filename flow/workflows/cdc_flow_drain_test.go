@@ -84,7 +84,8 @@ func TestPauseDrainWaitsForNormalize(t *testing.T) {
 }
 
 func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
-	env := drainTestEnvironment(t)
+	var statuses []protos.FlowStatus
+	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
 	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).
 		Return(temporal.NewNonRetryableApplicationError("cannot normalize", "test", nil)).Once()
 	env.ExecuteWorkflow(CDCFlowWorkflow, &protos.FlowConnectionConfigsCore{FlowJobName: "drain-test"},
@@ -92,7 +93,8 @@ func TestPauseDrainFailureDoesNotReportPaused(t *testing.T) {
 			ActiveSignal: model.PauseSignal, CurrentFlowStatus: protos.FlowStatus_STATUS_DRAINING,
 		})
 	require.ErrorContains(t, env.GetWorkflowError(), "cannot normalize")
-	assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+	require.Equal(t, []protos.FlowStatus{protos.FlowStatus_STATUS_FAILED}, statuses)
+	assertDrainStatus(t, env, protos.FlowStatus_STATUS_FAILED)
 }
 
 func TestPauseDrainCanBeInterrupted(t *testing.T) {

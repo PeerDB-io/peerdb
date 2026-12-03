@@ -951,6 +951,7 @@ func runDrain(
 	}
 	// does not block: the loop above only ends here once the future is ready
 	if drainErr := future.Get(ctx, nil); drainErr != nil {
+		state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_FAILED)
 		return nextRunNone, true, drainErr
 	}
 	return nextRunNone, false, nil
