@@ -918,7 +918,8 @@ func runDrain(
 		WaitForCancellation: true,
 	}))
 	defer cancelDrain()
-	future := workflow.ExecuteActivity(drainCtx, flowable.DrainActivity, cfg)
+	// SyncFlowOptions carries the current table mappings, including tables added after creation.
+	future := workflow.ExecuteActivity(drainCtx, flowable.DrainActivity, cfg, state.SyncFlowOptions)
 	// Registered only so the selector wakes when the drain finishes.
 	selector.AddFuture(future, func(workflow.Future) {})
 	for !future.IsReady() && state.ActiveSignal == model.PauseSignal &&
