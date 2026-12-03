@@ -345,6 +345,39 @@ func TestPausedMirrorDrainThenResumeResumes(t *testing.T) {
 	require.Equal(t, protos.FlowStatus_STATUS_RUNNING, state.CurrentFlowStatus)
 }
 
+// A config update that arrives during a drain does not cancel it: the drain completes, then the
+// update is applied and resumes the mirror.
+func TestConfigUpdateDuringDrainIsAppliedAfterDrain(t *testing.T) {
+	var statuses []protos.FlowStatus
+	env := drainTestEnvironment(t, func(status protos.FlowStatus) { statuses = append(statuses, status) })
+	env.OnActivity(flowable.DrainActivity, mock.Anything, mock.Anything, mock.Anything).Return(nil).After(10 * time.Second).Once()
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(model.FlowSignalStateChange.Name, pausedDrainRequest())
+	}, time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+		env.SignalWorkflow(model.CDCDynamicPropertiesSignal.Name, &protos.CDCFlowConfigUpdate{BatchSize: 42})
+	}, 5*time.Second)
+	env.RegisterDelayedCallback(func() {
+		assertDrainStatus(t, env, protos.FlowStatus_STATUS_DRAINING)
+	}, 8*time.Second)
+	env.ExecuteWorkflow(CDCFlowWorkflow, &protos.FlowConnectionConfigsCore{FlowJobName: "drain-test"},
+		&cdc_state.CDCFlowWorkflowState{
+			ActiveSignal: model.PauseSignal, CurrentFlowStatus: protos.FlowStatus_STATUS_PAUSED,
+			SyncFlowOptions: &protos.SyncFlowOptions{},
+		})
+	requireContinueAsNew(t, env, "CDCFlowWorkflow")
+	env.AssertExpectations(t)
+	state := queryDrainState(t, env)
+	require.Equal(t, uint32(42), state.SyncFlowOptions.BatchSize)
+	require.Nil(t, state.FlowConfigUpdate)
+	require.Equal(t, model.NoopSignal, state.ActiveSignal)
+	require.Equal(t, []protos.FlowStatus{
+		protos.FlowStatus_STATUS_PAUSED, protos.FlowStatus_STATUS_DRAINING,
+		protos.FlowStatus_STATUS_PAUSED, protos.FlowStatus_STATUS_RUNNING,
+	}, statuses)
+}
+
 // The drain gets the sync options, whose table mappings include tables added after the mirror was
 // created; the workflow's cfg keeps only the original ones.
 func TestDrainReceivesCurrentTableMappings(t *testing.T) {
