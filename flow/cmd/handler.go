@@ -496,7 +496,7 @@ func (h *FlowRequestHandler) FlowStateChange(
 			return nil, NewInternalApiError(err)
 		}
 		if destinationType != protos.DBType_CLICKHOUSE {
-			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a PostgreSQL to ClickHouse CDC mirror"))
+			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a CDC mirror with a ClickHouse destination"))
 		}
 	}
 
