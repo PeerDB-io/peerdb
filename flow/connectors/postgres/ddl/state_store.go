@@ -97,7 +97,12 @@ func (s objectStates) remove(key objectKey) stateUpdate {
 func prepareMessage(msg *Message, states objectStates) ([]stateUpdate, error) {
 	var updates []stateUpdate
 
-	if msg.Scope == ScopeIndex {
+	switch msg.Scope {
+	case ScopeACL:
+		if err := addACLChanges(msg, states); err != nil {
+			return nil, err
+		}
+	case ScopeIndex:
 		// only the indexes the statement created: the rest of the table state may be stale
 		created := make(map[OID]struct{})
 		for _, cmd := range msg.Commands {
@@ -244,6 +249,7 @@ func refreshDependencies(msg *Message, states objectStates) error {
 // or DROP INDEX (neither is ordered with other DDL), so it only changes the indexes its own
 // statement created, altered, dropped or rebuilt.
 func keepUnserializedState(msg *Message, pre, post *TableState) {
+	keepACL(pre, post)
 	if !msg.Snapshot {
 		return
 	}

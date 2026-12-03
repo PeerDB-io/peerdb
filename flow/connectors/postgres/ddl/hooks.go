@@ -41,17 +41,27 @@ func (source) EnsureRegistered(ctx context.Context, conn *pgx.Conn, flowJobName 
 	return EnsureRegistered(ctx, conn, flowJobName)
 }
 
-// Decode checks that this PeerDB can apply a message's payload.
+// Decode checks that this PeerDB can apply a message's payload. GRANT and REVOKE do not say
+// what they changed, so their messages are completed with the mirrored relations' ACLs, read from
+// the source now.
 func (source) Decode(
-	_ context.Context, _ *pgx.Conn, payload []byte, _ []uint32,
+	ctx context.Context, conn *pgx.Conn, payload []byte, mirroredRelIDs []uint32,
 ) (ddlhooks.Decoded, error) {
 	msg, err := DecodePayload(payload)
 	if err != nil {
 		return ddlhooks.Decoded{}, err
 	}
+	if msg.Scope == ScopeACL {
+		if payload, err = withACLs(ctx, conn, payload, mirroredRelIDs); err != nil {
+			return ddlhooks.Decoded{}, err
+		}
+	}
 	relIDs := make([]uint32, 0, len(msg.Tables))
 	for _, table := range msg.Tables {
 		relIDs = append(relIDs, uint32(table.OID))
+	}
+	if msg.Scope == ScopeACL {
+		relIDs = append(relIDs, mirroredRelIDs...)
 	}
 	return ddlhooks.Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs}, nil
 }
