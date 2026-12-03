@@ -68,6 +68,7 @@ func (s *SnapshotFlowExecution) setupReplication(
 		ExistingPublicationName:     s.config.PublicationName,
 		ExistingReplicationSlotName: s.config.ReplicationSlotName,
 		Env:                         s.config.Env,
+		ReplicateDdl:                s.config.GetPostgresCdcConfig().GetReplicateDdl(),
 	}
 
 	var res *protos.SetupReplicationOutput

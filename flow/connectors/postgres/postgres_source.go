@@ -344,6 +344,12 @@ func pullCore[Items model.Items](
 		return fmt.Errorf("failed to read PEERDB_CLICKHOUSE_ENABLE_JSON: %w", err)
 	}
 
+	if req.ReplicateDDL {
+		if err := c.EnsureDDLCaptureRegistration(ctx, req.FlowJobName); err != nil {
+			return err
+		}
+	}
+
 	cdc, err := c.NewPostgresCDCSource(ctx, &PostgresCDCConfig{
 		CatalogPool:                              catalogPool,
 		OtelManager:                              otelManager,
@@ -362,10 +368,14 @@ func pullCore[Items model.Items](
 		InternalVersion:                          req.InternalVersion,
 		Flags:                                    req.Flags,
 		NativeJSONEnabled:                        nativeJSONEnabled,
+		ReplicateDDL:                             req.ReplicateDDL,
 	})
 	if err != nil {
 		c.logger.Error("error creating cdc source", slog.Any("error", err))
 		return err
+	}
+	if req.ReplicateDDL {
+		c.noticeOutdatedDDLCapture(ctx, cdc.alerter, req.FlowJobName)
 	}
 
 	if err := PullCdcRecords(ctx, cdc, req, processor, &c.replLock); err != nil {
@@ -840,12 +850,36 @@ func (c *PostgresConnector) SetupReplication(
 	})
 	defer stopSlotCreateWarning()
 
+	// DDL capture goes in before the slot, so every DDL after the slot's starting point is captured.
+	srcTables := make([]string, 0, len(req.TableNameMapping))
+	for src := range req.TableNameMapping {
+		srcTables = append(srcTables, src)
+	}
+	if req.ReplicateDdl {
+		if err := c.InstallDDLCapture(ctx, req.FlowJobName, publicationName, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+
 	// Create the replication slot and publication
-	return c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
+	res, err := c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
 		req.DoInitialSnapshot, skipSnapshotExport, req.Env)
+	if err != nil || !req.ReplicateDdl {
+		return res, err
+	}
+	// the state replicated DDL starts from, on the stream right after the slot's starting point
+	if err := c.TrackDDLTables(ctx, req.FlowJobName, srcTables); err != nil {
+		return model.SetupReplicationResult{}, err
+	}
+	return res, nil
 }
 
 func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string) error {
+	if err := c.UninstallDDLCapture(ctx, jobName); err != nil &&
+		!shared.IsSQLStateError(err, pgerrcode.ReadOnlySQLTransaction) {
+		return err
+	}
+
 	slotName := GetDefaultSlotName(jobName)
 	if _, err := c.conn.Exec(
 		ctx, `SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=$1`, slotName,
@@ -1125,7 +1159,7 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 		}
 	}
 
-	return nil
+	return c.TrackDDLTables(ctx, req.FlowJobName, additionalSrcTables)
 }
 
 func (c *PostgresConnector) RemoveTablesFromPublication(ctx context.Context, req *protos.RemoveTablesFromPublicationInput) error {

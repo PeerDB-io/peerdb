@@ -267,6 +267,20 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		}
 	}
 
+	if cfg.GetPostgresCdcConfig().GetReplicateDdl() && !noCDC {
+		ddlPubName := pubName
+		if ddlPubName == "" {
+			ddlPubName = GetDefaultPublicationName(cfg.FlowJobName)
+		}
+		srcTableNames := make([]string, 0, len(sourceTables))
+		for _, srcTable := range sourceTables {
+			srcTableNames = append(srcTableNames, srcTable.String())
+		}
+		if err := c.CheckDDLCapturePrerequisites(ctx, cfg.FlowJobName, ddlPubName, srcTableNames); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
