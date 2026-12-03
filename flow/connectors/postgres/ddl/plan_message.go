@@ -52,8 +52,10 @@ func PlanMessage(msg *Message, r Resolver) (Plan, error) {
 	}
 	p.planDeps()
 	p.ensureFunctions()
+	p.ensureSequences()
 	p.planStandaloneTypes()
 	p.planStandaloneFunctions()
+	p.planStandaloneSequences()
 	p.planDroppedObjects()
 
 	var plan Plan
@@ -123,6 +125,8 @@ func (p *planner) planDroppedObjects() {
 				SQL:          fmt.Sprintf("DROP %s IF EXISTS %s", kw, d.Identity),
 				OnlyIfExists: &ObjectRef{Kind: KindType, Name: d.Identity},
 			}
+		case "sequence":
+			st = dropSequence(d)
 		default:
 			continue
 		}

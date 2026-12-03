@@ -124,6 +124,7 @@ func (d *tableDiff) diff() {
 	d.diffPolicies()
 	d.diffTableSettings()
 	d.diffOwnership()
+	d.diffSequenceOwnership()
 }
 
 func (d *tableDiff) excluded(name string) bool {
