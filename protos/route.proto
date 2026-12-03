@@ -262,6 +262,25 @@ message PostgresPeerActivityInfoRequest {
   string flow_job_name = 3;
 }
 
+message PostgresDDLCaptureScriptRequest {
+  // Postgres source peer; the script grants what DDL replication needs to the peer's user
+  string peer_name = 1;
+  // grant to this role instead of the peer's user; required when peer_name is empty
+  string role = 2;
+}
+
+message PostgresDDLCaptureScriptResponse {
+  // SQL a superuser runs on the source database, in one transaction, so that DDL replication
+  // works without the peer's user being a superuser
+  string script = 1;
+  // capture version this PeerDB installs
+  int32 version = 2;
+  // what is installed on the peer's database now; unset when peer_name is empty or the peer
+  // cannot be reached
+  optional int32 installed_version = 3;
+  optional bool installed_by_user = 4;
+}
+
 message PeerInfoRequest { string peer_name = 1; }
 
 message PeerInfoResponse {
@@ -718,6 +737,14 @@ service FlowService {
       returns (PeerPublicationsResponse) {
     option (google.api.http) = {
       get : "/v1/peers/publications"
+    };
+  }
+
+  // DDL capture script for mirrors that replicate DDL, for a superuser to run on the source
+  rpc GetPostgresDDLCaptureScript(PostgresDDLCaptureScriptRequest)
+      returns (PostgresDDLCaptureScriptResponse) {
+    option (google.api.http) = {
+      get : "/v1/peers/postgres/ddl_capture_script"
     };
   }
 

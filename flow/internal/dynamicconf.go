@@ -576,6 +576,15 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_POSTGRES,
 	},
 	{
+		Name: "PEERDB_PG_DDL_REPLICATION",
+		Description: "Allow Postgres-to-Postgres mirrors to replicate DDL (postgres_cdc_config.replicate_ddl), " +
+			"captured on the source with event triggers.",
+		DefaultValue:     "false",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
+		TargetForSetting: protos.DynconfTarget_POSTGRES,
+	},
+	{
 		Name:             "PEERDB_MYSQL_EVENT_CACHE_COUNT",
 		Description:      "Maximum number of events the MySQL Go driver loads in memory at once, useful when pushing large rows",
 		DefaultValue:     "10240",
@@ -1164,6 +1173,10 @@ func PeerDBOffloadPartitionRanges(ctx context.Context, env map[string]string) (b
 
 func PeerDBPGAutomatedSchemaDump(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_PG_AUTOMATED_SCHEMA_DUMP")
+}
+
+func PeerDBPGDDLReplication(ctx context.Context, env map[string]string) (bool, error) {
+	return dynamicConfBool(ctx, env, "PEERDB_PG_DDL_REPLICATION")
 }
 
 func PeerDBMongoDBExcludedOperationTypes(ctx context.Context, env map[string]string) ([]string, error) {

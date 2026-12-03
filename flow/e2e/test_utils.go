@@ -673,7 +673,9 @@ func NewTemporalClient(t *testing.T) client.Client {
 }
 
 func NewApiClient() (protos.FlowServiceClient, error) {
-	client, err := grpc.NewClient("0.0.0.0:8112", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// PEERDB_E2E_FLOW_API_ADDRESS points tests at a flow-api other than the local stack's
+	client, err := grpc.NewClient(internal.GetEnvString("PEERDB_E2E_FLOW_API_ADDRESS", "0.0.0.0:8112"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, err
 	}
