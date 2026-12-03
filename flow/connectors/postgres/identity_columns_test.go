@@ -97,7 +97,7 @@ func TestNormalizeAlwaysIdentity(t *testing.T) {
 				_, err = c.NormalizeRecords(ctx, req)
 				require.NoError(t, err)
 			} else {
-				identity, err := c.getAlwaysIdentityColumns(ctx, []string{dst, job + ".only_id"})
+				identity, err := getAlwaysIdentityColumns(ctx, c.conn, []string{dst, job + ".only_id"})
 				require.NoError(t, err)
 				require.Equal(t, map[string][]string{dst: {"id", "n"}, job + ".only_id": {"id"}}, identity)
 				gen := normalizeStmtGenerator{

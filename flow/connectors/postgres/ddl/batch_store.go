@@ -27,6 +27,9 @@ type Applier struct {
 	conn           *pgx.Conn
 	logger         log.Logger
 	metadataSchema string
+	// statements run and skipped by guards, since the Applier was created
+	applied int64
+	skipped int64
 }
 
 // NewApplier applies replicated DDL over conn, keeping its tables in metadataSchema.

@@ -328,7 +328,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
-	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	alwaysIdentityColumns, err := getAlwaysIdentityColumns(ctx, c.conn, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	if err != nil {
 		return model.NormalizeResponse{}, err
 	}
@@ -344,6 +344,20 @@ func (c *PostgresConnector) NormalizeRecords(
 		supportsMerge:         pgversion >= shared.POSTGRES_15,
 		metadataSchema:        c.metadataSchema,
 		alwaysIdentityColumns: alwaysIdentityColumns,
+	}
+
+	if req.ReplicateDDL {
+		res, err := c.normalizeRecordsWithDDL(ctx, req, normBatchID, &normalizeStmtGen)
+		if err != nil {
+			return model.NormalizeResponse{}, err
+		}
+		c.logger.Info(fmt.Sprintf("normalized %d records", res.Rows))
+		c.cleanupOldRawBatches(ctx, req.Env, rawTableIdentifier, req.SyncBatchID)
+		return model.NormalizeResponse{
+			StartBatchID: normBatchID + 1,
+			EndBatchID:   req.SyncBatchID,
+			DDLNotices:   res.Notices,
+		}, nil
 	}
 
 	totalRowsAffected := 0
@@ -415,7 +429,11 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 // getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
 // (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
 // and must not update.
-func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+func getAlwaysIdentityColumns(
+	ctx context.Context, conn interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	}, tables []string,
+) (map[string][]string, error) {
 	quotedTables := make([]string, 0, len(tables))
 	for _, table := range tables {
 		parsed, err := common.ParseTableIdentifier(table)
@@ -425,7 +443,7 @@ func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables
 		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+	rows, err := conn.Query(ctx, `SELECT t.idx, a.attname
 		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
 		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
 		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
