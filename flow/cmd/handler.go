@@ -485,7 +485,7 @@ func (h *FlowRequestHandler) FlowStateChange(
 			return nil, NewInternalApiError(err)
 		}
 		if !isCDC {
-			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a PostgreSQL to ClickHouse CDC mirror"))
+			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a CDC mirror"))
 		}
 		cfg, err := h.getFlowConfigFromCatalog(ctx, req.FlowJobName)
 		if err != nil {
