@@ -45,10 +45,13 @@ func PlanMessage(msg *Message, r Resolver) (Plan, error) {
 			Page: true,
 		}}}, nil
 	}
-	p := &planner{msg: msg, r: r}
+	p := &planner{msg: msg, r: r, deps: newDepSet()}
 	for i := range msg.Tables {
 		p.planRelation(&msg.Tables[i])
 	}
+	p.planDeps()
+	p.planStandaloneTypes()
+	p.planDroppedObjects()
 
 	var plan Plan
 	for _, part := range [][]Statement{p.droppedViews, p.ensure, p.tables, p.views, p.standalone, p.dropped} {
@@ -61,6 +64,7 @@ func PlanMessage(msg *Message, r Resolver) (Plan, error) {
 type planner struct {
 	msg          *Message
 	r            Resolver
+	deps         *depSet
 	droppedViews []Statement
 	ensure       []Statement
 	tables       []Statement
@@ -79,6 +83,40 @@ func (p *planner) notice(object string, page bool, format string, args ...any) {
 func (p *planner) planRelation(tc *TableChange) {
 	if target, ok := p.r.Target(tc.OID); ok {
 		p.planMirroredTable(tc, target)
+	}
+}
+
+func (p *planner) planDroppedObjects() {
+	typtypes := make(map[OID]string)
+	for _, tc := range p.msg.Types {
+		if tc.Pre != nil {
+			typtypes[tc.OID] = tc.Pre.TypType
+		}
+	}
+	for i := len(p.msg.Dropped) - 1; i >= 0; i-- {
+		d := &p.msg.Dropped[i]
+		// internal and auto dependents (array and row types, owned sequences) go with their owner
+		if !d.Original && !d.Normal {
+			continue
+		}
+		var st Statement
+		switch d.ObjectType {
+		case "type", "domain":
+			if strings.HasSuffix(d.Identity, "[]") {
+				continue
+			}
+			kw := "TYPE"
+			if d.ObjectType == "domain" || typtypes[d.ObjID] == "d" {
+				kw = "DOMAIN"
+			}
+			st = Statement{
+				SQL:          fmt.Sprintf("DROP %s IF EXISTS %s", kw, d.Identity),
+				OnlyIfExists: &ObjectRef{Kind: KindType, Name: d.Identity},
+			}
+		default:
+			continue
+		}
+		p.dropped = append(p.dropped, st)
 	}
 }
 
