@@ -124,7 +124,7 @@ func TestRemoveTablesFromPublication(t *testing.T) {
 func TestCheckSourceTablesExceptPublication(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	connector, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
+	connector, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
 	require.NoError(t, err)
 	t.Cleanup(func() { connector.Close() })
 	version, err := connector.MajorVersion(ctx)
