@@ -3,6 +3,8 @@
 package connpostgres
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
 func createSchema(t *testing.T, conn *pgx.Conn) string {
@@ -116,4 +119,54 @@ func TestRemoveTablesFromPublication(t *testing.T) {
 	remaining, err = pgx.CollectRows[string](rows, pgx.RowTo)
 	require.NoError(t, err)
 	require.Equal(t, []string{"custom_stay"}, remaining)
+}
+
+func TestCheckSourceTablesExceptPublication(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	connector, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
+	require.NoError(t, err)
+	t.Cleanup(func() { connector.Close() })
+	version, err := connector.MajorVersion(ctx)
+	require.NoError(t, err)
+	if version < shared.POSTGRES_19 {
+		t.Skip("FOR ALL TABLES EXCEPT needs Postgres 19")
+	}
+
+	schema := createSchema(t, connector.conn)
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %[1]s.kept (id INT PRIMARY KEY);
+		CREATE TABLE %[1]s."Excluded" (id INT PRIMARY KEY);
+		CREATE TABLE %[1]s.excluded_parent (id INT) PARTITION BY RANGE (id);
+		CREATE TABLE %[1]s.excluded_child PARTITION OF %[1]s.excluded_parent FOR VALUES FROM (0) TO (10)`, schema))
+	require.NoError(t, err)
+	pubName := "pub_except_" + strings.ToLower(common.RandomString(6))
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf(
+		`CREATE PUBLICATION %s FOR ALL TABLES EXCEPT (TABLE %[2]s."Excluded", TABLE %[2]s.excluded_parent)`, pubName, schema))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = connector.conn.Exec(context.Background(), "DROP PUBLICATION IF EXISTS "+pubName)
+	})
+
+	check := func(tables ...string) error {
+		qualified := make([]*common.QualifiedTable, 0, len(tables))
+		mappings := make([]*protos.TableMapping, 0, len(tables))
+		for _, table := range tables {
+			qualified = append(qualified, &common.QualifiedTable{Namespace: schema, Table: table})
+			mappings = append(mappings, &protos.TableMapping{SourceTableIdentifier: schema + "." + table})
+		}
+		return connector.CheckSourceTables(ctx, qualified, mappings, pubName, false)
+	}
+
+	require.NoError(t, check("kept"))
+
+	err = check("kept", "Excluded", "excluded_parent", "excluded_child")
+	notInPub, ok := errors.AsType[*common.TablesNotInPublicationError](err)
+	require.True(t, ok, "expected TablesNotInPublicationError, got %v", err)
+	require.Equal(t, pubName, notInPub.Publication)
+	require.Equal(t, []common.QualifiedTable{
+		{Namespace: schema, Table: "Excluded"},
+		{Namespace: schema, Table: "excluded_parent"},
+		{Namespace: schema, Table: "excluded_child"},
+	}, notInPub.Tables)
 }
