@@ -1973,6 +1973,30 @@ func TestMySQLUnsupportedDDLShouldNotifyUser(t *testing.T) {
 	}, errInfo)
 }
 
+func TestMySQLDateIntoTimestampShouldNotifyUnsupportedSchemaChange(t *testing.T) {
+	t.Parallel()
+
+	// before the converter wraps it, the date-only value surfaces as a bare parse error
+	bare := errors.New(
+		`[cdc] failed to pull records: parsing time "2012-04-15" as "2006-01-02 15:04:05.999999": cannot parse "" as "15"`)
+	errorClass, _ := GetErrorClass(t.Context(), bare)
+	assert.Equal(t, ErrorOther, errorClass)
+
+	err := exceptions.NewMySQLIncompatibleColumnTypeError(
+		"yamanai.squushy_overtide", "gamily", mysql.MYSQL_TYPE_DATE, "string", "timestamp")
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("[cdc] failed to pull records: %w", err))
+	assert.Equal(t, ErrorUnsupportedSchemaChange, errorClass)
+	assert.Equal(t, NotifyUser, errorClass.ErrorAction())
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceMySQL,
+		Code:   "UNSUPPORTED_SCHEMA_CHANGE",
+		AdditionalAttributes: map[AdditionalErrorAttributeKey]string{
+			ErrorAttributeKeyTable:  "yamanai.squushy_overtide",
+			ErrorAttributeKeyColumn: "gamily",
+		},
+	}, errInfo)
+}
+
 func TestPublicationMissingError(t *testing.T) {
 	err := exceptions.NewPublicationMissingError("test_pub")
 	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("pull failed: %w", err))

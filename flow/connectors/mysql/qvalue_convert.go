@@ -730,6 +730,10 @@ func QValueFromMysqlRowEvent(
 			}
 			tm, err := time.Parse("2006-01-02 15:04:05.999999", strings.ReplaceAll(val, "-00", "-01"))
 			if err != nil {
+				// A DATE value here means the source column changed from a datetime type to DATE.
+				if mytype == mysql.MYSQL_TYPE_DATE || mytype == mysql.MYSQL_TYPE_NEWDATE {
+					return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+				}
 				return nil, err
 			}
 			return types.QValueTimestamp{Val: tm.UTC()}, nil
@@ -812,6 +816,12 @@ func QValueFromMysqlRowEvent(
 		}
 	}
 
+	return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+}
+
+func newIncompatibleColumnTypeError(
+	ev *replication.TableMapEvent, idx int, mytype byte, val any, qkind types.QValueKind, logger log.Logger,
+) error {
 	schemaName := string(ev.Schema)
 	tableName := string(ev.Table)
 	columnName := "__peerdb_unknown_" + strconv.Itoa(idx)
@@ -823,5 +833,5 @@ func QValueFromMysqlRowEvent(
 	err := exceptions.NewMySQLIncompatibleColumnTypeError(
 		fmt.Sprintf("%s.%s", schemaName, tableName), columnName, mytype, fmt.Sprintf("%T", val), qkindStr)
 	logger.Warn(err.Error())
-	return nil, err
+	return err
 }
