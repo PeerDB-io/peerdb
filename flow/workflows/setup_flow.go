@@ -1,6 +1,7 @@
 package peerflow
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -370,8 +371,21 @@ func SetupFlowWorkflow(ctx workflow.Context, config *protos.FlowConnectionConfig
 	// execute the setup flow
 	setupFlowOutput, err := setupFlowExecution.executeSetupFlow(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute setup flow: %w", err)
+		return nil, wrapSetupFlowError(err)
 	}
 
 	return setupFlowOutput, nil
+}
+
+// wrapSetupFlowError wraps the setup's error, keeping it non-retryable when an
+// activity failed with a non-retryable error (such as an extension the
+// destination can't install). Temporal only looks at the outermost error, so
+// the plain wrap would make it retryable, and the parent's retry policy would
+// rerun the whole setup into the same failure many times over before giving up.
+func wrapSetupFlowError(err error) error {
+	const msg = "failed to execute setup flow"
+	if appErr, ok := errors.AsType[*temporal.ApplicationError](err); ok && appErr.NonRetryable() {
+		return temporal.NewNonRetryableApplicationError(msg, appErr.Type(), err)
+	}
+	return fmt.Errorf("%s: %w", msg, err)
 }

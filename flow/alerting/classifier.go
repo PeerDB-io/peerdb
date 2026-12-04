@@ -633,6 +633,17 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 				Source: pgErrSource,
 				Code:   temporalErr.Type(),
 			}
+		case exceptions.ApplicationErrorTypeIrrecoverableExtensionNotAvailable:
+			return ErrorNotifyPostgresExtensionNotAvailable, ErrorInfo{
+				Source: ErrorSourcePostgres,
+				Code:   temporalErr.Type(),
+			}
+		case exceptions.ApplicationErrorTypeIrrecoverableExtensionPermissionDenied:
+			// Classified like any other insufficient privilege (42501), which the user must grant.
+			return ErrorNotifyConnectivity, ErrorInfo{
+				Source: ErrorSourcePostgres,
+				Code:   temporalErr.Type(),
+			}
 		}
 		// Just in case we forget to classify some irrecoverable errors
 		if _, irrecoverable := exceptions.IrrecoverableApplicationErrorTypesMap[temporalErr.Type()]; irrecoverable {

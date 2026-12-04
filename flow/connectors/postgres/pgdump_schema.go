@@ -19,6 +19,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 )
 
 // pg_dump from newer Postgres versions emits SET transaction_timeout = 0;
@@ -27,36 +28,80 @@ import (
 // genuine DDL failures while remaining cross-version.
 var incompatibleLineRE = regexp.MustCompile(`^SET\s+transaction_timeout\s*=`)
 
+// PgDumpSchemaResult reports the problems a schema migration ran into without failing.
+type PgDumpSchemaResult struct {
+	// IgnoredErrors are the errors of statements psql skipped; empty when
+	// everything applied cleanly.
+	IgnoredErrors string
+	// ExtensionWarnings describe source extensions the destination already had,
+	// but in another schema or at another version.
+	ExtensionWarnings []string
+}
+
 // RunPgDumpSchema streams a schema-only pg_dump from source directly into psql
 // on the destination, piping stdout into stdin without intermediate files.
 //
+// It first creates the source's extensions on the destination, and fails
+// without running the dump when the destination can't install them (see
+// prepareDestinationExtensions).
+//
 // The dump is applied in a single transaction, but individual statement
 // failures are rolled back to a savepoint and skipped (ON_ERROR_ROLLBACK) so
-// the remaining statements still apply. The returned string reports any
-// skipped-statement errors psql emitted; it is empty when everything applied
-// cleanly.
-func RunPgDumpSchema(ctx context.Context, srcConfig *protos.PostgresConfig, dstConfig *protos.PostgresConfig) (string, error) {
+// the remaining statements still apply. The result reports any
+// skipped-statement errors psql emitted.
+func RunPgDumpSchema(
+	ctx context.Context, srcConfig *protos.PostgresConfig, dstConfig *protos.PostgresConfig,
+) (PgDumpSchemaResult, error) {
 	srcAddr, err := resolvePgAddr(ctx, srcConfig)
 	if err != nil {
-		return "", fmt.Errorf("source: %w", err)
+		return PgDumpSchemaResult{}, fmt.Errorf("source: %w", err)
 	}
 	dstAddr, err := resolvePgAddr(ctx, dstConfig)
 	if err != nil {
-		return "", fmt.Errorf("destination: %w", err)
+		return PgDumpSchemaResult{}, fmt.Errorf("destination: %w", err)
+	}
+
+	extensions, err := createSourceExtensionsOnDestination(ctx, srcConfig, dstConfig)
+	if err != nil {
+		return PgDumpSchemaResult{}, err
 	}
 
 	ignoredErrors, err := pipeCommand(ctx, srcConfig, dstConfig, srcAddr, dstAddr,
-		"pg_dump", buildPgDumpArgs(srcConfig, srcAddr.host))
+		"pg_dump", buildPgDumpArgs(srcConfig, srcAddr.host), newDumpFilter(extensions.Schemas))
 	if err != nil {
-		return "", fmt.Errorf("pg_dump schema migration failed: %w", err)
+		return PgDumpSchemaResult{}, fmt.Errorf("pg_dump schema migration failed: %w", err)
 	}
 
-	return ignoredErrors, nil
+	return PgDumpSchemaResult{IgnoredErrors: ignoredErrors, ExtensionWarnings: extensions.Warnings}, nil
 }
 
-// pipeCommand runs srcBinary with the given args, piping its stdout into psql
-// on the destination. On success it returns psql's stderr output, which with
-// ON_ERROR_ROLLBACK contains the errors of any statements that were skipped.
+// createSourceExtensionsOnDestination connects to both peers and runs
+// prepareDestinationExtensions.
+func createSourceExtensionsOnDestination(
+	ctx context.Context, srcConfig *protos.PostgresConfig, dstConfig *protos.PostgresConfig,
+) (extensionPlan, error) {
+	srcConn, err := NewPostgresConnector(ctx, nil, srcConfig)
+	if err != nil {
+		return extensionPlan{}, fmt.Errorf("source: %w", err)
+	}
+	defer srcConn.Close()
+	dstConn, err := NewPostgresConnector(ctx, nil, dstConfig)
+	if err != nil {
+		return extensionPlan{}, fmt.Errorf("destination: %w", err)
+	}
+	defer dstConn.Close()
+
+	plan, err := prepareDestinationExtensions(ctx, srcConn.conn, dstConn.conn)
+	if err != nil {
+		return extensionPlan{}, fmt.Errorf("failed to create the source's extensions on the destination: %w", err)
+	}
+	return plan, nil
+}
+
+// pipeCommand runs srcBinary with the given args, piping its stdout through
+// filter into psql on the destination. On success it returns psql's stderr
+// output, which with ON_ERROR_ROLLBACK contains the errors of any statements
+// that were skipped.
 func pipeCommand(
 	ctx context.Context,
 	srcConfig *protos.PostgresConfig,
@@ -65,6 +110,7 @@ func pipeCommand(
 	dstAddr pgAddr,
 	srcBinary string,
 	srcArgs []string,
+	filter func(context.Context, io.Reader, io.Writer) error,
 ) (string, error) {
 	psqlArgs := buildPsqlArgs(dstConfig, dstAddr.host)
 
@@ -91,20 +137,57 @@ func pipeCommand(
 	appendTLSEnv(ctx, srcCmd, srcConfig, srcAddr)
 	appendTLSEnv(ctx, psqlCmd, dstConfig, dstAddr)
 
-	if err := runPipeline(ctx, srcCmd, psqlCmd, srcBinary, "psql", filterIncompatibleLines); err != nil {
+	if err := runPipeline(ctx, srcCmd, psqlCmd, srcBinary, "psql", filter); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(psqlStderr.String()), nil
 }
 
+// newDumpFilter returns a filter that drops incompatible lines (see
+// filterIncompatibleLines) and makes the dump's CREATE SCHEMA for each of
+// existingSchemas tolerate the schema existing. Those are the schemas of the
+// extensions created before the dump; without this, every non-public extension
+// schema would be reported as a skipped "schema already exists" statement.
+func newDumpFilter(existingSchemas []string) func(context.Context, io.Reader, io.Writer) error {
+	if len(existingSchemas) == 0 {
+		return filterIncompatibleLines
+	}
+	rewrites := make(map[string][]byte, 2*len(existingSchemas))
+	for _, schema := range existingSchemas {
+		replacement := []byte("CREATE SCHEMA IF NOT EXISTS " + common.QuoteIdentifier(schema) + ";\n")
+		// pg_dump quotes a name only when it has to, so match both spellings.
+		// The bare one can only be pg_dump's spelling of this very schema: had
+		// the name needed quoting, pg_dump would not have emitted it bare.
+		rewrites["CREATE SCHEMA "+common.QuoteIdentifier(schema)+";\n"] = replacement
+		rewrites["CREATE SCHEMA "+schema+";\n"] = replacement
+	}
+	return func(ctx context.Context, r io.Reader, w io.Writer) error {
+		return filterLines(ctx, r, w, func(line []byte) []byte {
+			if replacement, ok := rewrites[string(line)]; ok {
+				return replacement
+			}
+			return line
+		})
+	}
+}
+
 // filterIncompatibleLines copies r->w line by line, dropping statements that
 // are valid in newer pg_dump output but rejected by older psql/destinations.
 func filterIncompatibleLines(ctx context.Context, r io.Reader, w io.Writer) error {
+	return filterLines(ctx, r, w, nil)
+}
+
+// filterLines is filterIncompatibleLines, with rewrite (when set) applied to
+// each line kept.
+func filterLines(ctx context.Context, r io.Reader, w io.Writer, rewrite func([]byte) []byte) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	for {
 		line, err := br.ReadBytes('\n')
 		if len(line) > 0 {
 			if !incompatibleLineRE.Match(line) {
+				if rewrite != nil {
+					line = rewrite(line)
+				}
 				if _, werr := w.Write(line); werr != nil {
 					return werr
 				}
