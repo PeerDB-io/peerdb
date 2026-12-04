@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	connmetadata "github.com/PeerDB-io/peerdb/flow/connectors/external_metadata"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 )
@@ -183,4 +184,29 @@ func TestQueryCDCRetryWait(t *testing.T) {
 	t.Run("non-positive cadence does not wait", func(t *testing.T) {
 		require.Zero(t, queryCDCRetryWait(0, 0))
 	})
+}
+
+func TestQueryCDCPendingBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		synced     int64
+		normalized int64
+		start      int64
+		end        int64
+		pending    bool
+	}{
+		{name: "never synced", synced: 0, normalized: 0, start: 1, end: 0, pending: false},
+		{name: "caught up", synced: 7, normalized: 7, start: 8, end: 7, pending: false},
+		{name: "one batch behind", synced: 8, normalized: 7, start: 8, end: 8, pending: true},
+		{name: "several batches behind", synced: 12, normalized: 7, start: 8, end: 12, pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, end, pending := queryCDCPendingBatches(connmetadata.QueryCDCReplicationState{
+				SyncedBatchID: tc.synced, NormalizedBatchID: tc.normalized,
+			})
+			require.Equal(t, tc.pending, pending)
+			require.Equal(t, tc.start, start)
+			require.Equal(t, tc.end, end)
+		})
+	}
 }

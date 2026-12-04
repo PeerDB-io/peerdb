@@ -463,6 +463,43 @@ func (h *FlowRequestHandler) FlowStateChange(
 		return nil, NewInternalApiError(err)
 	}
 
+	if req.Drain {
+		if req.RequestedFlowState != protos.FlowStatus_STATUS_PAUSED {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf(
+				"drain requires a pause request",
+			))
+		}
+		if req.FlowConfigUpdate != nil {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf(
+				"drain requires a pause request without config updates",
+			))
+		}
+		if currState != protos.FlowStatus_STATUS_PAUSED &&
+			currState != protos.FlowStatus_STATUS_RUNNING {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf(
+				"drain requires a running or paused CDC mirror",
+			))
+		}
+		isCDC, err := h.isCDCFlow(ctx, req.FlowJobName)
+		if err != nil {
+			return nil, NewInternalApiError(err)
+		}
+		if !isCDC {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a CDC mirror"))
+		}
+		cfg, err := h.getFlowConfigFromCatalog(ctx, req.FlowJobName)
+		if err != nil {
+			return nil, NewInternalApiError(err)
+		}
+		destinationType, err := connectors.LoadPeerType(ctx, h.pool, cfg.DestinationName)
+		if err != nil {
+			return nil, NewInternalApiError(err)
+		}
+		if destinationType != protos.DBType_CLICKHOUSE {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf("drain requires a CDC mirror with a ClickHouse destination"))
+		}
+	}
+
 	if cdcUpdate := req.FlowConfigUpdate.GetCdcFlowConfigUpdate(); cdcUpdate != nil {
 		if err := internal.ValidateEnv(cdcUpdate.UpdatedEnv); err != nil {
 			return nil, NewInvalidArgumentApiError(fmt.Errorf("invalid settings override: %w", err))
@@ -525,21 +562,30 @@ func (h *FlowRequestHandler) FlowStateChange(
 
 	slog.InfoContext(ctx, "[flow-state-change] received request", logs,
 		slog.Any("requestedFlowState", req.RequestedFlowState), slog.Any("currState", currState))
-	if req.RequestedFlowState != currState {
+	// req.Drain here can only be true if `req.RequestedFlowState == protos.FlowStatus_STATUS_PAUSED`
+	if req.RequestedFlowState != currState || req.Drain {
 		var changeErr error
 		switch req.RequestedFlowState {
 		case protos.FlowStatus_STATUS_PAUSED:
-			if currState == protos.FlowStatus_STATUS_RUNNING {
-				changeErr = model.FlowSignal.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", model.PauseSignal)
+			if currState == protos.FlowStatus_STATUS_RUNNING ||
+				currState == protos.FlowStatus_STATUS_DRAINING ||
+				currState == protos.FlowStatus_STATUS_PAUSED {
+				if req.Drain {
+					changeErr = model.FlowSignalStateChange.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", req)
+				} else {
+					changeErr = model.FlowSignal.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", model.PauseSignal)
+				}
 				if changeErr == nil {
 					telemetry.LogActivityPauseFlow(ctx, req.FlowJobName)
 					h.alerter.LogFlowInfo(ctx, req.FlowJobName, "Mirror pause signaled")
 				}
 			}
 		case protos.FlowStatus_STATUS_RUNNING:
-			if currState == protos.FlowStatus_STATUS_PAUSED {
+			if currState == protos.FlowStatus_STATUS_PAUSED || currState == protos.FlowStatus_STATUS_DRAINING {
 				// A paused mirror resumes on its own once it has processed the config update. Resuming it here
 				// as well could skip the update, or resume the mirror after a table resync failed.
+				// If resume is sent with a config change, we better allow draining to finish before the
+				// configuration change so no data loaded with the previous configuration is lost.
 				if !configUpdateSignaled {
 					changeErr = model.FlowSignal.SignalClientWorkflow(ctx, h.temporalClient, workflowID, "", model.NoopSignal)
 				}
