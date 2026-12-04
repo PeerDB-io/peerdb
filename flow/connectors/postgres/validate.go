@@ -121,6 +121,8 @@ func (c *PostgresConnector) CheckSourceTables(
 			if len(missing) != 0 {
 				return common.NewTablesNotInPublicationError(pubName, missing)
 			}
+		} else if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, pubName, tableNames); err != nil {
+			return err
 		}
 	}
 
