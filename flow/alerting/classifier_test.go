@@ -1496,6 +1496,38 @@ func TestMongoNonExistentPathWithoutSocketIOErrorStaysOther(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestMongoMaxTimeMSExpiredWaitingForSnapshotShouldBeRecoverable(t *testing.T) {
+	// the driver wraps every MaxTimeMSExpired error with context.DeadlineExceeded
+	err := mongo.CommandError{
+		Code: 50,
+		Name: "MaxTimeMSExpired",
+		Message: "Error waiting for snapshot not less than { ts: Timestamp(1794773779, 657), t: -1 }, " +
+			"current relevant optime is { ts: Timestamp(1794773689, 892), t: 85 }. :: caused by :: operation exceeded time limit",
+		Wrapped: context.DeadlineExceeded,
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("client-side update lookup failed: %w", err))
+	require.Equal(t, ErrorRetryRecoverable, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "50",
+	}, errInfo)
+}
+
+func TestMongoMaxTimeMSExpiredOtherwiseStaysOther(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    50,
+		Name:    "MaxTimeMSExpired",
+		Message: "operation exceeded time limit",
+		Wrapped: context.DeadlineExceeded,
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorOther, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "50",
+	}, errInfo)
+}
+
 func TestMongoTooManyCursorsOpenedShouldNotifyUser(t *testing.T) {
 	// Name stays empty because DocumentDB sends no codeName
 	err := mongo.CommandError{
