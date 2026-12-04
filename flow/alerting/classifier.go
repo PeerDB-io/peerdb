@@ -52,6 +52,7 @@ const (
 	MongoInvalidResumeToken              = "Invalid resume token"
 	MongoTooManyCursorsOpened            = "Cannot open a new cursor since too many cursors are already opened"
 	MongoSocketIOError                   = "Socket IO error"
+	MongoWaitingForSnapshot              = "Error waiting for snapshot not less than"
 
 	// mysqlGeometryLinearRingNotClosedError is the specific WKB parse failure raised by the
 	// go-geos library when a LinearRing's points do not close. Used to give a more specific code
@@ -1059,6 +1060,11 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		case 43: // CursorNotFound
 			return ErrorRetryRecoverable, mongoErrorInfo
+		case 50: // MaxTimeMSExpired
+			if mongoCmdErr.HasErrorMessage(MongoWaitingForSnapshot) {
+				return ErrorRetryRecoverable, mongoErrorInfo
+			}
+			return ErrorOther, mongoErrorInfo
 		case 91: // ShutdownInProgress
 			return ErrorIgnoreConnTemporary, mongoErrorInfo
 		case 202: // NetworkInterfaceExceededTimeLimit
