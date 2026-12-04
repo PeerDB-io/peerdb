@@ -74,12 +74,8 @@ func checkWalLevel(serverVersion int32, inRecovery bool, walLevel string, effect
 // CheckTablesNotExcludedFromPublication rejects tables that a FOR ALL TABLES publication leaves out
 // with EXCEPT, which Postgres 19 added. Excluding a partitioned table also excludes its partitions.
 func CheckTablesNotExcludedFromPublication(
-	ctx context.Context, conn *pgx.Conn, pubName string, tables []*common.QualifiedTable,
+	ctx context.Context, conn *pgx.Conn, serverVersion int32, pubName string, tables []*common.QualifiedTable,
 ) error {
-	var serverVersion int32
-	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::INTEGER").Scan(&serverVersion); err != nil {
-		return fmt.Errorf("failed to get server version: %w", err)
-	}
 	if serverVersion < postgres19 {
 		return nil
 	}
