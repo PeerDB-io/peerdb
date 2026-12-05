@@ -784,6 +784,30 @@ psql:<stdin>:42: ERROR:  could not open extension control file "/usr/share/postg
 	}
 }
 
+// The schema migration's extension errors, wrapped the way the activity returns them.
+func TestPostgresExtensionErrorsBeforeSchemaDump(t *testing.T) {
+	notAvailable := shared.WrapError("pg_dump schema migration failed", fmt.Errorf("failed to create extensions: %w",
+		temporal.NewNonRetryableApplicationError(`can't install: postgis 3.5.3 (not available)`,
+			exceptions.ApplicationErrorTypeIrrecoverableExtensionNotAvailable.String(), nil)))
+	errorClass, errInfo := GetErrorClass(t.Context(), notAvailable)
+	assert.Equal(t, ErrorNotifyPostgresExtensionNotAvailable, errorClass)
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourcePostgres,
+		Code:   exceptions.ApplicationErrorTypeIrrecoverableExtensionNotAvailable.String(),
+	}, errInfo)
+
+	denied := shared.WrapError("pg_dump schema migration failed", fmt.Errorf("failed to create extensions: %w",
+		temporal.NewNonRetryableApplicationError("lacks the privilege to create extension hstore",
+			exceptions.ApplicationErrorTypeIrrecoverableExtensionPermissionDenied.String(),
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied to create extension "hstore"`})))
+	errorClass, errInfo = GetErrorClass(t.Context(), denied)
+	assert.Equal(t, ErrorNotifyConnectivity, errorClass)
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourcePostgres,
+		Code:   exceptions.ApplicationErrorTypeIrrecoverableExtensionPermissionDenied.String(),
+	}, errInfo)
+}
+
 func TestPostgresObjectExistsOnSchemaDump(t *testing.T) {
 	for name, message := range map[string]string{
 		"schema": `psql failed: exit status 3
