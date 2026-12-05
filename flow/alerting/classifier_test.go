@@ -748,18 +748,134 @@ func TestPostgresUniqueViolationOnNormalize(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+// postgresNormalizeError wraps a destination error the way the Postgres normalize path does:
+// normalize_apply.go names the table, and startNormalize wraps it in a NormalizationError.
+func postgresNormalizeError(table string, pgErr *pgconn.PgError) error {
+	return exceptions.NewNormalizationError(fmt.Errorf("failed to normalize records: %w",
+		fmt.Errorf("error executing normalize statement for table %s: %w", table, pgErr)))
+}
+
 func TestPostgresNotNullViolationOnNormalize(t *testing.T) {
-	err := &pgconn.PgError{
-		Severity: "ERROR",
-		Code:     pgerrcode.NotNullViolation,
-		Message:  `null value in column "clientId" of relation "CarePlan" violates not-null constraint`,
-	}
-	errorClass, errInfo := GetErrorClass(t.Context(),
-		fmt.Errorf("failed to normalize records: error executing normalize statement for table public.CarePlan: %w", err))
+	t.Parallel()
+
+	// Postgres names the schema, table and column of a not-null violation
+	err := postgresNormalizeError("public.CarePlan", &pgconn.PgError{
+		Severity:   "ERROR",
+		Code:       pgerrcode.NotNullViolation,
+		Message:    `null value in column "clientId" of relation "CarePlan" violates not-null constraint`,
+		SchemaName: "public",
+		TableName:  "CarePlan",
+		ColumnName: "clientId",
+	})
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
 	assert.Equal(t, ErrorNotifyConstraintViolation, errorClass, "Unexpected error class")
 	assert.Equal(t, ErrorInfo{
 		Source: ErrorSourcePostgres,
 		Code:   pgerrcode.NotNullViolation,
+		AdditionalAttributes: map[AdditionalErrorAttributeKey]string{
+			ErrorAttributeKeyTable:  "public.CarePlan",
+			ErrorAttributeKeyColumn: "clientId",
+		},
+	}, errInfo, "Unexpected error info")
+}
+
+func TestPostgresForeignKeyAndExclusionViolationOnNormalize(t *testing.T) {
+	t.Parallel()
+
+	// Postgres names the schema, table and constraint of these violations, but no column
+	for name, pgErr := range map[string]*pgconn.PgError{
+		"foreign key": {
+			Severity:       "ERROR",
+			Code:           pgerrcode.ForeignKeyViolation,
+			Message:        `insert or update on table "orders" violates foreign key constraint "orders_customer_id_fkey"`,
+			Detail:         `Key (customer_id)=(42) is not present in table "customers".`,
+			SchemaName:     "public",
+			TableName:      "orders",
+			ConstraintName: "orders_customer_id_fkey",
+		},
+		"exclusion": {
+			Severity:       "ERROR",
+			Code:           pgerrcode.ExclusionViolation,
+			Message:        `conflicting key value violates exclusion constraint "orders_no_overlap"`,
+			SchemaName:     "public",
+			TableName:      "orders",
+			ConstraintName: "orders_no_overlap",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			errorClass, errInfo := GetErrorClass(t.Context(), postgresNormalizeError("public.orders", pgErr))
+			assert.Equal(t, ErrorNotifyConstraintViolation, errorClass, "Unexpected error class")
+			assert.Equal(t, NotifyUser, errorClass.ErrorAction(), "Unexpected error action")
+			assert.Equal(t, ErrorInfo{
+				Source: ErrorSourcePostgres,
+				Code:   pgErr.Code,
+				AdditionalAttributes: map[AdditionalErrorAttributeKey]string{
+					ErrorAttributeKeyTable:      "public.orders",
+					ErrorAttributeKeyConstraint: pgErr.ConstraintName,
+				},
+			}, errInfo, "Unexpected error info")
+		})
+	}
+}
+
+func TestPostgresDestinationSchemaMismatchOnNormalize(t *testing.T) {
+	t.Parallel()
+
+	// Postgres names the missing or mistyped object only in the message, so there are no attributes
+	for name, pgErr := range map[string]*pgconn.PgError{
+		"undefined table": {
+			Severity: "ERROR",
+			Code:     pgerrcode.UndefinedTable,
+			Message:  `relation "public.orders" does not exist`,
+		},
+		"undefined column": {
+			Severity: "ERROR",
+			Code:     pgerrcode.UndefinedColumn,
+			Message:  `column "status" of relation "orders" does not exist`,
+		},
+		"undefined function": {
+			Severity: "ERROR",
+			Code:     pgerrcode.UndefinedFunction,
+			Message:  `operator does not exist: integer = text`,
+			Hint:     `No operator matches the given name and argument types. You might need to add explicit type casts.`,
+		},
+		"datatype mismatch": {
+			Severity: "ERROR",
+			Code:     pgerrcode.DatatypeMismatch,
+			Message:  `column "status" is of type integer but expression is of type text`,
+			Hint:     `You will need to rewrite or cast the expression.`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			errorClass, errInfo := GetErrorClass(t.Context(), postgresNormalizeError("public.orders", pgErr))
+			assert.Equal(t, ErrorNotifyDestinationModified, errorClass, "Unexpected error class")
+			assert.Equal(t, NotifyUser, errorClass.ErrorAction(), "Unexpected error action")
+			assert.Equal(t, ErrorInfo{
+				Source: ErrorSourcePostgres,
+				Code:   pgErr.Code,
+			}, errInfo, "Unexpected error info")
+		})
+	}
+}
+
+func TestPostgresUndefinedColumnOutsideNormalizeIsNotDestinationModified(t *testing.T) {
+	t.Parallel()
+
+	// The same SQLSTATE from a source query is not about the destination, so it keeps the default class
+	err := fmt.Errorf("failed to query for total rows: %w", &pgconn.PgError{
+		Severity: "ERROR",
+		Code:     pgerrcode.UndefinedColumn,
+		Message:  `column "updated_at" does not exist`,
+	})
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
+	assert.Equal(t, ErrorOther, errorClass, "Unexpected error class")
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourcePostgres,
+		Code:   pgerrcode.UndefinedColumn,
 	}, errInfo, "Unexpected error info")
 }
 

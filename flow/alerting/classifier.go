@@ -151,8 +151,9 @@ func (e AdditionalErrorAttributeKey) String() string {
 }
 
 const (
-	ErrorAttributeKeyTable  AdditionalErrorAttributeKey = "errorAdditionalAttributeTable"
-	ErrorAttributeKeyColumn AdditionalErrorAttributeKey = "errorAdditionalAttributeColumn"
+	ErrorAttributeKeyTable      AdditionalErrorAttributeKey = "errorAdditionalAttributeTable"
+	ErrorAttributeKeyColumn     AdditionalErrorAttributeKey = "errorAdditionalAttributeColumn"
+	ErrorAttributeKeyConstraint AdditionalErrorAttributeKey = "errorAdditionalAttributeConstraint"
 )
 
 type ErrorInfo struct {
@@ -381,6 +382,30 @@ func (e ErrorClass) ErrorAction() ErrorAction {
 		return e.action
 	}
 	return NotifyTelemetry
+}
+
+// withPostgresErrorAttributes adds the table, column and constraint that Postgres names in the error, so the user
+// can tell which destination object to fix. Postgres fills these fields only for some errors (constraint and
+// not-null violations, among others); a missing table or column is named only in the message.
+func withPostgresErrorAttributes(errInfo ErrorInfo, pgErr *pgconn.PgError) ErrorInfo {
+	attributes := make(map[AdditionalErrorAttributeKey]string, 3)
+	if pgErr.TableName != "" {
+		if pgErr.SchemaName != "" {
+			attributes[ErrorAttributeKeyTable] = pgErr.SchemaName + "." + pgErr.TableName
+		} else {
+			attributes[ErrorAttributeKeyTable] = pgErr.TableName
+		}
+	}
+	if pgErr.ColumnName != "" {
+		attributes[ErrorAttributeKeyColumn] = pgErr.ColumnName
+	}
+	if pgErr.ConstraintName != "" {
+		attributes[ErrorAttributeKeyConstraint] = pgErr.ConstraintName
+	}
+	if len(attributes) != 0 {
+		errInfo.AdditionalAttributes = attributes
+	}
+	return errInfo
 }
 
 func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
@@ -654,6 +679,22 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 
 	// Consolidated PostgreSQL error handling
 	if pgErr != nil {
+		// Normalize only runs statements against the destination (catalog errors are wrapped in CatalogError and
+		// handled above), so a Postgres error inside a NormalizationError comes from the destination.
+		// A missing table, column, function or operator there, or a column whose type no longer accepts what
+		// normalize writes, means the destination schema no longer matches what the mirror created.
+		// The normalize loop keeps retrying, so the mirror recovers once the user fixes the destination.
+		// Outside normalize these codes keep their meaning below: e.g. a missing table on the source is connectivity.
+		if _, ok := errors.AsType[*exceptions.NormalizationError](err); ok {
+			switch pgErr.Code {
+			case pgerrcode.UndefinedTable, // relation "public.orders" does not exist
+				pgerrcode.UndefinedColumn,   // column "status" of relation "orders" does not exist
+				pgerrcode.UndefinedFunction, // operator does not exist: integer = text
+				pgerrcode.DatatypeMismatch:  // column "status" is of type integer but expression is of type text
+				return ErrorNotifyDestinationModified, withPostgresErrorAttributes(pgErrorInfo, pgErr)
+			}
+		}
+
 		switch pgErr.Code {
 		case pgerrcode.InvalidAuthorizationSpecification,
 			pgerrcode.InvalidPassword,
@@ -870,15 +911,19 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 				return ErrorNotifyInvalidEnumValue, pgErrorInfo
 			}
 
-		case pgerrcode.CheckViolation, pgerrcode.UniqueViolation, pgerrcode.NotNullViolation:
+		case pgerrcode.CheckViolation, pgerrcode.UniqueViolation, pgerrcode.NotNullViolation,
+			pgerrcode.ForeignKeyViolation, pgerrcode.ExclusionViolation:
 			// Destination constraint that the source data does not satisfy,
-			// e.g. `null value in column "clientId" of relation "CarePlan" violates not-null constraint`
-			return ErrorNotifyConstraintViolation, pgErrorInfo
+			// e.g. `null value in column "clientId" of relation "CarePlan" violates not-null constraint`.
+			// Only writes raise these, and a mirror writes rows only to the destination.
+			// Normalize applies each table's changes separately, so a foreign key between two mirrored tables can fail
+			// even when the source data is consistent; the fix is still on the destination constraint.
+			return ErrorNotifyConstraintViolation, withPostgresErrorAttributes(pgErrorInfo, pgErr)
 
 		case pgerrcode.GeneratedAlways:
 			// Destination has a GENERATED ALWAYS column, so an explicit value from the source is rejected
 			// e.g. `cannot insert a non-DEFAULT value into column "id"`
-			return ErrorNotifyGeneratedAlwaysColumn, pgErrorInfo
+			return ErrorNotifyGeneratedAlwaysColumn, withPostgresErrorAttributes(pgErrorInfo, pgErr)
 
 		case pgerrcode.TooManyConnections, // Maybe we can return something else?
 			pgerrcode.ConnectionException,
