@@ -21,15 +21,7 @@ func (c *MongoConnector) ValidateCheck(ctx context.Context) error {
 }
 
 func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) error {
-	tables := make([]*common.QualifiedTable, 0, len(cfg.TableMappings))
-	for _, tm := range cfg.TableMappings {
-		t, err := common.ParseTableIdentifier(tm.SourceTableIdentifier)
-		if err != nil {
-			return err
-		}
-		tables = append(tables, t)
-	}
-	if err := shared_mongo.ValidateCollections(ctx, c.client, tables); err != nil {
+	if err := c.ValidateCollections(ctx, cfg.TableMappings); err != nil {
 		return err
 	}
 
@@ -43,6 +35,18 @@ func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.F
 	}
 
 	return shared_mongo.ValidateOplogRetention(ctx, c.client)
+}
+
+func (c *MongoConnector) ValidateCollections(ctx context.Context, tableMappings []*protos.TableMapping) error {
+	tables := make([]*common.QualifiedTable, 0, len(tableMappings))
+	for _, tm := range tableMappings {
+		t, err := common.ParseTableIdentifier(tm.SourceTableIdentifier)
+		if err != nil {
+			return err
+		}
+		tables = append(tables, t)
+	}
+	return shared_mongo.ValidateCollections(ctx, c.client, tables)
 }
 
 // ValidateDeletePreimage checks that changeStreamPreAndPostImages is enabled on the collections whose table

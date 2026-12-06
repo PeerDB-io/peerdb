@@ -238,14 +238,23 @@ func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *pro
 	if apiErr := h.checkTableMappings(ctx, cfg); apiErr != nil {
 		return apiErr
 	}
-	if slices.ContainsFunc(cfg.TableMappings, func(tm *protos.TableMapping) bool {
-		return tm.MongoConfig.GetDeletePreimage()
-	}) {
-		srcConn, srcClose, err := connectors.GetByNameAs[*connmongo.MongoConnector](ctx, cfg.Env, h.pool, cfg.SourceName)
+	peer, err := connectors.LoadPeer(ctx, h.pool, cfg.SourceName)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("failed to load source peer %s: %w", cfg.SourceName, err))
+	}
+	if peer.Type == protos.DBType_MONGO {
+		srcConn, srcClose, err := connectors.GetAs[*connmongo.MongoConnector](ctx, cfg.Env, peer)
 		if err != nil {
 			return NewFailedPreconditionApiError(fmt.Errorf("failed to create source connector: %w", err))
 		}
 		defer srcClose(ctx)
+		if err := srcConn.ValidateCollections(ctx, cfg.TableMappings); err != nil {
+			if missing, ok := errors.AsType[*common.SourceTablesMissingError](err); ok {
+				return NewFailedPreconditionApiError(missing, NewSourceTableMissingErrorDetails(missing.Tables)...)
+			}
+			return NewFailedPreconditionApiError(
+				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
+		}
 		if err := srcConn.ValidateDeletePreimage(ctx, cfg.TableMappings); err != nil {
 			return NewFailedPreconditionApiError(
 				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
