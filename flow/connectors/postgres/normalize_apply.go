@@ -64,6 +64,8 @@ type batchTable struct {
 	name string
 	// an update in the batch changes the row's primary key, or a delete has no primary key; see batchTablesSQL
 	primaryKeyMoves bool
+	// the source truncated the table during the batch
+	truncated bool
 	destinationTableIndexInfo
 }
 
@@ -104,12 +106,13 @@ const batchTablesSQL = `WITH mirror_tables AS (
 		bool_or(x._peerdb_record_type = 2 OR x._peerdb_record_type = 1 AND x._peerdb_match_data <> '{}') AS has_old_tuple,
 		bool_or(x._peerdb_record_type = 1 AND x._peerdb_match_data IS DISTINCT FROM '{}' AND EXISTS(SELECT FROM unnest(m.keys) k
 				WHERE (x._peerdb_data || x._peerdb_match_data)->k IS DISTINCT FROM x._peerdb_data->k)
-			OR x._peerdb_record_type = 2 AND EXISTS(SELECT FROM unnest(m.keys) k WHERE x._peerdb_data->>k IS NULL)) AS key_moved
+			OR x._peerdb_record_type = 2 AND EXISTS(SELECT FROM unnest(m.keys) k WHERE x._peerdb_data->>k IS NULL)) AS key_moved,
+		bool_or(x._peerdb_record_type = 3) AS truncated
 	FROM %s.%s x LEFT JOIN mirror_tables m ON m.name = x._peerdb_destination_table_name
 	WHERE x._peerdb_batch_id = $1
 	GROUP BY 1
 )
-SELECT b.name, coalesce(b.has_old_tuple AND b.key_moved, false) AS primary_key_moves,
+SELECT b.name, coalesce(b.has_old_tuple AND b.key_moved, false) AS primary_key_moves, b.truncated,
 	coalesce(d.pk_unique, false), coalesce(d.secondary_unique, false)
 FROM batch_tables b LEFT JOIN mirror_tables m ON m.name = b.name LEFT JOIN LATERAL (
 	SELECT bool_or(indisunique AND indpred IS NULL AND keyed = indnkeyatts) AS pk_unique,
@@ -148,7 +151,7 @@ func (c *PostgresConnector) readBatchTables(
 	}
 	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (batchTable, error) {
 		var t batchTable
-		return t, row.Scan(&t.name, &t.primaryKeyMoves, &t.isPrimaryKeyUnique, &t.hasSecondaryUniqueIndex)
+		return t, row.Scan(&t.name, &t.primaryKeyMoves, &t.truncated, &t.isPrimaryKeyUnique, &t.hasSecondaryUniqueIndex)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error while retrieving table names for normalization: %w", err)
@@ -202,8 +205,15 @@ func (c *PostgresConnector) planBatch(
 	}
 
 	gen.dst = make(map[string]destinationTableIndexInfo, len(tables))
+	gen.truncated = make(map[string]struct{})
 	for _, t := range tables {
 		gen.dst[t.name] = t.destinationTableIndexInfo
+		if t.truncated {
+			gen.truncated[t.name] = struct{}{}
+		}
+	}
+	statements = append(statements, truncateStatements(tables, gen)...)
+	for _, t := range tables {
 		statements = append(statements, tableStatements(batchID, t, gen)...)
 	}
 

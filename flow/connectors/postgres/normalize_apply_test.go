@@ -160,6 +160,63 @@ var applyCases = []applyCase{
 		},
 		expect: "1:2 2:5 3:6",
 	},
+	// TRUNCATE on the plain MERGE path: changes before it are dropped, and keys it freed are inserted again
+	{
+		table: "trm", ddl: "create table trm(id int primary key, v text); insert into trm values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"1","v":"a1"}|{}|`, `0|{"id":"3","v":"c"}|{}|`, `3|{}|{}|`,
+			`0|{"id":"1","v":"new"}|{}|`, `0|{"id":"4","v":"d"}|{}|`, `1|{"id":"4","v":"d2"}|{}|`,
+		},
+		expect: "1:new 4:d2",
+	},
+	// two TRUNCATEs in a batch: only the changes after the last one remain, and a final TRUNCATE leaves nothing
+	{
+		table: "trt", ddl: "create table trt(id int primary key, v text); insert into trt values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`0|{"id":"2","v":"b"}|{}|`, `3|{}|{}|`, `0|{"id":"3","v":"c"}|{}|`, `3|{}|{}|`, `0|{"id":"4","v":"d"}|{}|`},
+		expect: "4:d",
+	},
+	{
+		table: "tre", ddl: "create table tre(id int primary key, v text); insert into tre values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`0|{"id":"2","v":"b"}|{}|`, `3|{}|{}|`},
+		expect: "",
+	},
+	// TRUNCATE on the source order path: a key move before it is dropped, the one after it is applied
+	{
+		table: "trk", ddl: "create table trk(id int primary key, v text); insert into trk values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `3|{}|{}|`,
+			`0|{"id":"1","v":"x"}|{}|`, `1|{"id":"2","v":"x"}|{"id":"1","v":null}|`,
+		},
+		expect: "2:x",
+	},
+	// TRUNCATE on the MERGE-or-replay path: the DO block's MERGE applies only the swap after it, into an empty table
+	{
+		table: "trs", ddl: "create table trs(id int primary key, code text not null unique); insert into trs values (1,'a'),(2,'b'),(3,'c')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw: []string{
+			`1|{"id":"3","code":"z"}|{}|`, `3|{}|{}|`, `0|{"id":"1","code":"a"}|{}|`, `0|{"id":"2","code":"b"}|{}|`,
+			`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`,
+		},
+		expect: "1:b 2:a",
+	},
+	// TRUNCATE of a table without a primary key: the whole-row replay keeps duplicates inserted after it
+	{
+		table: "trn", ddl: "create table trn(a int, b text); alter table trn replica identity full; insert into trn values (1,'x'),(1,'x')",
+		full: true, noKeys: true, cols: [][2]string{{"a", "int4"}, {"b", "text"}},
+		raw:    []string{`2|{"a":"1","b":"x"}|{"a":"1","b":"x"}|`, `3|{}|{}|`, `0|{"a":"2","b":"y"}|{}|`, `0|{"a":"2","b":"y"}|{}|`},
+		expect: "2:y 2:y",
+	},
+	// soft delete: TRUNCATE marks the rows deleted, like a DELETE would, and a key inserted again is live
+	{
+		table: "trd", ddl: "create table trd(id int primary key, v text, del bool not null default false, at timestamptz); insert into trd(id, v) values (1,'a'),(2,'b')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`1|{"id":"1","v":"a1"}|{}|`, `3|{}|{}|`, `0|{"id":"2","v":"b2"}|{}|`},
+		expect: "1:a 2:b2", deleted: "1:true:true 2:false:true",
+	},
 	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
 	// and an insert then update whose TOAST value the pull side backfilled from the insert
 	{
@@ -627,4 +684,54 @@ func TestNormalizeThroughput(t *testing.T) {
 		require.NoError(t, err)
 		t.Logf("BENCH shape=%s rows=%d normalize_s=%.2f", shape, rows, time.Since(start).Seconds())
 	}
+}
+
+// TestNormalizeRecordsTruncateForeignKey truncates a parent and a child that references it in one batch. Truncated
+// one at a time, the parent would fail on the child's foreign key; the source truncated them in one statement.
+func TestNormalizeRecordsTruncateForeignKey(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	parent := applyCase{
+		table: "fkp", ddl: "create table fkp(id int primary key, v text); insert into fkp values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "10:p",
+	}
+	child := applyCase{
+		table: "fkc", ddl: "create table fkc(id int primary key, pid int references fkp(id)); insert into fkc values (1,1)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"pid", "int4"}}, expect: "1:10",
+	}
+	for _, ac := range []applyCase{parent, child} {
+		_, err := c.conn.Exec(t.Context(), ac.ddl)
+		require.NoError(t, err)
+	}
+	// the sync side writes one TRUNCATE row per table of the statement, with the same timestamp
+	insertRaw(t, c, job, "fkp", 1, 1, []string{`3|{}|{}|`})
+	insertRaw(t, c, job, "fkc", 1, 1, []string{`3|{}|{}|`})
+	insertRaw(t, c, job, "fkp", 1, 2, []string{`0|{"id":"10","v":"p"}|{}|`})
+	insertRaw(t, c, job, "fkc", 1, 3, []string{`0|{"id":"1","pid":"10"}|{}|`})
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".fkp": applySchema(parent), job + ".fkc": applySchema(child)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, parent)
+	checkApplyCase(t, c, job, child)
+}
+
+// TestNormalizeRecordsTruncateLaterBatch truncates in batch 2 what batch 1 wrote, in one NormalizeRecords call.
+func TestNormalizeRecordsTruncateLaterBatch(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	ac := applyCase{
+		table: "trl", ddl: "create table trl(id int primary key, v text)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "3:c",
+	}
+	_, err := c.conn.Exec(t.Context(), ac.ddl)
+	require.NoError(t, err)
+	insertRaw(t, c, job, "trl", 1, 1, []string{`0|{"id":"1","v":"a"}|{}|`, `0|{"id":"2","v":"b"}|{}|`})
+	insertRaw(t, c, job, "trl", 2, 10, []string{`3|{}|{}|`, `0|{"id":"3","v":"c"}|{}|`})
+	_, err = c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 2, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".trl": applySchema(ac)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, ac)
 }
