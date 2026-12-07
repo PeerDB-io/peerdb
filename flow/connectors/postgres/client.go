@@ -606,17 +606,26 @@ func (c *PostgresConnector) CreatePublication(
 	publication string,
 ) error {
 	tableNameString := strings.Join(srcTableNames, ", ")
-	// check and enable publish_via_partition_root
 	pgversion, err := c.MajorVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("[publication-creation] error checking Postgres version: %w", err)
 	}
-	var pubViaRootString string
+	var options []string
 	if pgversion >= shared.POSTGRES_13 {
-		pubViaRootString = " WITH(publish_via_partition_root=true)"
+		options = append(options, "publish_via_partition_root=true")
+	}
+	// Without it, pgoutput leaves stored generated columns out of every change, so a destination that doesn't
+	// compute the column itself gets NULL for it, and a generated column added on the source never reaches the
+	// destination. Virtual columns are never sent.
+	if pgversion >= shared.POSTGRES_18 {
+		options = append(options, "publish_generated_columns=stored")
+	}
+	var withString string
+	if len(options) > 0 {
+		withString = " WITH(" + strings.Join(options, ", ") + ")"
 	}
 	// Create the publication to help filter changes only for the given tables
-	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s", publication, tableNameString, pubViaRootString)
+	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s", publication, tableNameString, withString)
 	if _, err = c.execWithLogging(ctx, stmt); err != nil {
 		c.logger.Warn("error creating publication", slog.String("publication", publication), slog.Any("error", err))
 		return fmt.Errorf("error creating publication %s: %w", publication, err)

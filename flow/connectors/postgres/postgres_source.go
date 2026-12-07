@@ -629,7 +629,8 @@ func (c *PostgresConnector) getTableSchemaForTable(
 	}
 
 	columnNames := make([]string, 0, len(fields))
-	// columns other than generated ones, which pgoutput never sends, so a whole-row key can't include them
+	// columns other than generated ones, which the old row has only if the publication sends them, so a whole-row
+	// key can't include them
 	sentColumnNames := make([]string, 0, len(fields))
 	columns := make([]*protos.FieldDescription, 0, len(fields))
 	// Collect OIDs that we haven't fetched yet (deduplicate using a map)

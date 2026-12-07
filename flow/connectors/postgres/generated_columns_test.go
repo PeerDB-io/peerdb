@@ -3,13 +3,21 @@
 package connpostgres
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/model"
+	"github.com/PeerDB-io/peerdb/flow/otel_metrics"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
@@ -45,7 +53,7 @@ func setupNormalizedTable(t *testing.T, c *PostgresConnector, table string, sche
 }
 
 // TestCreateGeneratedColumns discovers a source table with generated columns and creates its destination table,
-// which must generate them with the same expressions, as pgoutput never sends their values.
+// which must generate them with the same expressions, as pgoutput doesn't always send their values.
 func TestCreateGeneratedColumns(t *testing.T) {
 	ctx := t.Context()
 	c, schemaName := setupDB(t, "create_generated")
@@ -115,7 +123,7 @@ func TestCreateGeneratedColumns(t *testing.T) {
 }
 
 // TestWholeRowKeyLeavesOutGeneratedColumns checks the key of a replica identity full table without a primary key:
-// the old row pgoutput sends never has the generated columns, so the key can't include them.
+// the old row has the generated columns only if the publication sends them, so the key can't include them.
 func TestWholeRowKeyLeavesOutGeneratedColumns(t *testing.T) {
 	ctx := t.Context()
 	c, schemaName := setupDB(t, "whole_row_generated")
@@ -167,4 +175,123 @@ func TestAddGeneratedColumn(t *testing.T) {
 	var g int32
 	require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf("SELECT g FROM %s.dst", schema)).Scan(&g))
 	require.Equal(t, int32(42), g)
+}
+
+// TestCDCAddedGeneratedColumn adds generated columns to a mirrored source table and pulls the change through a real
+// slot. A Postgres 18+ publication that PeerDB creates sends stored generated columns, so the relation message
+// carries them and the schema delta adds them as generated, except one that reads an excluded column. Before 18,
+// pgoutput doesn't send them, so nothing is added.
+func TestCDCAddedGeneratedColumn(t *testing.T) {
+	ctx := t.Context()
+	c, schemaName := setupDB(t, "cdc_added_generated")
+	defer c.Close()
+	defer teardownDB(t, c.conn, schemaName)
+	schema := common.QuoteIdentifier(schemaName)
+	pgVersion, err := c.MajorVersion(ctx)
+	require.NoError(t, err)
+
+	_, err = c.conn.Exec(ctx, fmt.Sprintf("CREATE TABLE %s.src(id int PRIMARY KEY, a int, excluded int)", schema))
+	require.NoError(t, err)
+	srcTable := schemaName + ".src"
+	dstTable := schemaName + ".dst"
+	discovered, err := c.GetTableSchema(ctx, nil, shared.InternalVersion_Latest, protos.TypeSystem_PG,
+		[]*protos.TableMapping{{SourceTableIdentifier: srcTable, Exclude: []string{"excluded"}}})
+	require.NoError(t, err)
+	require.NoError(t, setupNormalizedTable(t, c, dstTable, discovered[srcTable]))
+
+	flowJobName := schemaName
+	_, err = c.SetupReplication(ctx, shared.CatalogPool{}, &protos.SetupReplicationInput{
+		FlowJobName:      flowJobName,
+		TableNameMapping: map[string]string{srcTable: dstTable},
+	})
+	require.NoError(t, err)
+	defer func() {
+		if c.replConn != nil {
+			require.NoError(t, c.replConn.Close(ctx))
+		}
+		// the walsender releases the slot shortly after its connection closes
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			assert.NoError(collect, c.PullFlowCleanup(ctx, flowJobName))
+		}, 10*time.Second, 100*time.Millisecond)
+	}()
+
+	var pubgencols string
+	require.NoError(t, c.conn.QueryRow(ctx,
+		"SELECT coalesce(to_jsonb(p)->>'pubgencols', '') FROM pg_publication p WHERE pubname = $1",
+		GetDefaultPublicationName(flowJobName)).Scan(&pubgencols))
+	if pgVersion >= shared.POSTGRES_18 {
+		require.Equal(t, "s", pubgencols)
+	} else {
+		require.Empty(t, pubgencols)
+	}
+
+	_, err = c.conn.Exec(ctx, fmt.Sprintf(`
+		ALTER TABLE %[1]s.src ADD COLUMN g int GENERATED ALWAYS AS (a * 2) STORED,
+			ADD COLUMN h int GENERATED ALWAYS AS (a + excluded) STORED;
+		INSERT INTO %[1]s.src(id, a, excluded) VALUES (1, 21, 1)`, schema))
+	require.NoError(t, err)
+
+	var relID uint32
+	require.NoError(t, c.conn.QueryRow(ctx, "SELECT $1::regclass::oid", srcTable).Scan(&relID))
+	require.NoError(t, c.SetupReplConn(ctx, nil))
+	otelManager, err := otel_metrics.NewOtelManager(ctx, "test", false, nil)
+	require.NoError(t, err)
+	req := &model.PullRecordsRequest[model.PgItems]{
+		FlowJobName:           flowJobName,
+		RecordStream:          model.NewCDCStream[model.PgItems](10),
+		SrcTableIDNameMapping: map[uint32]string{relID: srcTable},
+		TableNameMapping: map[string]model.SourceTableMapping{
+			srcTable: {Name: dstTable, Exclude: map[string]struct{}{"excluded": {}}},
+		},
+		TableNameSchemaMapping: map[string]*protos.TableSchema{dstTable: discovered[srcTable]},
+		MaxBatchSize:           1,
+		IdleTimeout:            10 * time.Second,
+		InternalVersion:        shared.InternalVersion_Latest,
+	}
+	var records []model.Record[model.PgItems]
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for record := range req.RecordStream.GetRecords() {
+			records = append(records, record)
+		}
+	}()
+	catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(ctx)
+	require.NoError(t, err)
+	// a schema delta is audited with the activity's workflow ID, so the pull has to run as an activity
+	activityEnv := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	activityEnv.RegisterActivityWithOptions(func(ctx context.Context) error {
+		return c.PullPg(ctx, catalogPool, otelManager, req)
+	}, activity.RegisterOptions{Name: "PullPg"})
+	_, err = activityEnv.ExecuteActivity("PullPg")
+	require.NoError(t, err)
+	<-drained
+
+	require.Len(t, records, 1)
+	insert, ok := records[0].(*model.InsertRecord[model.PgItems])
+	require.True(t, ok, records[0].Kind())
+
+	if pgVersion < shared.POSTGRES_18 {
+		require.Empty(t, req.RecordStream.SchemaDeltas)
+		require.Nil(t, insert.Items.GetColumnValue("g"))
+		return
+	}
+
+	require.Len(t, req.RecordStream.SchemaDeltas, 1)
+	delta := req.RecordStream.SchemaDeltas[0]
+	require.Equal(t, dstTable, delta.DstTableName)
+	require.Len(t, delta.AddedColumns, 2)
+	require.Equal(t, "g", delta.AddedColumns[0].Name)
+	require.Equal(t, protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_STORED, delta.AddedColumns[0].GeneratedKind)
+	require.Equal(t, "(a * 2)", delta.AddedColumns[0].GeneratedExpr)
+	// without the excluded column the destination can't compute it, so it stays plain and takes the sent value
+	require.Equal(t, "h", delta.AddedColumns[1].Name)
+	require.Equal(t, protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE, delta.AddedColumns[1].GeneratedKind)
+	require.Empty(t, delta.AddedColumns[1].GeneratedExpr)
+	require.Equal(t, "42", string(insert.Items.GetColumnValue("g")))
+	require.Equal(t, "22", string(insert.Items.GetColumnValue("h")))
+
+	require.NoError(t, c.ReplayTableSchemaDeltas(ctx, nil, flowJobName, nil, req.RecordStream.SchemaDeltas, nil,
+		shared.InternalVersion_Latest, protos.DBType_POSTGRES))
+	require.Equal(t, map[string][2]string{"g": {"s", "(a * 2)"}}, readGenerationExprs(t, c, dstTable))
 }

@@ -2214,7 +2214,7 @@ func (s PeerFlowE2ETestSuitePG) Test_PG_PG_Target_Foreign_Keys() {
 	e2e.RequireEnvCanceled(s.t, env)
 }
 
-// pgoutput never sends a generated column, so the mirror creates it generated on the destination, where it is
+// pgoutput doesn't always send a generated column, so the mirror creates it generated on the destination, where it is
 // computed for the initial load, CDC inserts and updates, and a primary key move alike.
 func (s PeerFlowE2ETestSuitePG) Test_Generated_Columns_PG() {
 	srcTableName := s.attachSchemaSuffix("test_generated_columns")
