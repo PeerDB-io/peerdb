@@ -180,11 +180,16 @@ func TestAddGeneratedColumn(t *testing.T) {
 // TestCDCAddedGeneratedColumn adds generated columns to a mirrored source table and pulls the change through a real
 // slot. A Postgres 18+ publication that PeerDB creates sends stored generated columns, so the relation message
 // carries them and the schema delta adds them as generated, except one that reads an excluded column. Before 18,
-// pgoutput doesn't send them, so nothing is added.
+// pgoutput doesn't send them, so nothing is added. It runs on the ancillary Postgres, whose version follows the
+// CI matrix, unlike the catalog's.
 func TestCDCAddedGeneratedColumn(t *testing.T) {
 	ctx := t.Context()
-	c, schemaName := setupDB(t, "cdc_added_generated")
+	c, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
+	require.NoError(t, err)
 	defer c.Close()
+	schemaName := fmt.Sprintf("cdc_added_generated_%d", time.Now().UnixNano())
+	_, err = c.conn.Exec(ctx, "CREATE SCHEMA "+common.QuoteIdentifier(schemaName))
+	require.NoError(t, err)
 	defer teardownDB(t, c.conn, schemaName)
 	schema := common.QuoteIdentifier(schemaName)
 	pgVersion, err := c.MajorVersion(ctx)
