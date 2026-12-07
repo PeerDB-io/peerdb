@@ -138,3 +138,33 @@ func TestWholeRowKeyLeavesOutGeneratedColumns(t *testing.T) {
 		require.Equal(t, want, discovered[srcTable].PrimaryKeyColumns, system.String())
 	}
 }
+
+// TestAddGeneratedColumn replays an added column that the source generates. The destination generates it too,
+// which also computes it for the rows the destination already has.
+func TestAddGeneratedColumn(t *testing.T) {
+	ctx := t.Context()
+	c, schemaName := setupDB(t, "add_generated")
+	defer c.Close()
+	defer teardownDB(t, c.conn, schemaName)
+	schema := common.QuoteIdentifier(schemaName)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %[1]s.dst(id int PRIMARY KEY, a int);
+		INSERT INTO %[1]s.dst VALUES (1, 21)`, schema))
+	require.NoError(t, err)
+
+	dstTable := schemaName + ".dst"
+	require.NoError(t, c.ReplayTableSchemaDeltas(ctx, nil, "add_generated", nil, []*protos.TableSchemaDelta{{
+		SrcTableName: dstTable,
+		DstTableName: dstTable,
+		System:       protos.TypeSystem_PG,
+		AddedColumns: []*protos.FieldDescription{{
+			Name: "g", Type: "int4", TypeModifier: -1, Nullable: true,
+			GeneratedKind: protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_STORED, GeneratedExpr: "(a * 2)",
+		}},
+	}}, nil, shared.InternalVersion_Latest, protos.DBType_POSTGRES))
+
+	require.Equal(t, map[string][2]string{"g": {"s", "(a * 2)"}}, readGenerationExprs(t, c, dstTable))
+	var g int32
+	require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf("SELECT g FROM %s.dst", schema)).Scan(&g))
+	require.Equal(t, int32(42), g)
+}
