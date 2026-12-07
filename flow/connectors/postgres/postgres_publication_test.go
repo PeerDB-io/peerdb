@@ -15,6 +15,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
@@ -169,4 +170,72 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 		{Namespace: schema, Table: "excluded_parent"},
 		{Namespace: schema, Table: "excluded_child"},
 	}, notInPub.Tables)
+}
+
+func TestGetTableColumnAttributes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	connector, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
+	require.NoError(t, err)
+	t.Cleanup(func() { connector.Close() })
+	version, err := connector.MajorVersion(ctx)
+	require.NoError(t, err)
+
+	schema := createSchema(t, connector.conn)
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %[1]s."Published" (id INT PRIMARY KEY, doubled INT GENERATED ALWAYS AS (id * 2) STORED);
+		CREATE TABLE %[1]s.unpublished (id INT);
+		ALTER TABLE %[1]s.unpublished REPLICA IDENTITY FULL;
+		CREATE UNLOGGED TABLE %[1]s.unlogged (id INT);
+		CREATE TABLE %[1]s.parent (id INT) PARTITION BY RANGE (id);
+		CREATE TABLE %[1]s.child PARTITION OF %[1]s.parent FOR VALUES FROM (0) TO (10)`, schema))
+	require.NoError(t, err)
+	pubName := "pub_attrs_" + strings.ToLower(common.RandomString(6))
+	createPublication(t, connector.conn, pubName)
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`ALTER PUBLICATION %s ADD TABLE %[2]s."Published", %[2]s.parent`, pubName, schema))
+	require.NoError(t, err)
+
+	tables := []*common.QualifiedTable{
+		{Namespace: schema, Table: "Published"},
+		{Namespace: schema, Table: "unpublished"},
+		{Namespace: schema, Table: "unlogged"},
+		{Namespace: schema, Table: "parent"},
+		{Namespace: schema, Table: "child"},
+		{Namespace: schema, Table: "missing"},
+	}
+	attributes, err := pkg_pg.GetTableColumnAttributes(ctx, connector.conn, int32(version), pubName, tables)
+	require.NoError(t, err)
+	require.Equal(t, []pkg_pg.TableColumnAttributes{
+		{
+			Schema: schema, Table: "Published", Column: "doubled", TablePersistence: "p",
+			IsGenerated: true, TableInPublication: true, ColumnInPublication: true,
+		},
+		{
+			Schema: schema, Table: "Published", Column: "id", TablePersistence: "p",
+			IsReplicaIdentity: true, TableInPublication: true, ColumnInPublication: true,
+		},
+		{
+			Schema: schema, Table: "child", Column: "id", TablePersistence: "p",
+			ColumnInPublication: true, TableIsPartition: true,
+		},
+		{
+			Schema: schema, Table: "parent", Column: "id", TablePersistence: "p",
+			TableInPublication: true, ColumnInPublication: true,
+		},
+		{
+			Schema: schema, Table: "unlogged", Column: "id", TablePersistence: "u",
+			ColumnInPublication: true,
+		},
+		{
+			Schema: schema, Table: "unpublished", Column: "id", TablePersistence: "p",
+			ColumnInPublication: true, TableHasReplicaIdentityFull: true,
+		},
+	}, attributes)
+
+	withoutPublication, err := pkg_pg.GetTableColumnAttributes(ctx, connector.conn, int32(version), "", tables[1:2])
+	require.NoError(t, err)
+	require.Equal(t, []pkg_pg.TableColumnAttributes{{
+		Schema: schema, Table: "unpublished", Column: "id", TablePersistence: "p",
+		TableInPublication: true, ColumnInPublication: true, TableHasReplicaIdentityFull: true,
+	}}, withoutPublication)
 }
