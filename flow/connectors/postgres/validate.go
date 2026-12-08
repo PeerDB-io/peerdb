@@ -13,6 +13,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
@@ -300,8 +301,21 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 			"so that unchanged TOAST values are preserved during CDC", pgVersion/10000)
 	}
 
-	if cfg.System == protos.TypeSystem_PG && cfg.Env["PEERDB_PG_AUTOMATED_SCHEMA_DUMP"] == "true" {
-		return nil // pg_dump will create the schema and tables on the destination
+	if cfg.System == protos.TypeSystem_PG {
+		schemaDump, err := internal.PeerDBPGAutomatedSchemaDump(ctx, cfg.Env)
+		if err != nil {
+			return err
+		}
+		if schemaDump {
+			// pg_dump creates destination tables under source names
+			for _, tm := range cfg.TableMappings {
+				if tm.SourceTableIdentifier != tm.DestinationTableIdentifier {
+					return fmt.Errorf("automated schema dump cannot map %s to %s, disable PEERDB_PG_AUTOMATED_SCHEMA_DUMP to rename tables",
+						tm.SourceTableIdentifier, tm.DestinationTableIdentifier)
+				}
+			}
+			return nil
+		}
 	}
 
 	customTypeMapping, err := c.fetchCustomTypeMapping(ctx)
