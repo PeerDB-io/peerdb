@@ -84,6 +84,10 @@ func (n *normalizeStmtGenerator) orderedBlock(dstTable string) string {
 		return quoted[i] + " " + typ, v
 	}
 	for i, col := range schema.Columns {
+		if n.isGenerated(dstTable, col.Name) {
+			// the destination computes it, and the source's old row never has it to match on
+			continue
+		}
 		q := common.QuoteIdentifier(col.Name)
 		quoted[i] = q
 		def, v := field("n", i)

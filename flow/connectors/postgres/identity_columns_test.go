@@ -97,9 +97,10 @@ func TestNormalizeAlwaysIdentity(t *testing.T) {
 				_, err = c.NormalizeRecords(ctx, req)
 				require.NoError(t, err)
 			} else {
-				identity, err := c.getAlwaysIdentityColumns(ctx, []string{dst, job + ".only_id"})
+				identity, generated, err := c.getDestinationGeneratedColumns(ctx, []string{dst, job + ".only_id"})
 				require.NoError(t, err)
 				require.Equal(t, map[string][]string{dst: {"id", "n"}, job + ".only_id": {"id"}}, identity)
+				require.Empty(t, generated)
 				gen := normalizeStmtGenerator{
 					Logger: c.logger, rawTableName: getRawTableIdentifier(job), tableSchemaMapping: schemas,
 					peerdbCols: &protos.PeerDBColumns{}, metadataSchema: c.metadataSchema, alwaysIdentityColumns: identity,
