@@ -570,6 +570,18 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 	}
 	defer shared.RollbackTx(tableSchemaModifyTx, c.logger)
 
+	// Ask conn, not c.conn: during sync, c.conn has the raw records' transaction open.
+	var pgVersion shared.PGVersion
+	if slices.ContainsFunc(schemaDeltas, func(delta *protos.TableSchemaDelta) bool {
+		return slices.ContainsFunc(delta.GetAddedColumns(), func(column *protos.FieldDescription) bool {
+			return column.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE
+		})
+	}) {
+		if pgVersion, err = shared.GetMajorVersion(ctx, conn); err != nil {
+			return fmt.Errorf("error getting destination Postgres version: %w", err)
+		}
+	}
+
 	for _, schemaDelta := range schemaDeltas {
 		if schemaDelta == nil || len(schemaDelta.AddedColumns) == 0 {
 			continue
@@ -603,11 +615,16 @@ func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *p
 			}
 
 			_, err = c.execWithLoggingTx(ctx, fmt.Sprintf(
-				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s",
+				"ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS %s %s%s",
 				common.QuoteIdentifier(dstSchemaTable.Namespace),
 				common.QuoteIdentifier(dstSchemaTable.Table),
-				common.QuoteIdentifier(addedColumn.Name), columnType), tableSchemaModifyTx)
+				common.QuoteIdentifier(addedColumn.Name), columnType, generatedClause(addedColumn, pgVersion)), tableSchemaModifyTx)
 			if err != nil {
+				if addedColumn.GeneratedKind != protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_NONE {
+					return fmt.Errorf("failed to add column %s for table %s, generated on the source as (%s),"+
+						" an expression that must also be valid on the destination: %w",
+						addedColumn.Name, schemaDelta.DstTableName, addedColumn.GeneratedExpr, err)
+				}
 				return fmt.Errorf("failed to add column %s for table %s: %w", addedColumn.Name,
 					schemaDelta.DstTableName, err)
 			}

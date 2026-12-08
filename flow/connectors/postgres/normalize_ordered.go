@@ -85,7 +85,7 @@ func (n *normalizeStmtGenerator) orderedBlock(dstTable string) string {
 	}
 	for i, col := range schema.Columns {
 		if n.isGenerated(dstTable, col.Name) {
-			// the destination computes it, and the source's old row never has it to match on
+			// the destination computes it, and the source's old row has it only if the publication sends it
 			continue
 		}
 		q := common.QuoteIdentifier(col.Name)
