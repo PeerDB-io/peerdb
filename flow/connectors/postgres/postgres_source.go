@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -618,7 +619,18 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		return nil, fmt.Errorf("error after fetching field descriptions for table %s: %w", schemaTable, err)
 	}
 
+	// Only a PG type system mirror, which is always Postgres to Postgres, creates generated columns on the
+	// destination. Other destinations keep the column plain and their schema unchanged.
+	var generatedCols map[string]generatedColumn
+	if system == protos.TypeSystem_PG {
+		if generatedCols, err = c.getGeneratedColumns(ctx, relID); err != nil {
+			return nil, err
+		}
+	}
+
 	columnNames := make([]string, 0, len(fields))
+	// columns other than generated ones, which pgoutput never sends, so a whole-row key can't include them
+	sentColumnNames := make([]string, 0, len(fields))
 	columns := make([]*protos.FieldDescription, 0, len(fields))
 	// Collect OIDs that we haven't fetched yet (deduplicate using a map)
 	unfetchedOIDsMap := make(map[uint32]struct{})
@@ -655,18 +667,34 @@ func (c *PostgresConnector) getTableSchemaForTable(
 
 		columnNames = append(columnNames, fieldDescription.Name)
 		_, nullable := nullableCols[fieldDescription.Name]
-		columns = append(columns, &protos.FieldDescription{
+		column := &protos.FieldDescription{
 			Name:           fieldDescription.Name,
 			Type:           colType,
 			TypeModifier:   fieldDescription.TypeModifier,
 			Nullable:       nullable,
 			TypeSchemaName: typeSchemaNameMapping[fieldDescription.DataTypeOID],
-		})
+		}
+		if generated, ok := generatedCols[fieldDescription.Name]; !ok {
+			sentColumnNames = append(sentColumnNames, fieldDescription.Name)
+		} else if missing := missingColumns(generated.references, fields); len(missing) > 0 {
+			// The destination can't compute it without the excluded columns, so it stays a plain column that
+			// only the initial load fills.
+			c.logger.Warn("generated column reads excluded columns, creating it as a plain column",
+				slog.String("table", schemaTable.String()), slog.String("column", fieldDescription.Name),
+				slog.Any("excludedColumns", missing))
+		} else {
+			column.GeneratedKind = generated.kind
+			column.GeneratedExpr = generated.expr
+		}
+		columns = append(columns, column)
 	}
 
 	// if we have no pkey, we will use all columns as the pkey for the MERGE statement
 	if replicaIdentityType == ReplicaIdentityFull && len(pKeyCols) == 0 {
 		pKeyCols = columnNames
+		if system == protos.TypeSystem_PG {
+			pKeyCols = sentColumnNames
+		}
 	}
 
 	return &protos.TableSchema{
@@ -678,6 +706,17 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		System:                system,
 		TableOid:              relID,
 	}, nil
+}
+
+// missingColumns returns the referenced columns that aren't among the selected fields.
+func missingColumns(references []string, fields []pgconn.FieldDescription) []string {
+	var missing []string
+	for _, reference := range references {
+		if !slices.ContainsFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == reference }) {
+			missing = append(missing, reference)
+		}
+	}
+	return missing
 }
 
 // EnsurePullability ensures that a table is pullable, implementing the Connector interface.

@@ -335,6 +335,18 @@ message FieldDescription {
   bool nullable = 4;
   string type_schema_name = 5;
   optional string default_expr = 6;
+  // A Postgres source column declared GENERATED ALWAYS AS (generated_expr), filled in only for the PG
+  // type system. pgoutput doesn't send these values, so a Postgres destination creates the column as
+  // generated too, and computes it from the row.
+  GeneratedColumnKind generated_kind = 7;
+  string generated_expr = 8;
+}
+
+enum GeneratedColumnKind {
+  GENERATED_COLUMN_KIND_NONE = 0;
+  GENERATED_COLUMN_KIND_STORED = 1;
+  // Postgres 18+: computed when read, not stored
+  GENERATED_COLUMN_KIND_VIRTUAL = 2;
 }
 
 message SetupTableSchemaBatchInput {
