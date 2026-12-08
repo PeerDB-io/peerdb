@@ -718,12 +718,6 @@ func (a *FlowableActivity) reportQueryCDCNormalized(
 	logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", normalizedBatchID))
 }
 
-// queryCDCPendingBatches returns the first and last batch a table has staged but not yet
-// normalized, and whether there is any.
-func queryCDCPendingBatches(state connmetadata.QueryCDCReplicationState) (int64, int64, bool) {
-	return state.NormalizedBatchID + 1, state.SyncedBatchID, state.SyncedBatchID > state.NormalizedBatchID
-}
-
 // drainQueryCDC is DrainActivity for the query-based CDC path, where every table keeps its own
 // synced and normalized batch IDs. It normalizes each table's pending batches, with the same
 // parallelism limit as queryCDCNormalizeLoop. It runs only after SyncFlow has stopped, so the
@@ -746,21 +740,23 @@ func (a *FlowableActivity) drainQueryCDC(ctx context.Context, config *protos.Flo
 		return fmt.Errorf("failed to get table name schema mapping: %w", err)
 	}
 
+	pendingByTable, err := pgMetadata.GetQueryCDCPendingBatches(ctx, flowName)
+	if err != nil {
+		return err
+	}
+
 	group, groupCtx := errgroup.WithContext(ctx)
 	for _, tableMapping := range config.TableMappings {
+		sourceTable := tableMapping.SourceTableIdentifier
+		pending, ok := pendingByTable[sourceTable]
+		if !ok {
+			continue
+		}
 		group.Go(func() error {
-			sourceTable := tableMapping.SourceTableIdentifier
 			logger := log.With(internal.LoggerFromCtx(groupCtx), slog.String("table", sourceTable))
-			state, err := pgMetadata.GetQueryCDCReplicationState(groupCtx, flowName, sourceTable)
-			if err != nil {
-				return err
-			}
-			startBatchID, endBatchID, pending := queryCDCPendingBatches(state)
-			if !pending {
-				return nil
-			}
+			endBatchID := pending.EndBatchID
 			normCounts, normErr, fatalErr := a.normalizeQueryCDCBatches(
-				groupCtx, logger, config, tableMapping, tableNameSchemaMapping, normSemaphore, startBatchID, endBatchID)
+				groupCtx, logger, config, tableMapping, tableNameSchemaMapping, normSemaphore, pending.StartBatchID, endBatchID)
 			if fatalErr != nil {
 				return fatalErr
 			}
