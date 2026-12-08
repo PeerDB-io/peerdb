@@ -126,27 +126,8 @@ func (c *PostgresConnector) CheckSourceTables(
 			if err != nil {
 				return err
 			}
-			// FOR ALL TABLES EXCEPT was added in PG 19
-			if pgVersion >= shared.POSTGRES_19 {
-				attributes, err := pkg_pg.GetTableColumnAttributes(ctx, c.conn, int32(pgVersion), pubName, tableNames)
-				if err != nil {
-					return err
-				}
-				notInPublication := make(map[common.QualifiedTable]struct{})
-				for _, attribute := range attributes {
-					if !attribute.TableInPublication {
-						notInPublication[common.QualifiedTable{Namespace: attribute.Schema, Table: attribute.Table}] = struct{}{}
-					}
-				}
-				var excluded []common.QualifiedTable
-				for _, table := range tableNames {
-					if _, ok := notInPublication[*table]; ok {
-						excluded = append(excluded, *table)
-					}
-				}
-				if len(excluded) != 0 {
-					return common.NewTablesNotInPublicationError(pubName, excluded)
-				}
+			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
+				return err
 			}
 		}
 	}
