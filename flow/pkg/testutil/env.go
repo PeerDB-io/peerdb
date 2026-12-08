@@ -105,6 +105,30 @@ func ClickHouseTestPort() uint32 {
 	return uint32(port)
 }
 
+func PostgresTestHost() string {
+	return getEnvString("PG_HOST", "localhost")
+}
+
+func PostgresTestPort() uint16 {
+	port, err := strconv.ParseUint(getEnvString("PG_PORT", "5432"), 10, 16)
+	if err != nil {
+		panic(fmt.Sprintf("Failed to parse PG_PORT: %v", err))
+	}
+	return uint16(port)
+}
+
+func PostgresTestUser() string {
+	return getEnvString("PG_USER", "postgres")
+}
+
+func PostgresTestPassword() string {
+	return getEnvString("PG_PASSWORD", "postgres")
+}
+
+func PostgresTestDatabase() string {
+	return getEnvString("PG_DATABASE", "postgres")
+}
+
 func getEnvString(name string, defaultValue string) string {
 	val, ok := os.LookupEnv(name)
 	if !ok {

@@ -381,7 +381,29 @@ func (s APITestSuite) TestValidateCDCMirror_ServerIDPeerReuse() {
 
 func (s APITestSuite) TestClickHouseMirrorValidation_NoPrimaryKey() {
 	switch s.source.(type) {
-	case *PostgresSource, *MySqlSource:
+	case *PostgresSource:
+		require.NoError(s.t, s.source.Exec(s.t.Context(),
+			fmt.Sprintf("CREATE TABLE %s(id int, val text)", AttachSchema(s, "no_pkey"))))
+		connectionGen := FlowConnectionGenerationConfig{
+			FlowJobName: "ch_no_pkey_" + s.suffix,
+			TableMappings: []*protos.TableMapping{{
+				SourceTableIdentifier:      AttachSchema(s, "no_pkey"),
+				DestinationTableIdentifier: "no_pkey",
+				Engine:                     protos.TableEngine_CH_ENGINE_MERGE_TREE,
+			}},
+			Destination: s.ch.Peer().Name,
+		}
+		flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+		flowConnConfig.DoInitialSnapshot = true
+
+		response, err := s.ValidateCDCMirror(s.t.Context(), &protos.CreateCDCFlowRequest{ConnectionConfigs: flowConnConfig})
+		require.Nil(s.t, response)
+		st, ok := status.FromError(err)
+		require.True(s.t, ok)
+		require.Equal(s.t, codes.FailedPrecondition, st.Code())
+		require.Contains(s.t, st.Message(), "doesn't have valid replica identity, cannot be replicated in CDC mode")
+		return
+	case *MySqlSource:
 		require.NoError(s.t, s.source.Exec(s.t.Context(),
 			fmt.Sprintf("CREATE TABLE %s(id int, val text)", AttachSchema(s, "no_pkey"))))
 	case *MongoSource:

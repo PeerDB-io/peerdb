@@ -7,11 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
@@ -45,113 +42,23 @@ func (c *PostgresConnector) CheckSourceTables(
 		return fmt.Errorf("check tables: conn is nil")
 	}
 
-	// Check that we can select from all tables
-	tableArr := make([]string, 0, len(tableNames))
-	var missingTables []common.QualifiedTable
-	for idx, parsedTable := range tableNames {
-		var row pgx.Row
-		tableArr = append(tableArr, fmt.Sprintf(`(%s::text,%s::text)`,
-			utils.QuoteLiteral(parsedTable.Namespace), utils.QuoteLiteral(parsedTable.Table)))
-
-		selectedColumnsStr := "*"
-		if excludedColumns := tableMappings[idx].Exclude; len(excludedColumns) != 0 {
-			selectedColumns, err := c.GetSelectedColumns(ctx, parsedTable, excludedColumns)
-			if err != nil {
-				return fmt.Errorf("failed to get selected columns for SELECT check: %w", err)
-			}
-
-			for i, col := range selectedColumns {
-				selectedColumns[i] = common.QuoteIdentifier(col)
-			}
-
-			selectedColumnsStr = strings.Join(selectedColumns, ", ")
-		}
-		if err := c.conn.QueryRow(ctx,
-			fmt.Sprintf("SELECT %s FROM %s LIMIT 0", selectedColumnsStr, parsedTable),
-		).Scan(&row); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgerrcode.UndefinedTable {
-				missingTables = append(missingTables, *parsedTable)
-				continue
-			}
-			return fmt.Errorf("failed to select from table %s: %w", parsedTable, err)
-		}
-	}
-	if len(missingTables) > 0 {
-		return common.NewSourceTablesMissingError(missingTables)
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return err
 	}
 
-	if pubName != "" && !noCDC {
-		// Check if publication exists
-		var alltables bool
-		if err := c.conn.QueryRow(ctx, "SELECT puballtables FROM pg_publication WHERE pubname=$1", pubName).Scan(&alltables); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("publication does not exist: %s", pubName)
-			}
-			return fmt.Errorf("error while checking for publication existence: %w", err)
-		}
-
-		if !alltables {
-			// Check if tables belong to publication
-			tableStr := strings.Join(tableArr, ",")
-
-			rows, err := c.conn.Query(
-				ctx,
-				fmt.Sprintf(`select schemaname,tablename
-				from (values %s) as input(schemaname,tablename)
-				where not exists (
-					select * from pg_publication_tables pub
-					where pubname=$1 and pub.schemaname=input.schemaname and pub.tablename=input.tablename
-				)`, tableStr),
-				pubName,
-			)
-			if err != nil {
-				return err
-			}
-			missing, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (common.QualifiedTable, error) {
-				var qt common.QualifiedTable
-				if err := row.Scan(&qt.Namespace, &qt.Table); err != nil {
-					return common.QualifiedTable{}, err
-				}
-				return qt, nil
-			})
-			if err != nil {
-				return err
-			}
-
-			if len(missing) != 0 {
-				return common.NewTablesNotInPublicationError(pubName, missing)
-			}
-		} else {
-			pgVersion, err := c.MajorVersion(ctx)
-			if err != nil {
-				return err
-			}
-			// FOR ALL TABLES EXCEPT was added in PG 19
-			if pgVersion >= shared.POSTGRES_19 {
-				attributes, err := pkg_pg.GetTableColumnAttributes(ctx, c.conn, int32(pgVersion), pubName, tableNames)
-				if err != nil {
-					return err
-				}
-				notInPublication := make(map[common.QualifiedTable]struct{})
-				for _, attribute := range attributes {
-					if !attribute.TableInPublication {
-						notInPublication[common.QualifiedTable{Namespace: attribute.Schema, Table: attribute.Table}] = struct{}{}
-					}
-				}
-				var excluded []common.QualifiedTable
-				for _, table := range tableNames {
-					if _, ok := notInPublication[*table]; ok {
-						excluded = append(excluded, *table)
-					}
-				}
-				if len(excluded) != 0 {
-					return common.NewTablesNotInPublicationError(pubName, excluded)
-				}
-			}
-		}
+	cfg := pkg_pg.SourceTablesConfig{
+		Tables: make([]pkg_pg.SourceTable, 0, len(tableNames)),
+		CDC:    !noCDC,
 	}
-
-	return nil
+	if !noCDC {
+		cfg.Publication = pubName
+	}
+	for idx, table := range tableNames {
+		cfg.Tables = append(cfg.Tables, pkg_pg.SourceTable{Table: *table, ExcludedColumns: tableMappings[idx].Exclude})
+	}
+	_, err = pkg_pg.ValidateSourceTables(ctx, c.conn, int32(pgVersion), cfg)
+	return err
 }
 
 func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, username string) error {
@@ -241,18 +148,6 @@ func (c *PostgresConnector) CheckReplicationConnectivity(ctx context.Context, en
 	return conn.Close(ctx)
 }
 
-func (c *PostgresConnector) CheckPublicationCreationPermissions(ctx context.Context, srcTableNames []string) error {
-	pubName := "_peerdb_tmp_test_publication_" + common.RandomString(5)
-	if err := c.CreatePublication(ctx, srcTableNames, pubName); err != nil {
-		return err
-	}
-
-	if _, err := c.conn.Exec(ctx, "DROP PUBLICATION "+pubName); err != nil {
-		return fmt.Errorf("failed to drop publication: %v", err)
-	}
-	return nil
-}
-
 func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) error {
 	noCDC := cfg.DoInitialSnapshot && cfg.InitialSnapshotOnly
 	if !noCDC {
@@ -277,21 +172,8 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		sourceTables = append(sourceTables, parsedTable)
 	}
 
-	pubName := cfg.PublicationName
-	// Check source tables before the publication, for better errors
-	if err := c.CheckSourceTables(ctx, sourceTables, cfg.TableMappings, pubName, noCDC); err != nil {
+	if err := c.CheckSourceTables(ctx, sourceTables, cfg.TableMappings, cfg.PublicationName, noCDC); err != nil {
 		return fmt.Errorf("provided source tables invalidated: %w", err)
-	}
-
-	if pubName == "" && !noCDC {
-		srcTableNames := make([]string, 0, len(sourceTables))
-		for _, srcTable := range sourceTables {
-			srcTableNames = append(srcTableNames, srcTable.String())
-		}
-
-		if err := c.CheckPublicationCreationPermissions(ctx, srcTableNames); err != nil {
-			return fmt.Errorf("invalid publication creation permissions: %w", err)
-		}
 	}
 
 	return nil

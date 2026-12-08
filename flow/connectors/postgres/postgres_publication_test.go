@@ -161,81 +161,57 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 
 	require.NoError(t, check("kept"))
 
-	err = check("kept", "Excluded", "excluded_parent", "excluded_child")
+	err = check("kept", "Excluded", "excluded_parent")
 	notInPub, ok := errors.AsType[*common.TablesNotInPublicationError](err)
 	require.True(t, ok, "expected TablesNotInPublicationError, got %v", err)
 	require.Equal(t, pubName, notInPub.Publication)
 	require.Equal(t, []common.QualifiedTable{
 		{Namespace: schema, Table: "Excluded"},
 		{Namespace: schema, Table: "excluded_parent"},
-		{Namespace: schema, Table: "excluded_child"},
 	}, notInPub.Tables)
+
+	excludedChild := common.QualifiedTable{Namespace: schema, Table: "excluded_child"}
+	require.Equal(t, &pkg_pg.SourceValidationError{Kind: pkg_pg.TableIsPartition, Table: excludedChild}, check("excluded_child"))
+	attributes, err := pkg_pg.GetTableColumnAttributes(ctx, connector.conn, int32(version), pubName,
+		[]*common.QualifiedTable{&excludedChild})
+	require.NoError(t, err)
+	require.Equal(t, []pkg_pg.TableColumnAttributes{{
+		Schema: schema, Table: "excluded_child", Column: "id", TablePersistence: "p",
+		ColumnInPublication: true, TableIsPartition: true,
+	}}, attributes)
 }
 
-func TestGetTableColumnAttributes(t *testing.T) {
+func TestCheckSourceTables(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	connector, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
 	require.NoError(t, err)
 	t.Cleanup(func() { connector.Close() })
-	version, err := connector.MajorVersion(ctx)
-	require.NoError(t, err)
 
 	schema := createSchema(t, connector.conn)
 	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`
-		CREATE TABLE %[1]s."Published" (id INT PRIMARY KEY, doubled INT GENERATED ALWAYS AS (id * 2) STORED);
-		CREATE TABLE %[1]s.unpublished (id INT);
-		ALTER TABLE %[1]s.unpublished REPLICA IDENTITY FULL;
-		CREATE UNLOGGED TABLE %[1]s.unlogged (id INT);
-		CREATE TABLE %[1]s.parent (id INT) PARTITION BY RANGE (id);
-		CREATE TABLE %[1]s.child PARTITION OF %[1]s.parent FOR VALUES FROM (0) TO (10)`, schema))
+		CREATE TABLE %[1]s.keyed (id INT PRIMARY KEY, name TEXT);
+		CREATE TABLE %[1]s.keyless (id INT)`, schema))
 	require.NoError(t, err)
-	pubName := "pub_attrs_" + strings.ToLower(common.RandomString(6))
+	pubName := "pub_check_" + strings.ToLower(common.RandomString(6))
 	createPublication(t, connector.conn, pubName)
-	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`ALTER PUBLICATION %s ADD TABLE %[2]s."Published", %[2]s.parent`, pubName, schema))
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf("ALTER PUBLICATION %s ADD TABLE %s.keyed", pubName, schema))
 	require.NoError(t, err)
 
-	tables := []*common.QualifiedTable{
-		{Namespace: schema, Table: "Published"},
-		{Namespace: schema, Table: "unpublished"},
-		{Namespace: schema, Table: "unlogged"},
-		{Namespace: schema, Table: "parent"},
-		{Namespace: schema, Table: "child"},
-		{Namespace: schema, Table: "missing"},
+	keyed := common.QualifiedTable{Namespace: schema, Table: "keyed"}
+	keyless := common.QualifiedTable{Namespace: schema, Table: "keyless"}
+	check := func(pubName string, noCDC bool, mapping *protos.TableMapping, table common.QualifiedTable) error {
+		return connector.CheckSourceTables(ctx, []*common.QualifiedTable{&table}, []*protos.TableMapping{mapping}, pubName, noCDC)
 	}
-	attributes, err := pkg_pg.GetTableColumnAttributes(ctx, connector.conn, int32(version), pubName, tables)
-	require.NoError(t, err)
-	require.Equal(t, []pkg_pg.TableColumnAttributes{
-		{
-			Schema: schema, Table: "Published", Column: "doubled", TablePersistence: "p",
-			IsGenerated: true, TableInPublication: true, ColumnInPublication: true,
-		},
-		{
-			Schema: schema, Table: "Published", Column: "id", TablePersistence: "p",
-			IsReplicaIdentity: true, TableInPublication: true, ColumnInPublication: true,
-		},
-		{
-			Schema: schema, Table: "child", Column: "id", TablePersistence: "p",
-			ColumnInPublication: true, TableIsPartition: true,
-		},
-		{
-			Schema: schema, Table: "parent", Column: "id", TablePersistence: "p",
-			TableInPublication: true, ColumnInPublication: true,
-		},
-		{
-			Schema: schema, Table: "unlogged", Column: "id", TablePersistence: "u",
-			ColumnInPublication: true,
-		},
-		{
-			Schema: schema, Table: "unpublished", Column: "id", TablePersistence: "p",
-			ColumnInPublication: true, TableHasReplicaIdentityFull: true,
-		},
-	}, attributes)
 
-	withoutPublication, err := pkg_pg.GetTableColumnAttributes(ctx, connector.conn, int32(version), "", tables[1:2])
-	require.NoError(t, err)
-	require.Equal(t, []pkg_pg.TableColumnAttributes{{
-		Schema: schema, Table: "unpublished", Column: "id", TablePersistence: "p",
-		TableInPublication: true, ColumnInPublication: true, TableHasReplicaIdentityFull: true,
-	}}, withoutPublication)
+	require.NoError(t, check(pubName, false, &protos.TableMapping{Exclude: []string{"name"}}, keyed))
+	require.Equal(t,
+		&pkg_pg.SourceValidationError{Kind: pkg_pg.ReplicaIdentityColumnExcluded, Table: keyed, Column: "id", Publication: pubName},
+		check(pubName, false, &protos.TableMapping{Exclude: []string{"id"}}, keyed))
+	require.Equal(t, common.NewTablesNotInPublicationError(pubName, []common.QualifiedTable{keyless}),
+		check(pubName, false, &protos.TableMapping{}, keyless))
+	require.Equal(t, &pkg_pg.SourceValidationError{Kind: pkg_pg.NoReplicaIdentity, Table: keyless},
+		check("", false, &protos.TableMapping{}, keyless))
+	// a mirror without CDC needs neither the publication nor a replica identity
+	require.NoError(t, check(pubName, true, &protos.TableMapping{}, keyless))
 }

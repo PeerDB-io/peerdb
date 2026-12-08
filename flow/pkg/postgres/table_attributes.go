@@ -35,6 +35,7 @@ type TableColumnAttributes struct {
 	TableHasReplicaIdentityFull bool
 	TableIsSystem               bool
 	TableIsPartition            bool
+	TableIsPartitioned          bool
 }
 
 // GetTableColumnAttributes returns one row per column of the given tables, ordered by schema, table and column.
@@ -69,7 +70,8 @@ func GetTableColumnAttributes(
 		chunkAttributes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (TableColumnAttributes, error) {
 			var a TableColumnAttributes
 			err := row.Scan(&a.Schema, &a.Table, &a.Column, &a.IsGenerated, &a.IsReplicaIdentity, &a.TableInPublication,
-				&a.ColumnInPublication, &a.TableHasReplicaIdentityFull, &a.TablePersistence, &a.TableIsSystem, &a.TableIsPartition)
+				&a.ColumnInPublication, &a.TableHasReplicaIdentityFull, &a.TablePersistence, &a.TableIsSystem, &a.TableIsPartition,
+				&a.TableIsPartitioned)
 			return a, err
 		})
 		if err != nil {
@@ -131,7 +133,8 @@ func tableColumnAttributesQuery(serverVersion int32, hasPublication bool) string
 		(t.relreplident = 'f'),
 		t.relpersistence::text,
 		(t.oid < %d),
-		t.relispartition
+		t.relispartition,
+		(t.relkind = 'p')
 		FROM table_list tl
 		JOIN pg_namespace n ON n.nspname = tl.schema_name
 		JOIN pg_class     t ON t.relname = tl.table_name AND t.relnamespace = n.oid
