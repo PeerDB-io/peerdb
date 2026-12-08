@@ -217,6 +217,25 @@ var applyCases = []applyCase{
 		raw:    []string{`1|{"id":"1","v":"a1"}|{}|`, `3|{}|{}|`, `0|{"id":"2","v":"b2"}|{}|`},
 		expect: "1:a 2:b2", deleted: "1:true:true 2:false:true",
 	},
+	// replica identity full without a key: deleting the row that has a NULL leaves the identical one with 0,
+	// as NULL never equals NULL in a match on every column
+	{
+		table: "fnd", ddl: "create table fnd(id int, v text, n int); alter table fnd replica identity full; insert into fnd values (4,'a',null),(4,'a',0)",
+		full: true, noKeys: true, cols: [][2]string{{"id", "int4"}, {"v", "text"}, {"n", "int4"}},
+		raw:    []string{`2|{"id":"4","v":"a","n":null}|{"id":"4","v":"a","n":null}|`},
+		expect: "4:a:0",
+	},
+	// replica identity full without a key, with jsonb: an update then a delete of the updated row leaves nothing,
+	// where a match on the new row would leave the old one behind
+	{
+		table: "fjb", ddl: `create table fjb(id int, v text, j jsonb); alter table fjb replica identity full; insert into fjb values (1,'a','{"k": 1}')`,
+		full: true, noKeys: true, cols: [][2]string{{"id", "int4"}, {"v", "text"}, {"j", "jsonb"}},
+		raw: []string{
+			`1|{"id":"1","v":"b","j":"{\"k\": 1}"}|{"id":"1","v":"a","j":"{\"k\": 1}"}|`,
+			`2|{"id":"1","v":"b","j":"{\"k\": 1}"}|{"id":"1","v":"b","j":"{\"k\": 1}"}|`,
+		},
+		expect: "",
+	},
 	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
 	// and an insert then update whose TOAST value the pull side backfilled from the insert
 	{
