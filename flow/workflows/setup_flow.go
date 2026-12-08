@@ -277,7 +277,7 @@ func (s *SetupFlowExecution) runPgDumpSchema(
 	return ran, nil
 }
 
-// isTableAdditionChild reports whether this SetupFlow was launched as part of a
+// isTableAdditionChild reports whether this workflow was launched as part of a
 // table-addition child CDC flow. Such workflows are spawned with a parent
 // workflow ID prefixed by additionalTablesCDCFlowPrefix.
 func isTableAdditionChild(ctx workflow.Context) bool {
