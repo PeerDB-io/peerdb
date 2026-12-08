@@ -47,6 +47,37 @@ func createTableInPublication(t *testing.T, conn *pgx.Conn, schema, table, pubNa
 	require.NoError(t, err)
 }
 
+func TestCreateAndCleanupPublicationQuotedName(t *testing.T) {
+	t.Parallel()
+	connector, err := NewPostgresConnector(t.Context(), nil, internal.GetCatalogPostgresConfigFromEnv(t.Context()))
+	require.NoError(t, err)
+	t.Cleanup(func() { connector.Close() })
+
+	schema := createSchema(t, connector.conn)
+	_, err = connector.conn.Exec(t.Context(), fmt.Sprintf("CREATE TABLE %s.t (id INT PRIMARY KEY)", schema))
+	require.NoError(t, err)
+
+	flowJobName := `Quoted_'"_` + strings.ToLower(common.RandomString(6))
+	pubName := GetDefaultPublicationName(flowJobName)
+	t.Cleanup(func() {
+		_, _ = connector.conn.Exec(t.Context(), "DROP PUBLICATION IF EXISTS "+common.QuoteIdentifier(pubName))
+	})
+
+	require.NoError(t, connector.CreatePublication(t.Context(), []string{schema + ".t"}, pubName))
+	rows, err := connector.conn.Query(t.Context(),
+		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", pubName)
+	require.NoError(t, err)
+	tables, err := pgx.CollectRows[string](rows, pgx.RowTo)
+	require.NoError(t, err)
+	require.Equal(t, []string{schema + ".t"}, tables)
+
+	require.NoError(t, connector.PullFlowCleanup(t.Context(), flowJobName))
+	var exists bool
+	require.NoError(t, connector.conn.QueryRow(t.Context(),
+		"SELECT EXISTS(SELECT 1 FROM pg_publication WHERE pubname=$1)", pubName).Scan(&exists))
+	require.False(t, exists)
+}
+
 func TestRemoveTablesFromPublication(t *testing.T) {
 	t.Parallel()
 	connector, err := NewPostgresConnector(t.Context(), nil, internal.GetCatalogPostgresConfigFromEnv(t.Context()))

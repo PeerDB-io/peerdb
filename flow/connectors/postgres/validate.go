@@ -228,7 +228,7 @@ func (c *PostgresConnector) CheckPublicationCreationPermissions(ctx context.Cont
 		return err
 	}
 
-	if _, err := c.conn.Exec(ctx, "DROP PUBLICATION "+pubName); err != nil {
+	if _, err := c.conn.Exec(ctx, "DROP PUBLICATION "+common.QuoteIdentifier(pubName)); err != nil {
 		return fmt.Errorf("failed to drop publication: %v", err)
 	}
 	return nil

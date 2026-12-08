@@ -557,7 +557,8 @@ func (c *PostgresConnector) CreatePublication(
 		pubViaRootString = " WITH(publish_via_partition_root=true)"
 	}
 	// Create the publication to help filter changes only for the given tables
-	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s", publication, tableNameString, pubViaRootString)
+	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s",
+		common.QuoteIdentifier(publication), tableNameString, pubViaRootString)
 	if _, err = c.execWithLogging(ctx, stmt); err != nil {
 		c.logger.Warn("error creating publication", slog.String("publication", publication), slog.Any("error", err))
 		return fmt.Errorf("error creating publication %s: %w", publication, err)
