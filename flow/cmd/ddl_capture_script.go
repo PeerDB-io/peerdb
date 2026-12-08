@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
 	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
 
 // GetPostgresDDLCaptureScript returns the psql script to run on a Postgres source before creating
@@ -48,6 +50,32 @@ func (h *FlowRequestHandler) GetPostgresDDLCaptureScript(
 	}
 	res.InstalledVersion = &installed
 	return res, nil
+}
+
+// CheckPostgresDDLCapture reports whether mirrors from a Postgres peer, saved or not, can replicate
+// DDL: whether the capture script ran for the peer's user at this PeerDB's version. It is the check
+// mirror setup makes before creating the replication slot.
+func (h *FlowRequestHandler) CheckPostgresDDLCapture(
+	ctx context.Context,
+	req *protos.PostgresDDLCaptureCheckRequest,
+) (*protos.PostgresDDLCaptureCheckResponse, APIError) {
+	if req.Peer.GetPostgresConfig() == nil {
+		return nil, NewInvalidArgumentApiError(errors.New("a Postgres peer is required"))
+	}
+
+	conn, connClose, err := connectors.GetAs[*connpostgres.PostgresConnector](ctx, nil, req.Peer)
+	if err != nil {
+		return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to connect to the source: %w", err))
+	}
+	defer connClose(ctx)
+
+	if err := ddl.CheckCapture(ctx, conn.Conn(), req.SourceTables); err != nil {
+		if ddlErr, ok := errors.AsType[*exceptions.DDLReplicationError](err); ok {
+			return &protos.PostgresDDLCaptureCheckResponse{Message: ddlErr.Message, Version: ddl.Version}, nil
+		}
+		return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to check DDL capture on the source: %w", err))
+	}
+	return &protos.PostgresDDLCaptureCheckResponse{Ready: true, Version: ddl.Version}, nil
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./=:@%+-]+$`)
