@@ -38,6 +38,7 @@ type ddlMirror struct {
 // newDDLMirror runs setup on a fresh source (S. stands for the test's schema), mirrors tables to a
 // fresh destination with DDL replication on, and waits for the initial load.
 func (s PeerFlowE2ETestSuitePG) newDDLMirror(name string, setup []string, tables ...string) *ddlMirror {
+	skipIfPgDumpOlderThanServer(s)
 	ctx := s.t.Context()
 	src, srcPeerName, schema := setupDedicatedPgDumpSource(s.t, s.suffix+"_"+name)
 	m := &ddlMirror{t: s.t, src: src, srcConnStr: src.Config().ConnString(), schema: schema, tables: tables}
