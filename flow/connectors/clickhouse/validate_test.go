@@ -75,6 +75,7 @@ func TestNullableMismatchColumns(t *testing.T) {
 	require.Empty(t, nullableMismatchColumns(srcSchema(true), dstSchema, noSettings))
 	require.Empty(t, nullableMismatchColumns(srcSchema(false), nil, noSettings))
 
+	// a type override that is not Nullable is extracted as is, so source NULLs become default values
 	withSettings := &protos.TableMapping{Columns: []*protos.ColumnSetting{
 		{SourceName: "points", NullableEnabled: true},
 		{SourceName: "owner", DestinationName: "owner_name"},
@@ -83,4 +84,14 @@ func TestNullableMismatchColumns(t *testing.T) {
 	renamed := append(slices.Clone(dstSchema[:5]), chvalidate.ClickHouseColumn{Name: "owner_name", Type: "Nullable(String)"})
 	renamed[3].Type = "Nullable(String)"
 	require.Equal(t, []string{"state", "started", "owner_name"}, nullableMismatchColumns(srcSchema(false), renamed, withSettings))
+
+	// type overrides that keep NULL: Nullable types, and date and time types parsed with ...OrNull functions
+	keepNull := &protos.TableMapping{Columns: []*protos.ColumnSetting{
+		{SourceName: "points", DestinationType: "Nullable(Decimal(76, 38))"},
+		{SourceName: "state", DestinationType: "LowCardinality(Nullable(String))"},
+		{SourceName: "started", DestinationType: "DateTime64(6)"},
+		{SourceName: "owner", DestinationName: "owner_name", DestinationType: "Date32"},
+	}}
+	nullableOwner := append(slices.Clone(dstSchema[:5]), chvalidate.ClickHouseColumn{Name: "owner_name", Type: "Nullable(Date32)"})
+	require.Empty(t, nullableMismatchColumns(srcSchema(false), nullableOwner, keepNull))
 }

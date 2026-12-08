@@ -193,6 +193,9 @@ func nullableMismatchColumns(
 	dstSchema []chvalidate.ClickHouseColumn,
 	tableMapping *protos.TableMapping,
 ) []string {
+	isNullable := func(clickHouseType string) bool {
+		return strings.HasPrefix(clickHouseType, "Nullable(") || strings.HasPrefix(clickHouseType, "LowCardinality(Nullable(")
+	}
 	var columns []string
 	for _, srcField := range srcSchema.Columns {
 		if !srcField.Nullable {
@@ -202,22 +205,21 @@ func nullableMismatchColumns(
 		if srcSchema.NullableEnabled || colSetting.GetNullableEnabled() {
 			continue
 		}
-		if colSetting.GetDestinationType() == "" {
-			//nolint:exhaustive // only the kinds that normalize with ...OrNull parsers, which keep NULL
+		// with NULL preservation disabled an explicit destination type is the type normalization extracts,
+		// and the date and time types are parsed with ...OrNull functions that keep NULL
+		switch destinationType := colSetting.GetDestinationType(); {
+		case destinationType == "":
+			//nolint:exhaustive // only the kinds that normalize to a date or time type
 			switch types.QValueKind(srcField.Type) {
 			case types.QValueKindTimestamp, types.QValueKindTimestampTZ, types.QValueKindDate,
 				types.QValueKindTime, types.QValueKindTimeTZ:
 				continue
 			}
+		case isNullable(destinationType), slices.Contains([]string{"DateTime64(6)", "Date32", "Time64(6)"}, destinationType):
+			continue
 		}
-		dstColName := resolveDestinationColumnName(srcField.Name, tableMapping.GetColumns())
-		for _, dstField := range dstSchema {
-			if dstField.Name == dstColName {
-				if strings.HasPrefix(dstField.Type, "Nullable(") || strings.HasPrefix(dstField.Type, "LowCardinality(Nullable(") {
-					columns = append(columns, dstColName)
-				}
-				break
-			}
+		if dstField, ok := findDestinationColumn(srcField.Name, dstSchema, tableMapping.GetColumns()); ok && isNullable(dstField.Type) {
+			columns = append(columns, dstField.Name)
 		}
 	}
 	return columns
