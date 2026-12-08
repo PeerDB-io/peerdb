@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
@@ -286,7 +285,7 @@ func (c *PostgresConnector) getGeneratedColumns(ctx context.Context, relID uint3
 		default:
 			return fmt.Errorf("column %s of table %v has unknown attgenerated %q", name, relID, attgenerated)
 		}
-		generated[name] = generatedColumn{kind: kind, expr: expr, references: slices.Clone(references)}
+		generated[name] = generatedColumn{kind: kind, expr: expr, references: references}
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("error reading generated columns for table %v: %w", relID, err)

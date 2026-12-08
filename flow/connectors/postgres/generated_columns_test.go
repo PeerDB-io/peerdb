@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -21,12 +22,12 @@ func readGenerationExprs(t *testing.T, c *PostgresConnector, table string) map[s
 		WHERE a.attrelid = $1::regclass AND a.attgenerated <> ''`, table)
 	require.NoError(t, err)
 	got := make(map[string][2]string)
-	for rows.Next() {
-		var name, kind, expr string
-		require.NoError(t, rows.Scan(&name, &kind, &expr))
+	var name, kind, expr string
+	_, err = pgx.ForEachRow(rows, []any{&name, &kind, &expr}, func() error {
 		got[name] = [2]string{kind, expr}
-	}
-	require.NoError(t, rows.Err())
+		return nil
+	})
+	require.NoError(t, err)
 	return got
 }
 
