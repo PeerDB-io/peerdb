@@ -822,6 +822,7 @@ func handlePaused(
 	selector.AddReceive(ctx.Done(), func(_ workflow.ReceiveChannel, _ bool) {})
 	flowSignalChan.AddToSelector(selector, func(val model.CDCFlowSignal, _ bool) {
 		state.ActiveSignal = model.FlowSignalHandler(state.ActiveSignal, val, logger)
+		// a pause signal while draining cancels the drain and pauses the mirror
 		if val == model.PauseSignal && state.CurrentFlowStatus == protos.FlowStatus_STATUS_DRAINING {
 			state.UpdateStatus(ctx, logger, protos.FlowStatus_STATUS_PAUSING)
 		}
