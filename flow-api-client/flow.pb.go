@@ -6251,9 +6251,9 @@ const file_flow_proto_rawDesc = "" +
 	"\x12replication_method\x18\x01 \x01(\x0e2&.peerdb_flow.BigQueryReplicationMethodR\x11replicationMethod\x128\n" +
 	"\tquery_cdc\x18\x02 \x01(\v2\x1b.peerdb_flow.QueryCdcConfigR\bqueryCdc\"8\n" +
 	"\x11PostgresCdcConfig\x12#\n" +
-	"\rreplicate_ddl\x18\x01 \x01(\bR\freplicateDdl\"\x9d\f\n" +
-	"\x15FlowConnectionConfigs\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12@\n" +
+	"\rreplicate_ddl\x18\x01 \x01(\bR\freplicateDdl\"\xac\f\n" +
+	"\x15FlowConnectionConfigs\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12@\n" +
 	"\x0etable_mappings\x18\x04 \x03(\v2\x19.peerdb_flow.TableMappingR\rtableMappings\x12$\n" +
 	"\x0emax_batch_size\x18\x05 \x01(\rR\fmaxBatchSize\x120\n" +
 	"\x14idle_timeout_seconds\x18\x06 \x01(\x04R\x12idleTimeoutSeconds\x12(\n" +
@@ -6489,10 +6489,10 @@ const file_flow_proto_rawDesc = "" +
 	"\rQRepWriteMode\x129\n" +
 	"\n" +
 	"write_type\x18\x01 \x01(\x0e2\x1a.peerdb_flow.QRepWriteTypeR\twriteType\x12,\n" +
-	"\x12upsert_key_columns\x18\x02 \x03(\tR\x10upsertKeyColumns\"\xd9\v\n" +
+	"\x12upsert_key_columns\x18\x02 \x03(\tR\x10upsertKeyColumns\"\xe8\v\n" +
 	"\n" +
-	"QRepConfig\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12@\n" +
+	"QRepConfig\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12@\n" +
 	"\x1cdestination_table_identifier\x18\x04 \x01(\tR\x1adestinationTableIdentifier\x12\x14\n" +
 	"\x05query\x18\x05 \x01(\tR\x05query\x12'\n" +
 	"\x0fwatermark_table\x18\x06 \x01(\tR\x0ewatermarkTable\x12)\n" +

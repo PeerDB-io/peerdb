@@ -7010,18 +7010,18 @@ const file_route_proto_rawDesc = "" +
 	"\x11CreatePeerRequest\x12&\n" +
 	"\x04peer\x18\x01 \x01(\v2\x12.peerdb_peers.PeerR\x04peer\x12!\n" +
 	"\fallow_update\x18\x02 \x01(\bR\vallowUpdate\x12-\n" +
-	"\x12disable_validation\x18\x03 \x01(\bR\x11disableValidation\".\n" +
-	"\x0fDropPeerRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\"\x12\n" +
+	"\x12disable_validation\x18\x03 \x01(\bR\x11disableValidation\"=\n" +
+	"\x0fDropPeerRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\"\x12\n" +
 	"\x10DropPeerResponse\"j\n" +
 	"\x14ValidatePeerResponse\x128\n" +
 	"\x06status\x18\x01 \x01(\x0e2 .peerdb_route.ValidatePeerStatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"f\n" +
 	"\x12CreatePeerResponse\x126\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x1e.peerdb_route.CreatePeerStatusR\x06status\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xc6\x01\n" +
-	"\x13MirrorStatusRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12*\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xd5\x01\n" +
+	"\x13MirrorStatusRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12*\n" +
 	"\x11include_flow_info\x18\x02 \x01(\bR\x0fincludeFlowInfo\x12'\n" +
 	"\x0fexclude_batches\x18\x03 \x01(\bR\x0eexcludeBatches\x126\n" +
 	"\x17exclude_snapshot_status\x18\x04 \x01(\bR\x15excludeSnapshotStatus\"\xf3\x01\n" +
@@ -7054,9 +7054,9 @@ const file_route_proto_rawDesc = "" +
 	"\x11CDCTableRowCounts\x12\x1d\n" +
 	"\n" +
 	"table_name\x18\x01 \x01(\tR\ttableName\x122\n" +
-	"\x06counts\x18\x02 \x01(\v2\x1a.peerdb_route.CDCRowCountsR\x06counts\"@\n" +
-	"\x1aCDCTableTotalCountsRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\"\x9a\x01\n" +
+	"\x06counts\x18\x02 \x01(\v2\x1a.peerdb_route.CDCRowCountsR\x06counts\"O\n" +
+	"\x1aCDCTableTotalCountsRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\"\x9a\x01\n" +
 	"\x1bCDCTableTotalCountsResponse\x129\n" +
 	"\n" +
 	"total_data\x18\x01 \x01(\v2\x1a.peerdb_route.CDCRowCountsR\ttotalData\x12@\n" +
@@ -7074,13 +7074,13 @@ const file_route_proto_rawDesc = "" +
 	"\rinserts_count\x18\b \x01(\x03R\finsertsCount\x12#\n" +
 	"\rupdates_count\x18\t \x01(\x03R\fupdatesCount\x12#\n" +
 	"\rdeletes_count\x18\n" +
-	" \x01(\x03R\fdeletesCount\"H\n" +
-	"\"GetQueryCDCReplicationStateRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\"e\n" +
+	" \x01(\x03R\fdeletesCount\"W\n" +
+	"\"GetQueryCDCReplicationStateRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\"e\n" +
 	"#GetQueryCDCReplicationStateResponse\x12>\n" +
-	"\x06tables\x18\x01 \x03(\v2&.peerdb_route.QueryCDCReplicationStateR\x06tables\"\x97\x01\n" +
-	"\x1eTotalRowsSyncedByMirrorRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12\x1f\n" +
+	"\x06tables\x18\x01 \x03(\v2&.peerdb_route.QueryCDCReplicationStateR\x06tables\"\xa6\x01\n" +
+	"\x1eTotalRowsSyncedByMirrorRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12\x1f\n" +
 	"\vexclude_cdc\x18\x02 \x01(\bR\n" +
 	"excludeCdc\x120\n" +
 	"\x14exclude_initial_load\x18\x03 \x01(\bR\x12excludeInitialLoad\"\x9d\x01\n" +
@@ -7089,9 +7089,9 @@ const file_route_proto_rawDesc = "" +
 	"\x15totalCountInitialLoad\x18\x02 \x01(\x03R\x15totalCountInitialLoad\x12\x1e\n" +
 	"\n" +
 	"totalCount\x18\x03 \x01(\x03R\n" +
-	"totalCount\"Z\n" +
-	"\x0fRowCountRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12#\n" +
+	"totalCount\"i\n" +
+	"\x0fRowCountRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12#\n" +
 	"\rsource_tables\x18\x02 \x03(\tR\fsourceTables\"\xa1\x02\n" +
 	"\rTableRowCount\x12!\n" +
 	"\fsource_table\x18\x01 \x01(\tR\vsourceTable\x12+\n" +
@@ -7105,9 +7105,9 @@ const file_route_proto_rawDesc = "" +
 	"\x13PeerSchemasResponse\x12\x18\n" +
 	"\aschemas\x18\x01 \x03(\tR\aschemas\"G\n" +
 	"\x18PeerPublicationsResponse\x12+\n" +
-	"\x11publication_names\x18\x01 \x03(\tR\x10publicationNames\"t\n" +
-	"\x13SchemaTablesRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\x12\x1f\n" +
+	"\x11publication_names\x18\x01 \x03(\tR\x10publicationNames\"\x83\x01\n" +
+	"\x13SchemaTablesRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\x12\x1f\n" +
 	"\vschema_name\x18\x02 \x01(\tR\n" +
 	"schemaName\x12\x1f\n" +
 	"\vcdc_enabled\x18\x03 \x01(\bR\n" +
@@ -7127,9 +7127,9 @@ const file_route_proto_rawDesc = "" +
 	"isUnlogged\x12K\n" +
 	"#has_primary_key_or_replica_identity\x18\x06 \x01(\bR\x1ehasPrimaryKeyOrReplicaIdentity\"+\n" +
 	"\x11AllTablesResponse\x12\x16\n" +
-	"\x06tables\x18\x01 \x03(\tR\x06tables\"r\n" +
-	"\x13TableColumnsRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\x12\x1f\n" +
+	"\x06tables\x18\x01 \x03(\tR\x06tables\"\x81\x01\n" +
+	"\x13TableColumnsRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\x12\x1f\n" +
 	"\vschema_name\x18\x02 \x01(\tR\n" +
 	"schemaName\x12\x1d\n" +
 	"\n" +
@@ -7149,13 +7149,13 @@ const file_route_proto_rawDesc = "" +
 	"\x05qkind\x18\x01 \x01(\tR\x05qkind\x12+\n" +
 	"\x11destination_types\x18\x02 \x03(\tR\x10destinationTypes\"f\n" +
 	"\x1dColumnsTypeConversionResponse\x12E\n" +
-	"\vconversions\x18\x01 \x03(\v2#.peerdb_route.ColumnsTypeConversionR\vconversions\"\x92\x01\n" +
-	"\x1fPostgresPeerActivityInfoRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\x12.\n" +
+	"\vconversions\x18\x01 \x03(\v2#.peerdb_route.ColumnsTypeConversionR\vconversions\"\xa1\x01\n" +
+	"\x1fPostgresPeerActivityInfoRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\x12.\n" +
 	"\x13peerdb_managed_only\x18\x02 \x01(\bR\x11peerdbManagedOnly\x12\"\n" +
-	"\rflow_job_name\x18\x03 \x01(\tR\vflowJobName\".\n" +
-	"\x0fPeerInfoRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\"T\n" +
+	"\rflow_job_name\x18\x03 \x01(\tR\vflowJobName\"=\n" +
+	"\x0fPeerInfoRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\"T\n" +
 	"\x10PeerInfoResponse\x12&\n" +
 	"\x04peer\x18\x01 \x01(\v2\x12.peerdb_peers.PeerR\x04peer\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\"/\n" +
@@ -7211,9 +7211,9 @@ const file_route_proto_rawDesc = "" +
 	"\bredo_lSN\x18\x03 \x01(\tR\aredoLSN\x12\x1f\n" +
 	"\vrestart_lSN\x18\x04 \x01(\tR\n" +
 	"restartLSN\x12#\n" +
-	"\rconfirmed_lSN\x18\x05 \x01(\tR\fconfirmedLSN\"s\n" +
-	"\x18GetSlotLagHistoryRequest\x12\x1b\n" +
-	"\tpeer_name\x18\x01 \x01(\tR\bpeerName\x12\x1b\n" +
+	"\rconfirmed_lSN\x18\x05 \x01(\tR\fconfirmedLSN\"\x82\x01\n" +
+	"\x18GetSlotLagHistoryRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\x12\x1b\n" +
 	"\tslot_name\x18\x02 \x01(\tR\bslotName\x12\x1d\n" +
 	"\n" +
 	"time_since\x18\x03 \x01(\tR\ttimeSince\"K\n" +
@@ -7270,13 +7270,13 @@ const file_route_proto_rawDesc = "" +
 	"\x12current_flow_state\x18\x05 \x01(\x0e2\x17.peerdb_flow.FlowStatusR\x10currentFlowState\x129\n" +
 	"\n" +
 	"created_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAtB\b\n" +
-	"\x06status\"I\n" +
-	"\x19InitialLoadSummaryRequest\x12,\n" +
-	"\x12parent_mirror_name\x18\x01 \x01(\tR\x10parentMirrorName\"e\n" +
+	"\x06status\"X\n" +
+	"\x19InitialLoadSummaryRequest\x12;\n" +
+	"\x12parent_mirror_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\x10parentMirrorName\"e\n" +
 	"\x1aInitialLoadSummaryResponse\x12G\n" +
-	"\x0etableSummaries\x18\x01 \x03(\v2\x1f.peerdb_route.CloneTableSummaryR\x0etableSummaries\"\xa6\x01\n" +
-	"\x14GetCDCBatchesRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12\x14\n" +
+	"\x0etableSummaries\x18\x01 \x03(\v2\x1f.peerdb_route.CloneTableSummaryR\x0etableSummaries\"\xb5\x01\n" +
+	"\x14GetCDCBatchesRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12\x1c\n" +
 	"\tascending\x18\x03 \x01(\bR\tascending\x12\x1b\n" +
 	"\tbefore_id\x18\x04 \x01(\x03R\bbeforeId\x12\x19\n" +
@@ -7285,9 +7285,9 @@ const file_route_proto_rawDesc = "" +
 	"\vcdc_batches\x18\x01 \x03(\v2\x16.peerdb_route.CDCBatchR\n" +
 	"cdcBatches\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x12\n" +
-	"\x04page\x18\x03 \x01(\x05R\x04page\"\xa7\x01\n" +
-	"\fGraphRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12F\n" +
+	"\x04page\x18\x03 \x01(\x05R\x04page\"\xb6\x01\n" +
+	"\fGraphRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12F\n" +
 	"\x0eaggregate_type\x18\x02 \x01(\x0e2\x1f.peerdb_route.TimeAggregateTypeR\raggregateType\x12+\n" +
 	"\x04mode\x18\x03 \x01(\x0e2\x17.peerdb_route.GraphModeR\x04mode\";\n" +
 	"\x11GraphResponseItem\x12\x12\n" +
@@ -7314,9 +7314,9 @@ const file_route_proto_rawDesc = "" +
 	"\n" +
 	"error_type\x18\x03 \x01(\tR\terrorType\x12'\n" +
 	"\x0ferror_timestamp\x18\x04 \x01(\x01R\x0eerrorTimestamp\x12\x0e\n" +
-	"\x02id\x18\x05 \x01(\x05R\x02id\"\xbf\x01\n" +
-	"\x15ListMirrorLogsRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12\x14\n" +
+	"\x02id\x18\x05 \x01(\x05R\x02id\"\xce\x01\n" +
+	"\x15ListMirrorLogsRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x12\n" +
 	"\x04page\x18\x03 \x01(\x05R\x04page\x12 \n" +
 	"\fnum_per_page\x18\x04 \x01(\x05R\n" +
@@ -7349,9 +7349,9 @@ const file_route_proto_rawDesc = "" +
 	"\amirrors\x18\x01 \x03(\v2\x1d.peerdb_route.ListMirrorsItemR\amirrors\"\x18\n" +
 	"\x16ListMirrorNamesRequest\"/\n" +
 	"\x17ListMirrorNamesResponse\x12\x14\n" +
-	"\x05names\x18\x01 \x03(\tR\x05names\"\xd0\x02\n" +
-	"\x16FlowStateChangeRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12I\n" +
+	"\x05names\x18\x01 \x03(\tR\x05names\"\xdf\x02\n" +
+	"\x16FlowStateChangeRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12I\n" +
 	"\x14requested_flow_state\x18\x02 \x01(\x0e2\x17.peerdb_flow.FlowStatusR\x12requestedFlowState\x12P\n" +
 	"\x12flow_config_update\x18\x05 \x01(\v2\x1d.peerdb_flow.FlowConfigUpdateH\x00R\x10flowConfigUpdate\x88\x01\x01\x12*\n" +
 	"\x11drop_mirror_stats\x18\x06 \x01(\bR\x0fdropMirrorStats\x122\n" +
@@ -7395,31 +7395,31 @@ const file_route_proto_rawDesc = "" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"1\n" +
 	"\aFlowTag\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"h\n" +
-	"\x1eCreateOrReplaceFlowTagsRequest\x12\x1b\n" +
-	"\tflow_name\x18\x01 \x01(\tR\bflowName\x12)\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"w\n" +
+	"\x1eCreateOrReplaceFlowTagsRequest\x12*\n" +
+	"\tflow_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\bflowName\x12)\n" +
 	"\x04tags\x18\x02 \x03(\v2\x15.peerdb_route.FlowTagR\x04tags\">\n" +
 	"\x1fCreateOrReplaceFlowTagsResponse\x12\x1b\n" +
-	"\tflow_name\x18\x01 \x01(\tR\bflowName\"1\n" +
-	"\x12GetFlowTagsRequest\x12\x1b\n" +
-	"\tflow_name\x18\x01 \x01(\tR\bflowName\"]\n" +
+	"\tflow_name\x18\x01 \x01(\tR\bflowName\"@\n" +
+	"\x12GetFlowTagsRequest\x12*\n" +
+	"\tflow_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\bflowName\"]\n" +
 	"\x13GetFlowTagsResponse\x12\x1b\n" +
 	"\tflow_name\x18\x01 \x01(\tR\bflowName\x12)\n" +
-	"\x04tags\x18\x02 \x03(\v2\x15.peerdb_route.FlowTagR\x04tags\"\x93\x02\n" +
-	"\x18CancelTableAdditionInput\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12[\n" +
+	"\x04tags\x18\x02 \x03(\v2\x15.peerdb_route.FlowTagR\x04tags\"\xa2\x02\n" +
+	"\x18CancelTableAdditionInput\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12[\n" +
 	"\x1ccurrently_replicating_tables\x18\x02 \x03(\v2\x19.peerdb_flow.TableMappingR\x1acurrentlyReplicatingTables\x12'\n" +
 	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\x12M\n" +
 	"$assume_table_removal_will_not_happen\x18\x04 \x01(\bR\x1fassumeTableRemovalWillNotHappen\"\xad\x01\n" +
 	"\x19CancelTableAdditionOutput\x12\"\n" +
 	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\x12U\n" +
 	"\x19tables_after_cancellation\x18\x02 \x03(\v2\x19.peerdb_flow.TableMappingR\x17tablesAfterCancellation\x12\x15\n" +
-	"\x06run_id\x18\x03 \x01(\tR\x05runId\">\n" +
-	"\x18CancelTableResyncRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\"\x1b\n" +
-	"\x19CancelTableResyncResponse\"A\n" +
-	"\x1bResetMirrorSequencesRequest\x12\"\n" +
-	"\rflow_job_name\x18\x01 \x01(\tR\vflowJobName\"S\n" +
+	"\x06run_id\x18\x03 \x01(\tR\x05runId\"M\n" +
+	"\x18CancelTableResyncRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\"\x1b\n" +
+	"\x19CancelTableResyncResponse\"P\n" +
+	"\x1bResetMirrorSequencesRequest\x121\n" +
+	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\"S\n" +
 	"\x1cResetMirrorSequencesResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12#\n" +
 	"\rerror_message\x18\x02 \x01(\tR\ferrorMessage*B\n" +

@@ -2948,12 +2948,25 @@ var file_peers_proto_extTypes = []protoimpl.ExtensionInfo{
 		Tag:           "varint,16551842,opt,name=peerdb_redacted",
 		Filename:      "peers.proto",
 	},
+	{
+		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
+		ExtensionType: (*string)(nil),
+		Field:         16551843,
+		Name:          "peerdb_peers.peerdb_log_key",
+		Tag:           "bytes,16551843,opt,name=peerdb_log_key",
+		Filename:      "peers.proto",
+	},
 }
 
 // Extension fields to descriptorpb.FieldOptions.
 var (
 	// optional bool peerdb_redacted = 16551842;
 	E_PeerdbRedacted = &file_peers_proto_extTypes[0]
+	// Request field logged by the API request logging middleware under this attribute key.
+	// Fields of nested messages are picked up too.
+	//
+	// optional string peerdb_log_key = 16551843;
+	E_PeerdbLogKey = &file_peers_proto_extTypes[1]
 )
 
 var File_peers_proto protoreflect.FileDescriptor
@@ -3224,9 +3237,9 @@ const file_peers_proto_rawDesc = "" +
 	"\t_usernameB\v\n" +
 	"\t_passwordB\n" +
 	"\n" +
-	"\b_api_key\"\x84\b\n" +
-	"\x04Peer\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12(\n" +
+	"\b_api_key\"\x93\b\n" +
+	"\x04Peer\x12!\n" +
+	"\x04name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\x04name\x12(\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x14.peerdb_peers.DBTypeR\x04type\x12J\n" +
 	"\x10snowflake_config\x18\x03 \x01(\v2\x1d.peerdb_peers.SnowflakeConfigH\x00R\x0fsnowflakeConfig\x12G\n" +
 	"\x0fbigquery_config\x18\x04 \x01(\v2\x1c.peerdb_peers.BigqueryConfigH\x00R\x0ebigqueryConfig\x12>\n" +
@@ -3320,7 +3333,8 @@ const file_peers_proto_rawDesc = "" +
 	"\x12\x15\n" +
 	"\x11COCKROACHDB_CLOUD\x10\v\x12\x1a\n" +
 	"\x16COCKROACHDB_SERVERLESS\x10\f:L\n" +
-	"\x0fpeerdb_redacted\x12\x1d.google.protobuf.FieldOptions\x18\xa2\x9f\xf2\a \x01(\bR\x0epeerdbRedacted\x88\x01\x01B|\n" +
+	"\x0fpeerdb_redacted\x12\x1d.google.protobuf.FieldOptions\x18\xa2\x9f\xf2\a \x01(\bR\x0epeerdbRedacted\x88\x01\x01:I\n" +
+	"\x0epeerdb_log_key\x12\x1d.google.protobuf.FieldOptions\x18\xa3\x9f\xf2\a \x01(\tR\fpeerdbLogKey\x88\x01\x01B|\n" +
 	"\x10com.peerdb_peersB\n" +
 	"PeersProtoP\x01Z\x10generated/protos\xa2\x02\x03PXX\xaa\x02\vPeerdbPeers\xca\x02\vPeerdbPeers\xe2\x02\x17PeerdbPeers\\GPBMetadata\xea\x02\vPeerdbPeersb\x06proto3"
 
@@ -3414,10 +3428,11 @@ var file_peers_proto_depIdxs = []int32{
 	22, // 36: peerdb_peers.Peer.cockroachdb_config:type_name -> peerdb_peers.CockroachDBConfig
 	23, // 37: peerdb_peers.EventHubGroupConfig.EventhubsEntry.value:type_name -> peerdb_peers.EventHubConfig
 	33, // 38: peerdb_peers.peerdb_redacted:extendee -> google.protobuf.FieldOptions
-	39, // [39:39] is the sub-list for method output_type
-	39, // [39:39] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	38, // [38:39] is the sub-list for extension extendee
+	33, // 39: peerdb_peers.peerdb_log_key:extendee -> google.protobuf.FieldOptions
+	40, // [40:40] is the sub-list for method output_type
+	40, // [40:40] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	38, // [38:40] is the sub-list for extension extendee
 	0,  // [0:38] is the sub-list for field type_name
 }
 
@@ -3462,7 +3477,7 @@ func file_peers_proto_init() {
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_peers_proto_rawDesc), len(file_peers_proto_rawDesc)),
 			NumEnums:      11,
 			NumMessages:   22,
-			NumExtensions: 1,
+			NumExtensions: 2,
 			NumServices:   0,
 		},
 		GoTypes:           file_peers_proto_goTypes,
