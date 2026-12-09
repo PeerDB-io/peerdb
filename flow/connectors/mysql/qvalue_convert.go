@@ -589,8 +589,9 @@ func QValueFromMysqlRowEvent(
 		}
 		return types.QValueFloat64{Val: val}, nil
 	case decimal.Decimal:
-		// Schemas stored before MySQL recorded numeric precision have TypeModifier 0, which isn't a valid typmod.
-		if typmod <= 0 {
+		// Every stored column has a typmod (a DOUBLE gets (22,0)) and type changes aren't propagated, so only trust it
+		// for numeric columns. Schemas stored before MySQL recorded numeric precision have TypeModifier 0.
+		if qkind != types.QValueKindNumeric || typmod <= 0 {
 			return types.QValueNumeric{Val: val}, nil
 		}
 		precision, scale := common.ParseNumericTypmod(typmod)

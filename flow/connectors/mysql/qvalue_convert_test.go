@@ -269,31 +269,37 @@ func TestQValueFromMysqlRowEvent_DecimalPrecision(t *testing.T) {
 	ev := &replication.TableMapEvent{ColumnType: []byte{mysql.MYSQL_TYPE_NEWDECIMAL}}
 	logger := log.NewStructuredLogger(nil)
 	var coercionReported bool
-	val := decimal.RequireFromString("123859113600581650000000000000000000000")
+	wide := decimal.RequireFromString("123859113600581650000000000000000000000")
 
 	for _, tc := range []struct {
 		name          string
+		qkind         types.QValueKind
 		typmod        int32
+		val           decimal.Decimal
 		wantPrecision int16
 		wantScale     int16
-		wantCleared   bool
+		wantStored    decimal.Decimal
 	}{
-		{"decimal(40,0)", datatypes.MakeNumericTypmod(40, 0), 40, 0, false},
-		{"unbounded", -1, 0, 0, true},
-		{"unset typmod", 0, 0, 0, true},
+		{"decimal(40,0)", types.QValueKindNumeric, datatypes.MakeNumericTypmod(40, 0), wide, 40, 0, wide},
+		{"unbounded", types.QValueKindNumeric, -1, wide, 0, 0, decimal.Zero},
+		{"unset typmod", types.QValueKindNumeric, 0, wide, 0, 0, decimal.Zero},
+		{
+			"double changed to decimal", types.QValueKindFloat64, datatypes.MakeNumericTypmod(22, 0),
+			decimal.RequireFromString("12.3456"), 0, 0, decimal.RequireFromString("12.3456"),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := QValueFromMysqlRowEvent(
-				ev, 0, nil, nil, types.QValueKindNumeric, tc.typmod, val, nil, logger, &coercionReported, false)
+				ev, 0, nil, nil, tc.qkind, tc.typmod, tc.val, nil, logger, &coercionReported, false)
 			require.NoError(t, err)
 			numeric := got.(types.QValueNumeric)
-			require.True(t, val.Equal(numeric.Val))
+			require.True(t, tc.val.Equal(numeric.Val))
 			require.Equal(t, tc.wantPrecision, numeric.Precision)
 			require.Equal(t, tc.wantScale, numeric.Scale)
 
 			destType := qvalue.GetNumericDestinationType(numeric.Precision, numeric.Scale, protos.DBType_CLICKHOUSE, false)
-			_, _, ok := qvalue.TruncateNumeric(val, destType.Precision, destType.Scale, protos.DBType_CLICKHOUSE, nil)
-			require.Equal(t, tc.wantCleared, !ok)
+			stored, _, _ := qvalue.TruncateNumeric(tc.val, destType.Precision, destType.Scale, protos.DBType_CLICKHOUSE, nil)
+			require.True(t, tc.wantStored.Equal(stored), "stored %s, want %s", stored, tc.wantStored)
 		})
 	}
 }
