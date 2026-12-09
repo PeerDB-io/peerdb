@@ -121,6 +121,14 @@ func (c *PostgresConnector) CheckSourceTables(
 			if len(missing) != 0 {
 				return common.NewTablesNotInPublicationError(pubName, missing)
 			}
+		} else {
+			pgVersion, err := c.MajorVersion(ctx)
+			if err != nil {
+				return err
+			}
+			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -132,18 +140,22 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 		return fmt.Errorf("check replication permissions: conn is nil")
 	}
 
-	// check wal_level
-	var walLevel string
-	if err := c.conn.QueryRow(ctx, "SHOW wal_level").Scan(&walLevel); err != nil {
+	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
+	if err != nil {
+		return fmt.Errorf("failed to get server version: %w", err)
+	}
+
+	inRecovery, err := c.IsInRecovery(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check if Postgres is in recovery: %w", err)
+	}
+
+	if err := pkg_pg.CheckWalLevel(ctx, c.conn); err != nil {
 		return err
 	}
 
-	if walLevel != "logical" {
-		return fmt.Errorf("wal_level is not logical")
-	}
-
 	var replicationRes bool
-	err := c.conn.QueryRow(ctx, "SELECT rolreplication FROM pg_roles WHERE rolname = $1", username).Scan(&replicationRes)
+	err = c.conn.QueryRow(ctx, "SELECT rolreplication FROM pg_roles WHERE rolname = $1", username).Scan(&replicationRes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			c.logger.Warn("No rows in pg_roles for user. Skipping rolereplication check",
@@ -176,14 +188,7 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 		return fmt.Errorf("max_wal_senders must be at least 2")
 	}
 
-	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
-	if err != nil {
-		return fmt.Errorf("failed to get server version: %w", err)
-	}
-
-	if recoveryRes, err := c.IsInRecovery(ctx); err != nil {
-		return fmt.Errorf("failed to check if Postgres is in recovery: %w", err)
-	} else if recoveryRes {
+	if inRecovery {
 		if serverVersion < shared.POSTGRES_16 {
 			return fmt.Errorf("cannot create replication slots on a standby server with version <16")
 		}
@@ -223,7 +228,7 @@ func (c *PostgresConnector) CheckPublicationCreationPermissions(ctx context.Cont
 		return err
 	}
 
-	if _, err := c.conn.Exec(ctx, "DROP PUBLICATION "+pubName); err != nil {
+	if _, err := c.conn.Exec(ctx, "DROP PUBLICATION "+common.QuoteIdentifier(pubName)); err != nil {
 		return fmt.Errorf("failed to drop publication: %v", err)
 	}
 	return nil
@@ -282,6 +287,19 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 		return nil // no need to validate schema for resync, as we will create or replace the tables
 	}
 
+	// Normalize relies on MERGE (Postgres 15+) to keep unchanged TOAST values. The older
+	// INSERT ... ON CONFLICT fallback writes NULL over them (or fails on NOT NULL columns),
+	// so new mirrors must not target older versions. Resyncs return above so existing
+	// mirrors on older destinations keep working.
+	pgVersion, err := c.MajorVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get destination Postgres version: %w", err)
+	}
+	if pgVersion < shared.POSTGRES_15 {
+		return fmt.Errorf("destination Postgres version %d is not supported, Postgres 15 or later is required "+
+			"so that unchanged TOAST values are preserved during CDC", pgVersion/10000)
+	}
+
 	if cfg.System == protos.TypeSystem_PG && cfg.Env["PEERDB_PG_AUTOMATED_SCHEMA_DUMP"] == "true" {
 		return nil // pg_dump will create the schema and tables on the destination
 	}
@@ -328,9 +346,19 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 		}
 
 		if cfg.DoInitialSnapshot {
-			// Check if destination table already has rows
-			if err := pkg_pg.CheckTableEmpty(ctx, c.conn, dstTableIdentifier); err != nil {
+			parsedDst, err := common.ParseTableIdentifier(dstTableIdentifier)
+			if err != nil {
+				return fmt.Errorf("invalid destination table identifier %s: %w", dstTableIdentifier, err)
+			}
+			// snapshot upserts into extension tables, which come prepopulated
+			extensionPkey, err := pkg_pg.ExtensionTablePrimaryKey(ctx, c.conn, *parsedDst)
+			if err != nil {
 				return err
+			}
+			if len(extensionPkey) == 0 {
+				if err := pkg_pg.CheckTableEmpty(ctx, c.conn, dstTableIdentifier); err != nil {
+					return err
+				}
 			}
 		}
 

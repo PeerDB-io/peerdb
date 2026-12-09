@@ -1782,6 +1782,47 @@ func (s MySQLClickHouseSuite) Test_MySQL_Numbers() {
 	e2e.RequireEnvCanceled(s.T(), env)
 }
 
+func (s MySQLClickHouseSuite) Test_MySQL_Decimal_Over_38_Integer_Digits() {
+	srcTableName := "test_decimal_wide"
+	srcFullName := e2e.AttachSchema(s, srcTableName)
+	quotedSrcFullName := "\"" + strings.ReplaceAll(srcFullName, ".", "\".\"") + "\""
+	dstTableName := "test_decimal_wide_dst"
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`CREATE TABLE IF NOT EXISTS %s (id SERIAL PRIMARY KEY, d40 decimal(40, 0), d65 decimal(65, 20))`, quotedSrcFullName)))
+
+	insertQuery := fmt.Sprintf(`INSERT INTO %s(d40,d65)VALUES
+		(99999999999999999999999999999999999999,123456789012345678901234567890123456789.12345678901234567890),
+		(100000000000000000000000000000000000000,-123456789012345678901234567890123456789.12345678901234567890),
+		(-340282366920938463463374607431768211455,999999999999999999999999999999999999999999999.99999999999999999999)`,
+		quotedSrcFullName)
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insertQuery))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:      e2e.AddSuffix(s, srcTableName),
+		TableNameMapping: map[string]string{srcFullName: dstTableName},
+		Destination:      s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+
+	tc := e2e.NewTemporalClient(s.T())
+	env := e2e.ExecutePeerflow(s.T(), tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.T(), env, flowConnConfig)
+
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on initial", srcTableName, dstTableName, "id,d40,d65")
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insertQuery))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc insert", srcTableName, dstTableName, "id,d40,d65")
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`UPDATE %s SET d40=340282366920938463463374607431768211455 WHERE id=1`, quotedSrcFullName)))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc update", srcTableName, dstTableName, "id,d40,d65")
+
+	env.Cancel(s.T().Context())
+	e2e.RequireEnvCanceled(s.T(), env)
+}
+
 func (s MySQLClickHouseSuite) Test_MySQL_Geometric_Types() {
 	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
 		s.T().Skip("only applies to mysql")

@@ -115,11 +115,19 @@ message BigqueryCdcConfig {
   QueryCdcConfig query_cdc = 2;
 }
 
+message PostgresCdcConfig {
+  // Capture DDL on the source with event triggers that emit transactional logical messages,
+  // and apply it on the destination in WAL order. Only supported for Postgres destinations and
+  // Postgres 14+ sources. A superuser installs the event triggers by running the DDL capture
+  // script on the source before the mirror is created.
+  bool replicate_ddl = 1;
+}
+
 // FlowConnectionConfigs is for external use by the API, maintaining backwards compatibility
 // When adding fields here, add them to FlowConnectionConfigsCore too
 message FlowConnectionConfigs {
   reserved 2,3,17;
-  string flow_job_name = 1;
+  string flow_job_name = 1 [(peerdb_peers.peerdb_log_key) = "flowName"];
 
   // config for the CDC flow itself
   // currently, TableMappings, MaxBatchSize and IdleTimeoutSeconds are dynamic via Temporal signals
@@ -167,6 +175,7 @@ message FlowConnectionConfigs {
   // connector-specific mirror config, mirroring Peer's per-connector config oneof
   oneof source_connector_config {
     BigqueryCdcConfig bigquery_cdc_config = 29;
+    PostgresCdcConfig postgres_cdc_config = 31;
   }
 
   // Deprecated: use BigqueryCdcConfig.query_cdc.pull_sync_parallelism instead.
@@ -226,6 +235,7 @@ message FlowConnectionConfigsCore {
 
   oneof source_connector_config {
     BigqueryCdcConfig bigquery_cdc_config = 29;
+    PostgresCdcConfig postgres_cdc_config = 31;
   }
 
   // Deprecated: use BigqueryCdcConfig.query_cdc.pull_sync_parallelism instead.
@@ -301,6 +311,8 @@ message SetupReplicationInput {
   string existing_replication_slot_name = 7;
   string peer_name = 8;
   string destination_name = 9;
+  // check DDL capture on the source before creating the slot, and describe the tables after
+  bool replicate_ddl = 10;
 }
 
 message SetupReplicationOutput {
@@ -466,7 +478,7 @@ enum TypeSystem {
 
 message QRepConfig {
   reserved 2, 3;
-  string flow_job_name = 1;
+  string flow_job_name = 1 [(peerdb_peers.peerdb_log_key) = "flowName"];
 
   string destination_table_identifier = 4;
 
@@ -657,6 +669,8 @@ message AddTablesToReplicationInput {
   string flow_job_name = 1;
   string publication_name = 2;
   repeated TableMapping additional_tables = 3;
+  // describe the added tables for DDL replication
+  bool replicate_ddl = 4;
 }
 
 message RemoveTablesFromPublicationInput {

@@ -118,6 +118,8 @@ type PullRecordsRequest[T Items] struct {
 	InternalVersion uint32
 	// IdleTimeout is the timeout to wait for new records.
 	IdleTimeout time.Duration
+	// ReplicateDDL turns captured DDL messages into DDLRecords; Postgres sources only.
+	ReplicateDDL bool
 }
 
 // PullTableRecordsRequest is one table's pull request in the query-based CDC
@@ -282,6 +284,8 @@ type SyncRecordsRequest[T Items] struct {
 	Version       uint32
 	Flags         []string
 	SourceType    protos.DBType
+	// ReplicateDDL: the stream can contain DDLRecords; Postgres destinations only.
+	ReplicateDDL bool
 }
 type NormalizeRecordsRequest struct {
 	Env                    map[string]string
@@ -294,6 +298,8 @@ type NormalizeRecordsRequest struct {
 	SyncBatchID            int64
 	Version                uint32
 	SourceType             protos.DBType
+	// ReplicateDDL: apply the DDL synced with each batch; Postgres destinations only.
+	ReplicateDDL bool
 }
 
 //nolint:govet // no need to save on fieldalignment
@@ -311,6 +317,9 @@ type SyncResponse struct {
 }
 
 type NormalizeResponse struct {
+	// DDLNotices are replicated DDL that was applied but needs an operator (for example a table
+	// rewrite whose recomputed values are not replicated); the caller pages with them.
+	DDLNotices   []error
 	StartBatchID int64
 	EndBatchID   int64
 }

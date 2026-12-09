@@ -4,6 +4,9 @@ import "google/protobuf/descriptor.proto";
 
 extend google.protobuf.FieldOptions {
   optional bool peerdb_redacted = 16551842;
+  // Request field logged by the API request logging middleware under this attribute key.
+  // Fields of nested messages are picked up too.
+  optional string peerdb_log_key = 16551843;
 }
 
 package peerdb_peers;
@@ -335,7 +338,7 @@ enum DatabaseVariant {
 }
 
 message Peer {
-  string name = 1;
+  string name = 1 [(peerdb_log_key) = "peerName"];
   DBType type = 2;
   oneof config {
     SnowflakeConfig snowflake_config = 3;

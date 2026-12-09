@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
@@ -49,8 +48,6 @@ const (
 	updateMetadataForNormalizeRecordsSQL = "UPDATE %s.%s SET normalize_batch_id=$1 WHERE mirror_job_name=$2"
 	setSessionReplicaRoleSQL             = "SET LOCAL session_replication_role = 'replica'"
 
-	getDistinctDestinationTableNamesSQL = `SELECT DISTINCT _peerdb_destination_table_name FROM %s.%s WHERE
-	_peerdb_batch_id=$1`
 	getTableNameToUnchangedToastColsSQL = `SELECT _peerdb_destination_table_name,
 	ARRAY_AGG(DISTINCT _peerdb_unchanged_toast_columns) FROM %s.%s WHERE
 	_peerdb_batch_id=$1 AND _peerdb_record_type!=2 GROUP BY _peerdb_destination_table_name`
@@ -58,7 +55,7 @@ const (
 		SELECT r.*,_peerdb_record_type,_peerdb_unchanged_toast_columns, _peerdb_timestamp,
 		RANK() OVER (PARTITION BY %s ORDER BY _peerdb_timestamp DESC) AS _peerdb_rank
 		FROM %s.%s, jsonb_to_record(_peerdb_data) AS r(%s)
-		WHERE _peerdb_batch_id = $1 AND _peerdb_destination_table_name = $2
+		WHERE _peerdb_batch_id = $1 AND _peerdb_destination_table_name = $2%s
 	)
 	MERGE INTO %s dst
 	USING (SELECT %s,_peerdb_record_type,_peerdb_unchanged_toast_columns
@@ -70,7 +67,7 @@ const (
 	mergeStatementSQL = `WITH src_rank AS (
 		SELECT _peerdb_data,_peerdb_record_type,_peerdb_unchanged_toast_columns, _peerdb_timestamp,
 		RANK() OVER (PARTITION BY %s ORDER BY _peerdb_timestamp DESC) AS _peerdb_rank
-		FROM %s.%s WHERE _peerdb_batch_id = $1 AND _peerdb_destination_table_name=$2
+		FROM %s.%s WHERE _peerdb_batch_id = $1 AND _peerdb_destination_table_name=$2%s
 	)
 	MERGE INTO %s dst
 	USING (SELECT %s,_peerdb_record_type,_peerdb_unchanged_toast_columns
@@ -82,14 +79,14 @@ const (
 	fallbackUpsertStatementSQL = `WITH src_rank AS (
 		SELECT _peerdb_data,_peerdb_record_type,_peerdb_unchanged_toast_columns,
 		RANK() OVER (PARTITION BY %s ORDER BY _peerdb_timestamp DESC) AS _peerdb_rank
-		FROM %s.%s WHERE _peerdb_batch_id=$1 AND _peerdb_destination_table_name=$2
+		FROM %s.%s WHERE _peerdb_batch_id=$1 AND _peerdb_destination_table_name=$2%s
 	)
 	INSERT INTO %s (%s)%s SELECT %s FROM src_rank WHERE _peerdb_rank=1 AND _peerdb_record_type!=2
 	ON CONFLICT (%s) DO %s`
 	fallbackDeleteStatementSQL = `WITH src_rank AS (
 		SELECT _peerdb_data,_peerdb_record_type,_peerdb_unchanged_toast_columns,
 		RANK() OVER (PARTITION BY %s ORDER BY _peerdb_timestamp DESC) AS _peerdb_rank
-		FROM %s.%s WHERE _peerdb_batch_id=$1 AND _peerdb_destination_table_name=$2
+		FROM %s.%s WHERE _peerdb_batch_id=$1 AND _peerdb_destination_table_name=$2%s
 	)
 	%s src_rank WHERE %s AND src_rank._peerdb_rank=1 AND src_rank._peerdb_record_type=2`
 
@@ -560,7 +557,8 @@ func (c *PostgresConnector) CreatePublication(
 		pubViaRootString = " WITH(publish_via_partition_root=true)"
 	}
 	// Create the publication to help filter changes only for the given tables
-	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s", publication, tableNameString, pubViaRootString)
+	stmt := fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s%s",
+		common.QuoteIdentifier(publication), tableNameString, pubViaRootString)
 	if _, err = c.execWithLogging(ctx, stmt); err != nil {
 		c.logger.Warn("error creating publication", slog.String("publication", publication), slog.Any("error", err))
 		return fmt.Errorf("error creating publication %s: %w", publication, err)
@@ -809,33 +807,6 @@ func (c *PostgresConnector) updateSyncMetadata(ctx context.Context, flowJobName 
 	return nil
 }
 
-func (c *PostgresConnector) getDistinctTableNamesInBatch(
-	ctx context.Context,
-	flowJobName string,
-	currentBatchID int64,
-	tableToSchema map[string]*protos.TableSchema,
-) ([]string, error) {
-	rawTableIdentifier := getRawTableIdentifier(flowJobName)
-
-	rows, err := c.conn.Query(ctx, fmt.Sprintf(getDistinctDestinationTableNamesSQL, c.metadataSchema,
-		rawTableIdentifier), currentBatchID)
-	if err != nil {
-		return nil, fmt.Errorf("error while retrieving table names for normalization: %w", err)
-	}
-
-	destinationTableNames, err := pgx.CollectRows[string](rows, pgx.RowTo)
-	if err != nil {
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-	return slices.DeleteFunc(destinationTableNames, func(name string) bool {
-		if _, ok := tableToSchema[name]; !ok {
-			c.logger.Warn("table not found in table to schema mapping", "table", name)
-			return true
-		}
-		return false
-	}), nil
-}
-
 func (c *PostgresConnector) getTableNametoUnchangedCols(
 	ctx context.Context,
 	flowJobName string,
@@ -889,6 +860,14 @@ const DefaultSlotPrefix = "peerflow_slot_"
 
 func GetDefaultSlotName(jobName string) string {
 	return DefaultSlotPrefix + jobName
+}
+
+// GetSlotName returns the replication slot that a flow uses: its custom slot if it has one, otherwise the default one.
+func GetSlotName(jobName string, customSlotName string) string {
+	if customSlotName != "" {
+		return customSlotName
+	}
+	return GetDefaultSlotName(jobName)
 }
 
 func GetDefaultPublicationName(jobName string) string {

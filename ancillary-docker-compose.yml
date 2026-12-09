@@ -219,7 +219,7 @@ services:
     image: ${POSTGRES_IMAGE}
     restart: unless-stopped
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
       - ./volumes/pg-tls:/etc/postgresql/certs:ro
     ports:
       - "${PG_PORT}:5432"
@@ -242,7 +242,7 @@ services:
     image: ${POSTGRES_IMAGE}
     restart: unless-stopped
     volumes:
-      - postgres2_data:/var/lib/postgresql/data
+      - postgres2_data:/var/lib/postgresql
       - ./volumes/pg-tls:/etc/postgresql/certs:ro
     ports:
       - "${PG2_PORT}:5432"

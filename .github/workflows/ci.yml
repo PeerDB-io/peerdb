@@ -12,7 +12,7 @@ jobs:
     strategy:
       matrix:
         runner: [ubuntu-latest]
-        postgres-version: [14, 15, 16, 17, 18]
+        postgres-version: [14, 15, 16, 17, 18, 19]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     services:

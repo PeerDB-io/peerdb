@@ -1043,6 +1043,11 @@ func PullCdcRecords[Items model.Items](
 							}
 						}
 
+					case *model.TruncateRecord[Items]:
+						if err := addRecordWithKey(model.TableWithPkey{}, rec); err != nil {
+							return err
+						}
+
 					case *model.RelationRecord[Items]:
 						tableSchemaDelta := r.TableSchemaDelta
 						if len(tableSchemaDelta.AddedColumns) > 0 {
@@ -1181,6 +1186,8 @@ func processMessage[Items model.Items](
 			slog.Any("Columns", msg.Columns))
 
 		return processRelationMessage[Items](ctx, p, currentClientXlogPos, msg, mappedRelID)
+	case *pglogrepl.TruncateMessage:
+		return processTruncateMessage[Items](p, xld.WALStart, msg), nil
 	case *pglogrepl.LogicalDecodingMessage:
 		logger.Debug("LogicalDecodingMessage",
 			slog.Bool("Transactional", msg.Transactional),
@@ -1306,11 +1313,13 @@ func processUpdateMessage[Items model.Items](
 	   Otherwise, _peerdb_unchanged_toast_columns is set correctly and we fallback to normal unchanged TOAST handling in normalize,
 	   but this doesn't work in connectors where we don't do unchanged TOAST handling in normalize.
 	*/
-	backfilledCols := newItems.UpdateIfNotExists(oldItems)
-	for _, col := range backfilledCols {
-		delete(unchangedToastColumns, col)
-		// we only use _peerdb_data anyway, remove for space optimization
-		oldItems.DeleteColName(col)
+	if msg.OldTupleType == pglogrepl.UpdateMessageTupleTypeOld {
+		backfilledCols := newItems.UpdateIfNotExists(oldItems)
+		for _, col := range backfilledCols {
+			delete(unchangedToastColumns, col)
+			// we only use _peerdb_data anyway, remove for space optimization
+			oldItems.DeleteColName(col)
+		}
 	}
 
 	return &model.UpdateRecord[Items]{
@@ -1321,6 +1330,43 @@ func processUpdateMessage[Items model.Items](
 		SourceTableName:       tableName,
 		UnchangedToastColumns: unchangedToastColumns,
 	}, nil
+}
+
+/*
+processTruncateMessage returns a TruncateRecord of the mirrored tables a TRUNCATE emptied, or nil when it emptied none.
+Only Postgres destinations apply TRUNCATE, so it's ignored for the others; the destination decides what to do with it.
+
+A message lists every table the statement truncated, including those it cascaded to. A partition or inheritance child
+is part of its parent's destination table, so truncating it is reported separately, unless the parent is truncated too.
+*/
+func processTruncateMessage[Items model.Items](
+	p *PostgresCDCSource,
+	lsn pglogrepl.LSN,
+	msg *pglogrepl.TruncateMessage,
+) model.Record[Items] {
+	if p.cdcDestinationType != protos.DBType_POSTGRES {
+		return nil
+	}
+	truncated := make(map[uint32]struct{}, len(msg.RelationIDs))
+	for _, relID := range msg.RelationIDs {
+		truncated[relID] = struct{}{}
+	}
+	record := &model.TruncateRecord[Items]{BaseRecord: p.baseRecord(lsn)}
+	for _, relID := range msg.RelationIDs {
+		if tableName, ok := p.srcTableIDNameMapping[relID]; ok {
+			record.DestinationTableNames = append(record.DestinationTableNames, p.tableNameMapping[tableName].Name)
+			continue
+		}
+		parentRelID := p.getParentRelIDIfPartitioned(relID)
+		parentName, parentMirrored := p.srcTableIDNameMapping[parentRelID]
+		if _, parentTruncated := truncated[parentRelID]; parentMirrored && !parentTruncated {
+			record.ChildOnlyDestinationTableNames = append(record.ChildOnlyDestinationTableNames, p.tableNameMapping[parentName].Name)
+		}
+	}
+	if len(record.DestinationTableNames) == 0 && len(record.ChildOnlyDestinationTableNames) == 0 {
+		return nil
+	}
+	return record
 }
 
 // processDeleteMessage processes a delete message and returns a DeleteRecord
