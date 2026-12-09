@@ -46,7 +46,7 @@ if ! $DOCKER exec "$CONTAINER" test -d /tmp/pgvector; then
       exit 1
       ;;
   esac
-  $DOCKER exec "$CONTAINER" git clone --branch v0.8.1 https://github.com/pgvector/pgvector.git /tmp/pgvector
+  $DOCKER exec "$CONTAINER" git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git /tmp/pgvector
   $DOCKER exec "$CONTAINER" sh -c 'cd /tmp/pgvector && make with_llvm=no && make with_llvm=no install'
 fi
 

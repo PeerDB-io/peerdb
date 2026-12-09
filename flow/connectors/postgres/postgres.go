@@ -55,7 +55,9 @@ type PostgresConnector struct {
 	replLock               sync.Mutex
 	closeLock              sync.Mutex
 	pgVersion              shared.PGVersion
-	cdcStoreEnabled        bool
+	// the destination of the mirror this connector pulls CDC for, when it's a source
+	cdcDestinationType protos.DBType
+	cdcStoreEnabled    bool
 }
 
 func NewPostgresConnectorWithCDCDestination(
@@ -209,6 +211,7 @@ func newPostgresConnector(
 		rdsAuth:                rdsAuth,
 		cloudSQLDialer:         cloudSQLDialer,
 		cdcStoreEnabled:        cdcStoreEnabled,
+		cdcDestinationType:     destinationType,
 	}
 
 	tunnel.StartKeepalive(context.Background(), func() {

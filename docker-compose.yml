@@ -34,7 +34,7 @@ x-flow-worker-env: &flow-worker-env
 services:
   catalog:
     container_name: catalog
-    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     command: -c config_file=/etc/postgresql.conf
     restart: unless-stopped
     ports:
@@ -115,7 +115,7 @@ services:
   # applies catalog schema migrations and exits
   flow-migrate:
     container_name: flow-migrate
-    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.18
     entrypoint: ["/home/peerdb/peer-flow", "migrate"]
     environment:
       <<: *catalog-config
@@ -125,7 +125,7 @@ services:
 
   flow-api:
     container_name: flow_api
-    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.18
     restart: unless-stopped
     ports:
       - 8112:8112
@@ -143,7 +143,7 @@ services:
 
   flow-snapshot-worker:
     container_name: flow-snapshot-worker
-    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.18
     restart: unless-stopped
     environment:
       <<: [*catalog-config, *flow-worker-env, *minio-config]
@@ -155,7 +155,7 @@ services:
 
   flow-worker:
     container_name: flow-worker
-    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.18
     restart: unless-stopped
     environment:
       <<: [*catalog-config, *flow-worker-env, *minio-config]
@@ -170,7 +170,7 @@ services:
   peerdb:
     container_name: peerdb-server
     stop_signal: SIGINT
-    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.17
+    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.18
     restart: unless-stopped
     environment:
       <<: *catalog-config
@@ -187,7 +187,7 @@ services:
 
   peerdb-ui:
     container_name: peerdb-ui
-    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.17
+    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.18
     restart: unless-stopped
     ports:
       - 3000:3000

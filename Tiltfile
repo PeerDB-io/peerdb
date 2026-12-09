@@ -29,6 +29,24 @@ if prebuilt_flow_images:
     for svc in ['flow-migrate', 'flow-api', 'flow-worker', 'flow-snapshot-worker']:
         compose['services'][svc].pop('build')
 
+# Use an already running Temporal instead of the temporal containers, e.g. one shared with
+# other local services. It must have the default namespace and the MirrorName search attribute.
+external_temporal = os.getenv('EXTERNAL_TEMPORAL_HOST_PORT', resolve_env('EXTERNAL_TEMPORAL_HOST_PORT', ''))
+temporal_services = ['temporal', 'temporal-admin-tools', 'temporal-ui']
+if external_temporal:
+    for svc in temporal_services:
+        compose['services'].pop(svc)
+    for svc in compose['services'].values():
+        env = svc.get('environment')
+        if type(env) == 'dict' and 'TEMPORAL_HOST_PORT' in env:
+            env['TEMPORAL_HOST_PORT'] = external_temporal
+        deps = svc.get('depends_on')
+        if type(deps) == 'dict':
+            for dep in temporal_services:
+                deps.pop(dep, None)
+        elif type(deps) == 'list':
+            svc['depends_on'] = [dep for dep in deps if dep not in temporal_services]
+
 docker_compose(encode_yaml(compose), project_name='peerdb-' + resolve_env('DEFAULT_TILT_PORT', '10350'), env_file='.env')
 
 peerbd_ui_port = resolve_env('PEERBD_UI_PORT', '3030')
@@ -80,19 +98,35 @@ if not ci:
         link('http://localhost:' + str(peerbd_ui_port), 'PeerDB UI'),
     ])
     dc_resource('peerdb', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('flow-migrate', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('flow-api', resource_deps=['proto-gen'], labels=['PeerDB'], links=[
+local_resource(
+    'catalog-ready',
+    cmd='for i in $(seq 240); do docker exec catalog pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 0.5; done; exit 1',
+    resource_deps=['catalog'],
+    labels=['PeerDB'],
+    allow_parallel=True,
+)
+dc_resource('flow-migrate', resource_deps=['proto-gen', 'catalog-ready'], labels=['PeerDB'])
+temporal_deps = [] if external_temporal else ['temporal-ready']
+dc_resource('flow-api', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'], links=[
     link('http://localhost:' + str(flow_api_grpc_port), 'Flow API gRPC'),
     link('http://localhost:' + str(flow_api_http_port), 'Flow API HTTP'),
 ])
-dc_resource('temporal-ui', labels=['PeerDB'], links=[
-    link('http://localhost:' + str(temporal_ui_port), 'Temporal UI'),
-])
+if not external_temporal:
+    dc_resource('temporal-ui', labels=['PeerDB'], auto_init=not ci, links=[
+        link('http://localhost:' + str(temporal_ui_port), 'Temporal UI'),
+    ])
+    dc_resource('temporal', resource_deps=['catalog-ready'], labels=['PeerDB'])
+    dc_resource('temporal-admin-tools', labels=['PeerDB'])
+    local_resource(
+        'temporal-ready',
+        cmd='for i in $(seq 240); do docker exec temporal-admin-tools temporal operator search-attribute list --namespace default 2>/dev/null | grep -qw MirrorName && exit 0; sleep 0.5; done; exit 1',
+        resource_deps=['temporal-admin-tools'],
+        labels=['PeerDB'],
+        allow_parallel=True,
+    )
 dc_resource('catalog', labels=['PeerDB'])
-dc_resource('temporal', labels=['PeerDB'])
-dc_resource('temporal-admin-tools', labels=['PeerDB'])
-dc_resource('flow-worker', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('flow-snapshot-worker', resource_deps=['proto-gen'], labels=['PeerDB'])
+dc_resource('flow-worker', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'])
+dc_resource('flow-snapshot-worker', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'])
 dc_resource('minio', labels=['PeerDB'])
 
 
@@ -315,7 +349,7 @@ local_resource(
 
 # Monitoring and utility tools
 
-dc_resource('dozzle', labels=['Monitoring'], links=[
+dc_resource('dozzle', labels=['Monitoring'], auto_init=not ci, links=[
     link('http://localhost:8118', 'Dozzle Container Monitor'),
 ])
 

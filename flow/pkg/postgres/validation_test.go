@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsYugabyteVersion(t *testing.T) {
@@ -42,6 +43,64 @@ func TestIsYugabyteVersion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, IsYugabyteVersion(tt.version))
+		})
+	}
+}
+
+func TestCheckWalLevel(t *testing.T) {
+	t.Parallel()
+	const (
+		pg17 int32 = 170000
+		pg18 int32 = 180000
+	)
+
+	for _, tc := range []struct {
+		name              string
+		walLevel          string
+		effectiveWalLevel string
+		expectedErr       string
+		version           int32
+		inRecovery        bool
+	}{
+		{name: "pg17 primary logical", version: pg17, walLevel: "logical"},
+		{name: "pg17 primary replica", version: pg17, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 primary replica", version: pg18, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 standby logical", version: pg18, inRecovery: true, walLevel: "logical"},
+		{name: "pg18 standby replica", version: pg18, inRecovery: true, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg19 primary logical", version: postgres19, walLevel: "logical"},
+		{name: "pg19 primary replica", version: postgres19, walLevel: "replica"},
+		{
+			name: "pg19 primary minimal", version: postgres19, walLevel: "minimal",
+			expectedErr: `wal_level is "minimal", must be replica or logical`,
+		},
+		{
+			name: "pg19 standby effective logical", version: postgres19, inRecovery: true,
+			walLevel: "replica", effectiveWalLevel: "logical",
+		},
+		{
+			name: "pg19 standby effective replica", version: postgres19, inRecovery: true,
+			walLevel: "logical", effectiveWalLevel: "replica",
+			expectedErr: `effective_wal_level is "replica" on the standby, logical decoding must be enabled on the primary`,
+		},
+		{name: "pg20 primary replica", version: 200000, walLevel: "replica"},
+		{
+			name: "pg20 primary unknown level", version: 200000, walLevel: "future",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
+		{
+			name: "pg20 standby unknown level", version: 200000, inRecovery: true,
+			walLevel: "future", effectiveWalLevel: "logical",
+			expectedErr: `wal_level is "future", must be replica or logical`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkWalLevel(tc.version, tc.inRecovery, tc.walLevel, tc.effectiveWalLevel)
+			if tc.expectedErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.expectedErr)
+			}
 		})
 	}
 }

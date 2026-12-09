@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,8 @@ const (
 	MongoTLSInvalidServerCertSignature   = "tls: invalid signature by the server certificate"
 	MongoInvalidResumeToken              = "Invalid resume token"
 	MongoTooManyCursorsOpened            = "Cannot open a new cursor since too many cursors are already opened"
+	MongoSocketIOError                   = "Socket IO error"
+	MongoWaitingForSnapshot              = "Error waiting for snapshot not less than"
 
 	// mysqlGeometryLinearRingNotClosedError is the specific WKB parse failure raised by the
 	// go-geos library when a LinearRing's points do not close. Used to give a more specific code
@@ -596,6 +599,19 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		}
 	}
 
+	// Non-TLS bytes arrived on an established TLS connection; reconnecting recovers.
+	// https://github.com/golang/go/blob/go1.25.0/src/crypto/tls/conn.go#L658-L663
+	if tlsErr, ok := errors.AsType[tls.RecordHeaderError](err); ok &&
+		strings.HasPrefix(tlsErr.Msg, "received record with version") {
+		// Log the full header to see what arrived instead of TLS.
+		internal.LoggerFromCtx(ctx).Warn("TLS record header with unexpected version",
+			slog.String("recordHeader", hex.EncodeToString(tlsErr.RecordHeader[:])))
+		return ErrorRetryRecoverable, ErrorInfo{
+			Source: ErrorSourceNet,
+			Code:   "tls.RecordHeaderError",
+		}
+	}
+
 	if temporalErr, ok := errors.AsType[*temporal.ApplicationError](err); ok {
 		switch exceptions.ApplicationErrorType(temporalErr.Type()) {
 		case exceptions.ApplicationErrorTypeIrrecoverableInvalidSnapshot:
@@ -1034,10 +1050,21 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			return ErrorNotifyConnectivity, mongoErrorInfo
 		case 18: // AuthenticationFailed
 			return ErrorNotifyConnectivity, mongoErrorInfo
+		case 29: // NonExistentPath
+			// observed with message "Socket IO error" on change streams, recovers on retry
+			if mongoCmdErr.HasErrorMessage(MongoSocketIOError) {
+				return ErrorRetryRecoverable, mongoErrorInfo
+			}
+			return ErrorOther, mongoErrorInfo
 		case 40: // ConflictingUpdateOperators
 			return ErrorRetryRecoverable, mongoErrorInfo
 		case 43: // CursorNotFound
 			return ErrorRetryRecoverable, mongoErrorInfo
+		case 50: // MaxTimeMSExpired
+			if mongoCmdErr.HasErrorMessage(MongoWaitingForSnapshot) {
+				return ErrorRetryRecoverable, mongoErrorInfo
+			}
+			return ErrorOther, mongoErrorInfo
 		case 91: // ShutdownInProgress
 			return ErrorIgnoreConnTemporary, mongoErrorInfo
 		case 202: // NetworkInterfaceExceededTimeLimit

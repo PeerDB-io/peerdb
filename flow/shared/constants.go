@@ -56,6 +56,9 @@ const (
 	InternalVersion_MariaDBJSONColumns
 	// Postgres: json[]/jsonb[] land in Array(JSON) instead of String with PEERDB_CLICKHOUSE_ENABLE_JSON
 	InternalVersion_JSONArrayAsArrayJSON
+	// Postgres to Postgres (PG type system): TRUNCATE on the source truncates the destination tables;
+	// older mirrors ignore it, as before
+	InternalVersion_PostgresTruncate
 
 	TotalNumberOfInternalVersions
 	InternalVersion_Latest = TotalNumberOfInternalVersions - 1
@@ -78,6 +81,7 @@ const (
 
 	// Queries
 	CDCFlowStateQuery  = "q-cdc-flow-state"
+	CDCFlowConfigQuery = "q-cdc-flow-config"
 	QRepFlowStateQuery = "q-qrep-flow-state"
 )
 
