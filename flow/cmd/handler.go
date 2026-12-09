@@ -446,7 +446,7 @@ func (h *FlowRequestHandler) FlowStateChange(
 		return nil, NewInternalApiError(fmt.Errorf("unable to check maintenance mode: %w", err))
 	} else if underMaintenance {
 		slog.WarnContext(ctx, "Flow state change request denied due to maintenance", logs)
-		return nil, NewUnavailableApiError(ErrUnderMaintenance)
+		return nil, NewUnderMaintenanceApiError()
 	}
 
 	workflowID, err := h.getWorkflowID(ctx, req.FlowJobName)
@@ -761,7 +761,7 @@ func (h *FlowRequestHandler) resyncByRecreatingFlow(
 	if underMaintenance, err := internal.PeerDBMaintenanceModeEnabled(ctx, nil); err != nil {
 		return fmt.Errorf("unable to get maintenance mode status: %w", err)
 	} else if underMaintenance {
-		return ErrUnderMaintenance
+		return common.ErrUnderMaintenance
 	}
 
 	isCDC, err := h.isCDCFlow(ctx, flowName)

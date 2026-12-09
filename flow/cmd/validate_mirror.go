@@ -65,7 +65,7 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 
 	if underMaintenance {
 		slog.WarnContext(ctx, "Validate request denied due to maintenance", "flowName", connectionConfigs.FlowJobName)
-		return nil, NewUnavailableApiError(ErrUnderMaintenance)
+		return nil, NewUnderMaintenanceApiError()
 	}
 
 	// Skip mirror existence check when idempotent (for managed creates)

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -56,6 +55,11 @@ func NewNotFoundApiError(err error, details ...protoadapt.MessageV1) *apiError {
 	return newAPIError(convertToStatus(codes.NotFound, err, details...))
 }
 
+// NewUnderMaintenanceApiError is the Unavailable error for requests denied while maintenance mode is on.
+func NewUnderMaintenanceApiError() *apiError {
+	return NewUnavailableApiError(common.ErrUnderMaintenance, NewUnderMaintenanceErrorInfo())
+}
+
 func (e *apiError) Error() string {
 	if e.status == nil {
 		return "unknown error"
@@ -108,6 +112,13 @@ func NewSourceTableMissingErrorInfo(tableCount int) *rpc.ErrorInfo {
 func NewSourceValidationFailedErrorInfo() *rpc.ErrorInfo {
 	return &rpc.ErrorInfo{
 		Reason: common.ErrorInfoReasonSourceValidationFailed,
+		Domain: common.ErrorInfoDomain,
+	}
+}
+
+func NewUnderMaintenanceErrorInfo() *rpc.ErrorInfo {
+	return &rpc.ErrorInfo{
+		Reason: common.ErrorInfoReasonUnderMaintenance,
 		Domain: common.ErrorInfoDomain,
 	}
 }
@@ -178,5 +189,3 @@ func NewTablesNotInPublicationErrorDetails(
 		NewTablesNotInPublicationPreconditionFailure(publication, displayedTables),
 	}
 }
-
-var ErrUnderMaintenance = errors.New("PeerDB is under maintenance. Please retry in a few minutes")

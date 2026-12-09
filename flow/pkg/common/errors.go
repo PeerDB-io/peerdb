@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -18,11 +19,15 @@ const (
 	ErrorInfoReasonTablesNotInPublication = "TABLES_NOT_IN_PUBLICATION"
 	ErrorInfoReasonSourceValidationFailed = "SOURCE_VALIDATION_FAILED"
 	ErrorInfoReasonSourceConnectionFailed = "SOURCE_CONNECTION_FAILED"
+	ErrorInfoReasonUnderMaintenance       = "UNDER_MAINTENANCE"
 
 	ErrorMetadataOffendingField = "offendingField"
 	ErrorMetadataPublication    = "publication"
 	ErrorMetadataTableCount     = "tableCount"
 )
+
+// ErrUnderMaintenance is the message of the Unavailable error that PeerDB returns while maintenance mode is on.
+var ErrUnderMaintenance = errors.New("PeerDB is under maintenance. Please retry in a few minutes")
 
 type SourceTablesMissingError struct {
 	Tables []QualifiedTable
