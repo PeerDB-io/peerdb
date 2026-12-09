@@ -86,6 +86,7 @@ impl FlowGrpcClient {
             flow_config_update,
             drop_mirror_stats: false,
             skip_destination_drop: false,
+            drain: false,
         };
         self.client.flow_state_change(state_change_req).await?;
         Ok(())
@@ -299,6 +300,7 @@ impl FlowGrpcClient {
             flow_config_update: None,
             drop_mirror_stats: true,
             skip_destination_drop: false,
+            drain: false,
         };
         self.client.flow_state_change(state_change_req).await?;
         Ok(())
