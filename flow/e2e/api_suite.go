@@ -40,6 +40,7 @@ import (
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	pconv "github.com/PeerDB-io/peerdb/flow/proto_conversions"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/telemetry"
 )
 
 type APITestSuite struct {
@@ -1380,6 +1381,7 @@ func (s APITestSuite) TestResyncCompleted() {
 		FlowName: flowConnConfig.FlowJobName,
 		Tags: []*protos.FlowTag{
 			{Key: common.PipeNameTag, Value: "test"},
+			{Key: common.CreatedViaTag, Value: "ui"},
 		},
 	})
 	require.NoError(s.t, err)
@@ -1431,12 +1433,25 @@ func (s APITestSuite) TestResyncCompleted() {
 		FlowName: flowConnConfig.FlowJobName,
 	})
 	require.NoError(s.t, err)
-	require.Len(s.t, tagsResp.Tags, 1)
+	require.Len(s.t, tagsResp.Tags, 2)
 	tagMap := make(map[string]string, len(tagsResp.Tags))
 	for _, tag := range tagsResp.Tags {
 		tagMap[tag.Key] = tag.Value
 	}
 	require.Equal(s.t, "test", tagMap[common.PipeNameTag])
+	require.Equal(s.t, "ui", tagMap[common.CreatedViaTag])
+
+	logEntries, err := telemetry.GetFlowConfigLogEntries(s.t.Context(), s.catalog)
+	require.NoError(s.t, err)
+	idx := slices.IndexFunc(logEntries, func(e telemetry.FlowConfigLogEntry) bool {
+		return e.FlowConfig.FlowName == flowConnConfig.FlowJobName
+	})
+	require.GreaterOrEqual(s.t, idx, 0)
+	require.Equal(s.t, "test", logEntries[idx].FlowConfig.PipeName)
+	// the dashboards read the JSON key, not the Go field
+	flowConfigJSON, err := json.Marshal(logEntries[idx].FlowConfig)
+	require.NoError(s.t, err)
+	require.Contains(s.t, string(flowConfigJSON), `"created_via":"ui"`)
 }
 
 func (s APITestSuite) TestResyncRunningKeepsInternalVersion() {
@@ -3723,6 +3738,13 @@ func (s APITestSuite) TestQRep() {
 	require.NoError(s.t, err)
 
 	EnvWaitForEqualTables(env, s.ch, "qrep initial load", tableName, "id,val")
+
+	// flow config logging reads every flow: a QRep mirror must be skipped, not fail the whole read
+	logEntries, err := telemetry.GetFlowConfigLogEntries(s.t.Context(), s.catalog)
+	require.NoError(s.t, err)
+	require.False(s.t, slices.ContainsFunc(logEntries, func(e telemetry.FlowConfigLogEntry) bool {
+		return e.FlowConfig.FlowName == qrepConfig.FlowJobName
+	}))
 
 	require.NoError(s.t, s.source.Exec(s.t.Context(),
 		fmt.Sprintf("INSERT INTO %s(id, val) values (2,'second')", schemaQualified)))
