@@ -134,6 +134,11 @@ func (p PgCopyReader) GetColumnNames() ([]string, error) {
 	return p.schema.schemaLatch.Wait(), p.schema.err
 }
 
+/*
+CopyInto copies the source's rows into the destination table. COPY can't write a column the destination generates
+(GENERATED ALWAYS AS (...)), and the stream has every source column, so when the table has generated columns the rows
+are copied into a temporary table first, and inserted from there without them; the destination computes them.
+*/
 func (p PgCopyReader) CopyInto(ctx context.Context, c *PostgresConnector, tx pgx.Tx, table pgx.Identifier) (int64, error) {
 	cols, err := p.GetColumnNames()
 	if err != nil {
@@ -143,11 +148,34 @@ func (p PgCopyReader) CopyInto(ctx context.Context, c *PostgresConnector, tx pgx
 	for _, col := range cols {
 		quotedCols = append(quotedCols, common.QuoteIdentifier(col))
 	}
-	ct, err := tx.Conn().PgConn().CopyFrom(
-		ctx,
-		p.PipeReader,
-		fmt.Sprintf("COPY %s (%s) FROM STDIN", table.Sanitize(), strings.Join(quotedCols, ",")),
-	)
+	generated, err := destinationGeneratedColumns(ctx, tx, table, cols)
+	if err != nil {
+		return 0, err
+	}
+	if len(generated) == 0 {
+		ct, err := tx.Conn().PgConn().CopyFrom(ctx, p.PipeReader,
+			fmt.Sprintf("COPY %s (%s) FROM STDIN", table.Sanitize(), strings.Join(quotedCols, ",")))
+		return ct.RowsAffected(), err
+	}
+
+	// LIKE copies a generated column as a plain one, so the temporary table takes every column of the stream
+	staging := common.QuoteIdentifier("_peerdb_copy_" + strings.ToLower(common.RandomString(8)))
+	if _, err := tx.Exec(ctx, fmt.Sprintf("CREATE TEMP TABLE %s (LIKE %s) ON COMMIT DROP", staging, table.Sanitize())); err != nil {
+		return 0, fmt.Errorf("failed to create a staging table for %s: %w", table.Sanitize(), err)
+	}
+	if _, err := tx.Conn().PgConn().CopyFrom(ctx, p.PipeReader,
+		fmt.Sprintf("COPY %s (%s) FROM STDIN", staging, strings.Join(quotedCols, ","))); err != nil {
+		return 0, err
+	}
+	writable := make([]string, 0, len(cols))
+	for i, col := range cols {
+		if !slices.Contains(generated, col) {
+			writable = append(writable, quotedCols[i])
+		}
+	}
+	list := strings.Join(writable, ",")
+	ct, err := tx.Exec(ctx, fmt.Sprintf("INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %s",
+		table.Sanitize(), list, list, staging))
 	return ct.RowsAffected(), err
 }
 
@@ -178,4 +206,20 @@ func snapshotColumns(ctx context.Context, tx pgx.Tx, query string, fields []pgco
 		}
 	}
 	return "SELECT " + strings.Join(sel, ",") + " FROM (" + query + ") _peerdb_snapshot", cols, nil
+}
+
+// destinationGeneratedColumns returns which of cols the table generates (GENERATED ALWAYS AS (...)), which can't be
+// written: the table computes them from its other columns.
+func destinationGeneratedColumns(ctx context.Context, tx pgx.Tx, table pgx.Identifier, cols []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT attname FROM pg_attribute
+		WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated <> '' AND attname = ANY($2)`,
+		table.Sanitize(), cols)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read generated columns of %s: %w", table.Sanitize(), err)
+	}
+	generated, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("failed to read generated columns of %s: %w", table.Sanitize(), err)
+	}
+	return generated, nil
 }
