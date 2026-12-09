@@ -3,6 +3,7 @@
 package connpostgres
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -11,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -734,4 +738,148 @@ func TestNormalizeRecordsTruncateLaterBatch(t *testing.T) {
 	})
 	require.NoError(t, err)
 	checkApplyCase(t, c, job, ac)
+}
+
+// TestCreateRawTableLayout checks that the raw table stores its JSONB columns uncompressed and has only the batch
+// ID index, both when the table is new and when CreateRawTable runs on an existing raw table with compressed columns.
+func TestCreateRawTableLayout(t *testing.T) {
+	c := newApplyConnector(t)
+	ctx := t.Context()
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			job := "rawlayout_" + strings.ToLower(common.RandomString(8))
+			rawTable := getRawTableIdentifier(job)
+			if existing {
+				_, err := c.conn.Exec(ctx, fmt.Sprintf(createRawTableSQL, c.metadataSchema, rawTable))
+				require.NoError(t, err)
+			}
+			_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job})
+			require.NoError(t, err)
+
+			rows, err := c.conn.Query(ctx, `SELECT attname, attstorage FROM pg_attribute
+				WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped`, c.metadataSchema+"."+rawTable)
+			require.NoError(t, err)
+			storage := make(map[string]string)
+			var name, attstorage string
+			_, err = pgx.ForEachRow(rows, []any{&name, &attstorage}, func() error {
+				storage[name] = attstorage
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{
+				"_peerdb_uid":                     "p",
+				"_peerdb_timestamp":               "p",
+				"_peerdb_destination_table_name":  "x",
+				"_peerdb_data":                    "e",
+				"_peerdb_record_type":             "p",
+				"_peerdb_match_data":              "e",
+				"_peerdb_batch_id":                "p",
+				"_peerdb_unchanged_toast_columns": "x",
+			}, storage)
+
+			var indexes []string
+			require.NoError(t, c.conn.QueryRow(ctx, `SELECT array_agg(c.relname::text ORDER BY c.relname)
+				FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass($1)`,
+				c.metadataSchema+"."+rawTable).Scan(&indexes))
+			require.Equal(t, []string{rawTable + "_batchid_idx"}, indexes)
+		})
+	}
+}
+
+// rawBatchIDs returns the batch IDs left in the job's raw table.
+func rawBatchIDs(t *testing.T, c *PostgresConnector, job string) []int64 {
+	t.Helper()
+	var ids []int64
+	require.NoError(t, c.conn.QueryRow(t.Context(), fmt.Sprintf(
+		"SELECT coalesce(array_agg(DISTINCT _peerdb_batch_id::bigint ORDER BY _peerdb_batch_id::bigint), '{}') FROM %s.%s",
+		c.metadataSchema, getRawTableIdentifier(job))).Scan(&ids))
+	return ids
+}
+
+// setupCleanupJob creates a job with table cl, and one insert into cl in each of the given raw batches.
+func setupCleanupJob(t *testing.T, c *PostgresConnector, batches ...int64) (string, applyCase) {
+	t.Helper()
+	job := setupApplyJob(t, c)
+	ac := applyCase{table: "cl", ddl: "create table cl(id int primary key)", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}}}
+	_, err := c.conn.Exec(t.Context(), ac.ddl)
+	require.NoError(t, err)
+	insertCleanupBatches(t, c, job, batches...)
+	return job, ac
+}
+
+func insertCleanupBatches(t *testing.T, c *PostgresConnector, job string, batches ...int64) {
+	t.Helper()
+	for _, batchID := range batches {
+		insertRaw(t, c, job, "cl", batchID, int(batchID), []string{fmt.Sprintf(`0|{"id":"%d"}|{}|`, batchID)})
+	}
+}
+
+func normalizeCleanupJob(t *testing.T, c *PostgresConnector, job string, ac applyCase, syncBatchID int64) error {
+	t.Helper()
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: syncBatchID, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".cl": applySchema(ac)},
+	})
+	return err
+}
+
+// TestNormalizeRecordsCleansUpRawBatches checks that by default normalize keeps the last 2 normalized batches and
+// every batch that isn't normalized yet.
+func TestNormalizeRecordsCleansUpRawBatches(t *testing.T) {
+	c := newApplyConnector(t)
+	job, ac := setupCleanupJob(t, c, 1, 2, 3, 4, 5)
+	require.NoError(t, normalizeCleanupJob(t, c, job, ac, 5))
+	require.Equal(t, []int64{3, 4, 5}, rawBatchIDs(t, c, job))
+
+	// batch 7 is synced but not normalized
+	insertCleanupBatches(t, c, job, 6, 7)
+	require.NoError(t, normalizeCleanupJob(t, c, job, ac, 6))
+	require.Equal(t, []int64{4, 5, 6, 7}, rawBatchIDs(t, c, job))
+	ac.expect = "1 2 3 4 5 6"
+	checkApplyCase(t, c, job, ac)
+}
+
+// TestNormalizeRecordsCleansUpRawBacklog checks that a mirror that kept its old batches (cleanup was off) deletes
+// at most rawBatchCleanupCatchUp batches more than it normalized in each call.
+func TestNormalizeRecordsCleansUpRawBacklog(t *testing.T) {
+	c := newApplyConnector(t)
+	batches := make([]int64, 0, 16)
+	for batchID := range int64(16) {
+		batches = append(batches, batchID+1)
+	}
+	job, ac := setupCleanupJob(t, c, batches...)
+	_, err := c.conn.Exec(t.Context(),
+		fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier), 15, job)
+	require.NoError(t, err)
+
+	// one batch is normalized, so batches before min(16-2, 1+1+10) are deleted
+	require.NoError(t, normalizeCleanupJob(t, c, job, ac, 16))
+	require.Equal(t, []int64{12, 13, 14, 15, 16}, rawBatchIDs(t, c, job))
+
+	insertCleanupBatches(t, c, job, 17)
+	require.NoError(t, normalizeCleanupJob(t, c, job, ac, 17))
+	require.Equal(t, []int64{15, 16, 17}, rawBatchIDs(t, c, job))
+}
+
+// TestNormalizeRecordsCleanupError checks that a failed cleanup is returned, after the batches were normalized.
+// A publication that publishes deletes makes the raw table, which has no replica identity, reject DELETE.
+func TestNormalizeRecordsCleanupError(t *testing.T) {
+	c := newApplyConnector(t)
+	job, ac := setupCleanupJob(t, c, 1, 2, 3)
+	_, err := c.conn.Exec(t.Context(), fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s.%s WITH (publish = 'delete')",
+		job, c.metadataSchema, getRawTableIdentifier(job)))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := c.conn.Exec(context.Background(), "DROP PUBLICATION "+job)
+		require.NoError(t, err)
+	})
+
+	err = normalizeCleanupJob(t, c, job, ac, 3)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, pgerrcode.ObjectNotInPrerequisiteState, pgErr.Code)
+	require.ErrorContains(t, err, "failed to clean up raw table batches before 1")
+	normalized, err := c.GetLastNormalizeBatchID(t.Context(), job)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), normalized)
+	require.Equal(t, []int64{1, 2, 3}, rawBatchIDs(t, c, job))
 }

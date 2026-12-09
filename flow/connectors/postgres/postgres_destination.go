@@ -347,7 +347,9 @@ func (c *PostgresConnector) NormalizeRecords(
 	}
 	c.logger.Info(fmt.Sprintf("normalized %d records", totalRowsAffected))
 
-	c.cleanupOldRawBatches(ctx, req.Env, rawTableIdentifier, req.SyncBatchID)
+	if err := c.cleanupOldRawBatches(ctx, req.Env, rawTableIdentifier, req.SyncBatchID-normBatchID, req.SyncBatchID); err != nil {
+		return model.NormalizeResponse{}, err
+	}
 
 	return model.NormalizeResponse{
 		StartBatchID: normBatchID + 1,
@@ -355,41 +357,43 @@ func (c *PostgresConnector) NormalizeRecords(
 	}, nil
 }
 
+// rawBatchCleanupCatchUp bounds how many batches beyond those just normalized one cleanup deletes, so a mirror
+// with a backlog of old batches (cleanup was disabled) deletes it over several normalizes, not in one long DELETE.
+const rawBatchCleanupCatchUp = 10
+
+// cleanupOldRawBatches deletes the raw batches more than the threshold before normalizedBatchID. Normalize only
+// reads batches after the destination's normalize_batch_id, so the kept normalized batches are only for debugging.
 func (c *PostgresConnector) cleanupOldRawBatches(
 	ctx context.Context,
 	env map[string]string,
 	rawTableIdentifier string,
-	normalizeBatchID int64,
-) {
+	normalizedBatches int64,
+	normalizedBatchID int64,
+) error {
 	threshold, err := internal.PeerDBPostgresRawBatchCleanupThreshold(ctx, env)
 	if err != nil {
-		c.logger.Warn("failed to read raw batch cleanup threshold setting", slog.Any("error", err))
-		return
+		return fmt.Errorf("failed to read raw batch cleanup threshold setting: %w", err)
 	}
 	if threshold <= 0 {
-		return
+		return nil
 	}
 
-	cutoffBatchID := normalizeBatchID - threshold
+	cutoffBatchID := normalizedBatchID - threshold
 	if cutoffBatchID <= 0 {
-		return
+		return nil
 	}
 
-	result, err := c.conn.Exec(ctx,
-		fmt.Sprintf("DELETE FROM %s.%s WHERE _peerdb_batch_id < $1", c.metadataSchema, rawTableIdentifier),
-		cutoffBatchID,
-	)
+	result, err := c.conn.Exec(ctx, fmt.Sprintf(
+		"DELETE FROM %[1]s.%[2]s WHERE _peerdb_batch_id < LEAST($1, (SELECT min(_peerdb_batch_id) FROM %[1]s.%[2]s) + $2)",
+		c.metadataSchema, rawTableIdentifier), cutoffBatchID, normalizedBatches+rawBatchCleanupCatchUp)
 	if err != nil {
-		c.logger.Warn("failed to clean up old raw table batches",
-			slog.Any("error", err),
-			slog.Int64("cutoffBatchID", cutoffBatchID),
-		)
-		return
+		return fmt.Errorf("failed to clean up raw table batches before %d: %w", cutoffBatchID, err)
 	}
 	c.logger.Info("cleaned up old raw table batches",
 		slog.Int64("cutoffBatchID", cutoffBatchID),
 		slog.Int64("rowsDeleted", result.RowsAffected()),
 	)
+	return nil
 }
 
 // getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
@@ -443,15 +447,13 @@ func (c *PostgresConnector) CreateRawTable(ctx context.Context, req *protos.Crea
 	if _, err := createRawTableTx.Exec(ctx, fmt.Sprintf(createRawTableSQL, c.metadataSchema, rawTableIdentifier)); err != nil {
 		return nil, fmt.Errorf("error creating raw table: %w", err)
 	}
+	if _, err := createRawTableTx.Exec(ctx, fmt.Sprintf(setRawTableStorageSQL, c.metadataSchema, rawTableIdentifier)); err != nil {
+		return nil, fmt.Errorf("error setting storage of raw table columns: %w", err)
+	}
 	if _, err := createRawTableTx.Exec(ctx,
 		fmt.Sprintf(createRawTableBatchIDIndexSQL, rawTableIdentifier, c.metadataSchema, rawTableIdentifier),
 	); err != nil {
 		return nil, fmt.Errorf("error creating batch ID index on raw table: %w", err)
-	}
-	if _, err := createRawTableTx.Exec(ctx,
-		fmt.Sprintf(createRawTableDstTableIndexSQL, rawTableIdentifier, c.metadataSchema, rawTableIdentifier),
-	); err != nil {
-		return nil, fmt.Errorf("error creating destination table index on raw table: %w", err)
 	}
 
 	if err := createRawTableTx.Commit(ctx); err != nil {
