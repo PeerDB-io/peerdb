@@ -1022,7 +1022,7 @@ func (c *MySqlConnector) PullRecords(
 								continue
 							}
 							val, err := QValueFromMysqlRowEvent(ev.Table, idx, enumMap[idx], setMap[idx],
-								types.QValueKind(fd.Type), val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
+								types.QValueKind(fd.Type), fd.TypeModifier, val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
 							if err != nil {
 								return err
 							}
@@ -1059,7 +1059,7 @@ func (c *MySqlConnector) PullRecords(
 								continue
 							}
 							val, err := QValueFromMysqlRowEvent(ev.Table, idx, enumMap[idx], setMap[idx],
-								types.QValueKind(fd.Type), val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
+								types.QValueKind(fd.Type), fd.TypeModifier, val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
 							if err != nil {
 								return err
 							}
@@ -1073,7 +1073,7 @@ func (c *MySqlConnector) PullRecords(
 								continue
 							}
 							val, err := QValueFromMysqlRowEvent(ev.Table, idx, enumMap[idx], setMap[idx],
-								types.QValueKind(fd.Type), val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
+								types.QValueKind(fd.Type), fd.TypeModifier, val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
 							if err != nil {
 								return err
 							}
@@ -1111,7 +1111,7 @@ func (c *MySqlConnector) PullRecords(
 								continue
 							}
 							val, err := QValueFromMysqlRowEvent(ev.Table, idx, enumMap[idx], setMap[idx],
-								types.QValueKind(fd.Type), val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
+								types.QValueKind(fd.Type), fd.TypeModifier, val, encFor(idx), c.logger, &coercionReported, shouldWrapJSON(fd))
 							if err != nil {
 								return err
 							}
