@@ -4,6 +4,13 @@
     "local>PeerDB-io/.github:renovate-config",
     ":preserveSemverRanges"
   ],
+  // Adds the label `ai-fix-me` to all updates PRs,
+  // this has the effect of making `peerdb-nerve` agent to try to fix 
+  // its broken rules.
+  // The agent will disable auto merge and add `stop-updating`, this way 
+  // proposed changes should be reviewed by a human and won't get overwritten
+  // by renovate updates. 
+  "addLabels": ["ai-fix-me"],
   "prBodyNotes": [
     // This adds a comment in the description referencing the continuous task of keeping deps up to date
     "Part of https://linear.app/clickhouse/issue/DBI-1390"
@@ -50,13 +57,6 @@
       "matchFileNames": ["flow/e2e/test_data/mysql-debug/Dockerfile"],
       "allowedVersions": "/^8\\.0\\./",
       "automerge": false
-    },
-    // Default docker versioning can't parse cargo-chef's compound `latest-rust-<version>-alpine`
-    // tag, so the rust version never rolls forward. Regex versioning captures the embedded version.
-    {
-      "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["lukemathwalker/cargo-chef"],
-      "versioning": "regex:^latest-rust-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-alpine$"
     },
     // Disable updates on generated and dependencies without explicit versions in their life cycles.
     // Disabled updates means that Renovate will not proactively propose changes for these dependencies
@@ -143,16 +143,6 @@
       "dependencyDashboardApproval": true,
       "automerge": false
     },
-    // This package rule adds the label `ai-fix-me` to all updates PRs,
-    // this has the effect of making `peerdb-nerve` agent to try to fix 
-    // its broken rules.
-    // The agent will disable auto merge and add `stop-updating`, this way 
-    // proposed changes should be reviewed by a human and won't get overwritten
-    // by renovate updates. 
-    {
-      "matchPackageNames": ["*"],
-      "addLabels": ["ai-fix-me"]
-    }
   ],
   "vulnerabilityAlerts": {
     "enabled": true
