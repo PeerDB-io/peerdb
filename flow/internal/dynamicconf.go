@@ -458,6 +458,14 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
+		Name:             "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS",
+		Description:      "Fail the initial load when no partition completed for this many hours, 0 disables the check",
+		DefaultValue:     "72",
+		ValueType:        protos.DynconfValueType_UINT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
 		Name:             "PEERDB_SKIP_SNAPSHOT_EXPORT",
 		Description:      "This avoids initial load failing due to connectivity drops, but risks data consistency unless precautions are taken",
 		DefaultValue:     "false",
@@ -1108,6 +1116,10 @@ func PeerDBClickHouseInitialLoadPartsPerPartition(ctx context.Context, env map[s
 
 func PeerDBClickHouseInitialLoadAllowNonEmptyTables(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_CLICKHOUSE_INITIAL_LOAD_ALLOW_NON_EMPTY_TABLES")
+}
+
+func PeerDBSnapshotNoProgressTimeoutHours(ctx context.Context, env map[string]string) (uint32, error) {
+	return dynamicConfUnsigned[uint32](ctx, env, "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS")
 }
 
 func PeerDBSkipSnapshotExport(ctx context.Context, env map[string]string) (bool, error) {

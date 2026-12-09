@@ -1282,6 +1282,13 @@ func TestTemporalKnownErrorsShouldBeCorrectlyClassified(t *testing.T) {
 				Code:   exceptions.ApplicationErrorTypeIrrecoverableExistingSlot.String(),
 			},
 		},
+		exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress: {
+			errorClass: ErrorNotifySnapshotNoProgress,
+			errInfo: ErrorInfo{
+				Source: ErrorSourceOther,
+				Code:   exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress.String(),
+			},
+		},
 	} {
 		t.Run(code.String(), func(t *testing.T) {
 			errorClass, errInfo := GetErrorClass(t.Context(), temporal.NewNonRetryableApplicationError(

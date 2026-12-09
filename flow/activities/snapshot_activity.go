@@ -8,13 +8,16 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/PeerDB-io/peerdb/flow/alerting"
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	"github.com/PeerDB-io/peerdb/flow/connectors/utils/monitoring"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
 
 type SlotSnapshotState struct {
@@ -223,4 +226,36 @@ func (a *SnapshotActivity) GetDefaultPartitionKeyForTables(
 	}
 
 	return output, nil
+}
+
+func (a *SnapshotActivity) FailSnapshotWithoutProgress(
+	ctx context.Context, flowJobName string, env map[string]string, snapshotStart time.Time,
+) error {
+	ctx = context.WithValue(ctx, shared.FlowNameKey, flowJobName)
+	timeoutHours, err := internal.PeerDBSnapshotNoProgressTimeoutHours(ctx, env)
+	if err != nil {
+		return err
+	}
+	if timeoutHours == 0 {
+		return nil
+	}
+	timeout := time.Duration(timeoutHours) * time.Hour
+	cutoff := time.Now().Add(-timeout)
+	if snapshotStart.After(cutoff) {
+		return nil
+	}
+	stalled, err := monitoring.NoQRepPartitionCompletedSince(ctx, a.CatalogPool, flowJobName, cutoff)
+	if err != nil {
+		return err
+	}
+	if !stalled {
+		return nil
+	}
+	return a.Alerter.LogFlowError(ctx, flowJobName, temporal.NewNonRetryableApplicationError(
+		fmt.Sprintf("initial load failed: no partition completed in the last %d hours. "+
+			"Review the earlier errors for this mirror, resolve the cause, then resync the mirror. "+
+			"If there are no errors, verify that the partition key is indexed and evenly distributed, "+
+			"and that reads from the source database are not throttled.",
+			timeoutHours),
+		exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress.String(), nil))
 }
