@@ -326,6 +326,30 @@ func (c *PostgresConnector) NormalizeRecords(
 		alwaysIdentityColumns: alwaysIdentityColumns,
 	}
 
+	parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
+	if err != nil {
+		return model.NormalizeResponse{}, err
+	}
+	if parallelism < 1 {
+		return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
+	}
+	// c.conn applies tables too, so it counts toward the parallelism
+	workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
+	defer func() {
+		for _, conn := range workers {
+			conn.Close(ctx)
+		}
+	}()
+	for range cap(workers) {
+		conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+		if err != nil {
+			return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
+		}
+		workers = append(workers, conn)
+		// a worker idles while a batch has no table for it
+		setIdleSessionTimeout(ctx, conn, c.logger)
+	}
+
 	totalRowsAffected := 0
 	for batchID := normBatchID + 1; batchID <= req.SyncBatchID; batchID++ {
 		unchangedToastColumnsMap, err := c.getTableNametoUnchangedCols(ctx, req.FlowJobName, batchID)
@@ -334,7 +358,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		}
 		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
 
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen)
+		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
