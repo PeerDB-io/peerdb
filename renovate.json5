@@ -4,6 +4,13 @@
     "local>PeerDB-io/.github:renovate-config",
     ":preserveSemverRanges"
   ],
+  // Adds the label `ai-fix-me` to all updates PRs,
+  // this has the effect of making `peerdb-nerve` agent to try to fix 
+  // its broken rules.
+  // The agent will disable auto merge and add `stop-updating`, this way 
+  // proposed changes should be reviewed by a human and won't get overwritten
+  // by renovate updates. 
+  "addLabels": ["ai-fix-me"],
   "prBodyNotes": [
     // This adds a comment in the description referencing the continuous task of keeping deps up to date
     "Part of https://linear.app/clickhouse/issue/DBI-1390"
@@ -143,16 +150,6 @@
       "dependencyDashboardApproval": true,
       "automerge": false
     },
-    // This package rule adds the label `ai-fix-me` to all updates PRs,
-    // this has the effect of making `peerdb-nerve` agent to try to fix 
-    // its broken rules.
-    // The agent will disable auto merge and add `stop-updating`, this way 
-    // proposed changes should be reviewed by a human and won't get overwritten
-    // by renovate updates. 
-    {
-      "matchPackageNames": ["*"],
-      "addLabels": ["ai-fix-me"]
-    }
   ],
   "vulnerabilityAlerts": {
     "enabled": true
