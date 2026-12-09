@@ -252,6 +252,10 @@ func (a *SnapshotActivity) FailSnapshotWithoutProgress(
 		return nil
 	}
 	return a.Alerter.LogFlowError(ctx, flowJobName, temporal.NewNonRetryableApplicationError(
-		fmt.Sprintf("initial load made no progress for %s", timeout),
+		fmt.Sprintf("initial load failed: no partition completed in the last %d hours. "+
+			"Review the earlier errors for this mirror, resolve the cause, then resync the mirror. "+
+			"If there are no errors, verify that the partition key is indexed and evenly distributed, "+
+			"and that reads from the source database are not throttled.",
+			timeoutHours),
 		exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress.String(), nil))
 }
