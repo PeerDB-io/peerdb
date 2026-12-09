@@ -399,7 +399,7 @@ func (a *FlowableActivity) DrainActivity(
 	logger := internal.LoggerFromCtx(ctx)
 	destinationType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.DestinationName)
 	if err != nil {
-		return err
+		return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
 	}
 	// Query-based CDC tracks batches per table and has its own normalize.
 	// (e.g: BigQuery source)
@@ -410,19 +410,19 @@ func (a *FlowableActivity) DrainActivity(
 	} else { // Event subscription based CDC: Postgres, MySQL, MongoDB, ...
 		sourceType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.SourceName)
 		if err != nil {
-			return err
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
 		}
 		lastNormBatchID, err := getInitialNormalizeBatchID(
 			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
 		)
 		if err != nil {
-			return err
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
 		}
 		batchID, err := getLastSyncBatchID(
 			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
 		)
 		if err != nil {
-			return err
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
 		}
 		progress := newSyncNormalizeProgress(batchID, lastNormBatchID)
 		if err := a.startNormalize(ctx, config, sourceType, batchID, progress); err != nil {
