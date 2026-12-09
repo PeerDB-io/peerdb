@@ -234,6 +234,65 @@ func (c *PostgresConnector) getNullableColumns(ctx context.Context, relID uint32
 	return nullableCols, err
 }
 
+// generatedColumn is a source column declared GENERATED ALWAYS AS (expr).
+type generatedColumn struct {
+	expr string
+	// the table's other columns that expr reads
+	references []string
+	kind       protos.GeneratedColumnKind
+}
+
+// getGeneratedColumns reads the table's generated columns, by name. The expression is rendered with an empty
+// search_path, the way pg_dump renders it, so every function, type and operator outside pg_catalog comes out
+// schema-qualified and means the same on the destination whatever its search_path is.
+func (c *PostgresConnector) getGeneratedColumns(ctx context.Context, relID uint32) (map[string]generatedColumn, error) {
+	tx, err := c.conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("error starting transaction to read generated columns of table %v: %w", relID, err)
+	}
+	defer shared.RollbackTx(tx, c.logger)
+	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('search_path', '', true)"); err != nil {
+		return nil, fmt.Errorf("error clearing search_path to read generated columns of table %v: %w", relID, err)
+	}
+
+	// The columns an expression reads come from pg_depend. Postgres 18 records them against the pg_attrdef row,
+	// older versions against the generated column itself.
+	rows, err := tx.Query(ctx, `SELECT a.attname::text, a.attgenerated::text, pg_catalog.pg_get_expr(d.adbin, d.adrelid),
+		ARRAY(SELECT r.attname::text FROM pg_catalog.pg_depend dep
+			JOIN pg_catalog.pg_attribute r ON r.attrelid = dep.refobjid AND r.attnum = dep.refobjsubid
+			WHERE dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND dep.refobjid = a.attrelid
+			AND dep.refobjsubid > 0 AND dep.refobjsubid <> a.attnum
+			AND ((dep.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass AND dep.objid = d.oid)
+				OR (dep.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND dep.objid = a.attrelid
+					AND dep.objsubid = a.attnum)))
+		FROM pg_catalog.pg_attribute a
+		JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+		WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated <> ''`, relID)
+	if err != nil {
+		return nil, fmt.Errorf("error getting generated columns for table %v: %w", relID, err)
+	}
+
+	var name, attgenerated, expr string
+	var references []string
+	generated := make(map[string]generatedColumn)
+	if _, err := pgx.ForEachRow(rows, []any{&name, &attgenerated, &expr, &references}, func() error {
+		var kind protos.GeneratedColumnKind
+		switch attgenerated {
+		case "s":
+			kind = protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_STORED
+		case "v":
+			kind = protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_VIRTUAL
+		default:
+			return fmt.Errorf("column %s of table %v has unknown attgenerated %q", name, relID, attgenerated)
+		}
+		generated[name] = generatedColumn{kind: kind, expr: expr, references: references}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("error reading generated columns for table %v: %w", relID, err)
+	}
+	return generated, nil
+}
+
 func (c *PostgresConnector) tableExists(ctx context.Context, schemaTable *common.QualifiedTable) (bool, error) {
 	var exists pgtype.Bool
 	if err := c.conn.QueryRow(ctx,
@@ -688,6 +747,7 @@ func generateCreateTableSQLForNormalizedTable(
 	config *protos.SetupNormalizedTableBatchInput,
 	dstSchemaTable *common.QualifiedTable,
 	tableSchema *protos.TableSchema,
+	dstVersion shared.PGVersion,
 ) string {
 	createTableSQLArray := make([]string, 0, len(tableSchema.Columns)+2)
 	for _, column := range tableSchema.Columns {
@@ -715,7 +775,7 @@ func generateCreateTableSQLForNormalizedTable(
 		}
 
 		createTableSQLArray = append(createTableSQLArray,
-			fmt.Sprintf("%s %s%s", common.QuoteIdentifier(column.Name), pgColumnType, notNull))
+			fmt.Sprintf("%s %s%s%s", common.QuoteIdentifier(column.Name), pgColumnType, generatedClause(column, dstVersion), notNull))
 	}
 
 	if config.SoftDeleteColName != "" {
@@ -739,6 +799,25 @@ func generateCreateTableSQLForNormalizedTable(
 	}
 
 	return fmt.Sprintf(createNormalizedTableSQL, dstSchemaTable.String(), strings.Join(createTableSQLArray, ","))
+}
+
+// generatedClause makes a source generated column generated on the destination too. pgoutput never sends a
+// virtual column, nor a stored one before Postgres 18 or without publish_generated_columns, so a plain
+// destination column would get the initial load's values and then NULL from every CDC insert and update.
+// Normalize and the initial load leave destination generated columns out, and the destination computes them.
+func generatedClause(column *protos.FieldDescription, dstVersion shared.PGVersion) string {
+	switch column.GeneratedKind {
+	case protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_STORED:
+		return fmt.Sprintf(" GENERATED ALWAYS AS (%s) STORED", column.GeneratedExpr)
+	case protos.GeneratedColumnKind_GENERATED_COLUMN_KIND_VIRTUAL:
+		// virtual columns came with Postgres 18; before it, storing the value reads the same
+		if dstVersion >= shared.POSTGRES_18 {
+			return fmt.Sprintf(" GENERATED ALWAYS AS (%s) VIRTUAL", column.GeneratedExpr)
+		}
+		return fmt.Sprintf(" GENERATED ALWAYS AS (%s) STORED", column.GeneratedExpr)
+	default:
+		return ""
+	}
 }
 
 func (c *PostgresConnector) GetLastSyncBatchID(ctx context.Context, jobName string) (int64, error) {
