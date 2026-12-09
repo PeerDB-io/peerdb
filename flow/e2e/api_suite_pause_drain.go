@@ -25,7 +25,7 @@ type PauseDrainSource struct {
 	Cols string
 }
 
-// pauseDrainMirror is a running mirror with one batch synced whose normalize is stalled.
+// pauseDrainMirror is a running mirror with two batches synced whose normalize is stalled.
 type pauseDrainMirror struct {
 	t           *testing.T
 	api         protos.FlowServiceClient
@@ -66,10 +66,13 @@ func startStalledMirror(ch ClickHouseSuite, source PauseDrainSource, name string
 		ch:          ch,
 	}
 
-	source.Insert(srcTable, 2)
-	EnvWaitFor(t, env, 3*time.Minute, "batch synced but not normalized", func() bool {
-		return m.pendingBatches() > 0
-	})
+	// each row is inserted once the previous one is synced, so every row gets its own batch
+	for batch := int64(1); batch <= 2; batch++ {
+		source.Insert(srcTable, int(batch)+1)
+		EnvWaitFor(t, env, 3*time.Minute, "batches synced but not normalized", func() bool {
+			return m.pendingBatches() >= batch
+		})
+	}
 	return m
 }
 
