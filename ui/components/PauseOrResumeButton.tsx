@@ -78,6 +78,16 @@ export default function PauseOrResumeButton({
         >
           <Label>Resume mirror</Label>
         </Button>
+        {canDrain && status === FlowStatus[FlowStatus.STATUS_PAUSED] && (
+          <Button
+            style={{ width: '100%', justifyContent: 'left' }}
+            disabled={pending}
+            title='Wait for pending data to reach ClickHouse. Wait for Paused status before migrating.'
+            onClick={() => transition(FlowStatus.STATUS_PAUSED, true)}
+          >
+            <Label>Drain mirror</Label>
+          </Button>
+        )}
       </>
     );
   } else {
