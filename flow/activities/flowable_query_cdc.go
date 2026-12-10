@@ -608,9 +608,6 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 	destTable := tableMapping.DestinationTableIdentifier
 	logger := log.With(internal.LoggerFromCtx(ctx), slog.String("table", sourceTable))
 	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(logger, a.CatalogPool)
-	metricsOptions := metric.WithAttributeSet(attribute.NewSet(
-		attribute.String(otel_metrics.DestinationTableNameKey, destTable),
-	))
 
 	wasLagging := false
 	retryInterval := time.Minute
@@ -621,38 +618,9 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 		}
 		lastNormalized := progress.NormalizedBatchID()
 
-		// bounded parallelism: only normalize into the destination for up to
-		// normParallelism tables at once.
 		startBatchID := lastNormalized + 1
-		normCounts, normErr, fatalErr := func() (*model.RecordTypeCounts, error, error) {
-			release, err := acquire(ctx, normSem, logger, "normalize")
-			if err != nil {
-				return nil, err, nil
-			}
-			defer release()
-
-			dstConn, dstClose, err := connectors.GetByNameAs[connectors.QueryCDCNormalizeConnector](ctx, config.Env,
-				a.CatalogPool, config.DestinationName)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to get destination connector: %w", err)
-			}
-			defer dstClose(ctx)
-
-			logger.Info("[cdc] starting normalize",
-				slog.Int64("startBatchID", startBatchID), slog.Int64("endBatchID", targetBatchID))
-			normCounts, err := dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
-				Env:               config.Env,
-				FlowJobName:       flowName,
-				TableMapping:      tableMapping,
-				TableSchema:       tableNameSchemaMapping[destTable],
-				Version:           config.Version,
-				Flags:             config.Flags,
-				StartBatchID:      startBatchID,
-				EndBatchID:        targetBatchID,
-				SoftDeleteColName: config.SoftDeleteColName,
-			})
-			return normCounts, err, nil
-		}()
+		normCounts, normErr, fatalErr := a.normalizeQueryCDCBatches(
+			ctx, logger, config, tableMapping, tableNameSchemaMapping, normSem, startBatchID, targetBatchID)
 		if fatalErr != nil {
 			return a.Alerter.LogFlowError(ctx, flowName, fatalErr)
 		}
@@ -681,12 +649,126 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 			return a.Alerter.LogFlowError(ctx, flowName, err)
 		}
 		progress.RecordNormalizedBatch(targetBatchID)
-		a.OtelManager.Metrics.LastNormalizedBatchIdGauge.Record(ctx, targetBatchID, metricsOptions)
-		numReplicated := normCounts.InsertCount.Load() + normCounts.UpdateCount.Load() + normCounts.DeleteCount.Load()
-		if numReplicated > 0 {
-			a.Alerter.LogFlowInfo(ctx, flowName,
-				fmt.Sprintf("replicated %d rows to destination for table %s", numReplicated, destTable))
-		}
-		logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", targetBatchID))
+		a.reportQueryCDCNormalized(ctx, logger, flowName, destTable, targetBatchID, normCounts)
 	}
+}
+
+// normalizeQueryCDCBatches inserts one table's staged batches startBatchID..endBatchID into its
+// destination table. The first error is a failed normalize the caller may retry; the second means
+// the destination connector could not be created.
+func (a *FlowableActivity) normalizeQueryCDCBatches(
+	ctx context.Context,
+	logger log.Logger,
+	config *protos.FlowConnectionConfigsCore,
+	tableMapping *protos.TableMapping,
+	tableNameSchemaMapping map[string]*protos.TableSchema,
+	normalizationSemaphore chan struct{},
+	startBatchID int64,
+	endBatchID int64,
+) (*model.RecordTypeCounts, error, error) {
+	// bounded parallelism: only normalize into the destination for up to
+	// normParallelism tables at once.
+	release, err := acquire(ctx, normalizationSemaphore, logger, "normalize")
+	if err != nil {
+		return nil, err, nil
+	}
+	defer release()
+
+	dstConn, dstClose, err := connectors.GetByNameAs[connectors.QueryCDCNormalizeConnector](ctx, config.Env,
+		a.CatalogPool, config.DestinationName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get destination connector: %w", err)
+	}
+	defer dstClose(ctx)
+
+	logger.Info("[cdc] starting normalize",
+		slog.Int64("startBatchID", startBatchID), slog.Int64("endBatchID", endBatchID))
+	normCounts, err := dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
+		Env:               config.Env,
+		FlowJobName:       config.FlowJobName,
+		TableMapping:      tableMapping,
+		TableSchema:       tableNameSchemaMapping[tableMapping.DestinationTableIdentifier],
+		Version:           config.Version,
+		Flags:             config.Flags,
+		StartBatchID:      startBatchID,
+		EndBatchID:        endBatchID,
+		SoftDeleteColName: config.SoftDeleteColName,
+	})
+	return normCounts, err, nil
+}
+
+// reportQueryCDCNormalized records the metric and logs for a table whose batches up through
+// normalizedBatchID were just normalized.
+func (a *FlowableActivity) reportQueryCDCNormalized(
+	ctx context.Context,
+	logger log.Logger,
+	flowName string,
+	destTable string,
+	normalizedBatchID int64,
+	normCounts *model.RecordTypeCounts,
+) {
+	a.OtelManager.Metrics.LastNormalizedBatchIdGauge.Record(ctx, normalizedBatchID, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String(otel_metrics.DestinationTableNameKey, destTable),
+	)))
+	numReplicated := normCounts.InsertCount.Load() + normCounts.UpdateCount.Load() + normCounts.DeleteCount.Load()
+	if numReplicated > 0 {
+		a.Alerter.LogFlowInfo(ctx, flowName,
+			fmt.Sprintf("replicated %d rows to destination for table %s", numReplicated, destTable))
+	}
+	logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", normalizedBatchID))
+}
+
+// drainQueryCDC is DrainActivity for the query-based CDC path, where every table keeps its own
+// synced and normalized batch IDs. It normalizes each table's pending batches, with the same
+// parallelism limit as queryCDCNormalizeLoop. It runs only after SyncFlow has stopped, so the
+// tables' synced batch IDs are stable.
+func (a *FlowableActivity) drainQueryCDC(ctx context.Context, config *protos.FlowConnectionConfigsCore) error {
+	flowName := config.FlowJobName
+	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(internal.LoggerFromCtx(ctx), a.CatalogPool)
+
+	normParallelism, err := internal.PeerDBQueryCDCNormalizeParallelism(ctx, config.Env)
+	if err != nil {
+		return fmt.Errorf("failed to get CDC table normalize parallelism: %w", err)
+	}
+	var normSemaphore chan struct{}
+	if normParallelism > 0 {
+		normSemaphore = make(chan struct{}, normParallelism)
+	}
+
+	tableNameSchemaMapping, err := a.getTableNameSchemaMapping(ctx, flowName)
+	if err != nil {
+		return fmt.Errorf("failed to get table name schema mapping: %w", err)
+	}
+
+	pendingByTable, err := pgMetadata.GetQueryCDCPendingBatches(ctx, flowName)
+	if err != nil {
+		return err
+	}
+
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, tableMapping := range config.TableMappings {
+		sourceTable := tableMapping.SourceTableIdentifier
+		pending, ok := pendingByTable[sourceTable]
+		if !ok {
+			continue
+		}
+		group.Go(func() error {
+			logger := log.With(internal.LoggerFromCtx(groupCtx), slog.String("table", sourceTable))
+			endBatchID := pending.EndBatchID
+			normCounts, normErr, fatalErr := a.normalizeQueryCDCBatches(
+				groupCtx, logger, config, tableMapping, tableNameSchemaMapping, normSemaphore, pending.StartBatchID, endBatchID)
+			if fatalErr != nil {
+				return fatalErr
+			}
+			if normErr != nil {
+				return fmt.Errorf("failed to drain table %s: %w", sourceTable, normErr)
+			}
+			if err := pgMetadata.RecordQueryCDCNormalize(groupCtx, flowName, sourceTable, endBatchID, normCounts, time.Now()); err != nil {
+				return err
+			}
+			a.reportQueryCDCNormalized(groupCtx, logger, flowName, tableMapping.DestinationTableIdentifier, endBatchID, normCounts)
+			return nil
+		})
+	}
+	return group.Wait()
 }

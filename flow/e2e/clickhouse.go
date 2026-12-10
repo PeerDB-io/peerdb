@@ -494,6 +494,8 @@ func (s ClickHouseSuite) CreateSlowInsertViaMV(tableName string, sleepSeconds in
 	}
 	cleanup := func() {
 		defer ch.Close()
+		// drop before killing: an INSERT started between a kill and a later drop would keep the view and never be killed
+		require.NoError(s.t, ch.Exec(s.t.Context(), "DROP VIEW IF EXISTS "+mvName))
 		rows, err := ch.Query(s.t.Context(), fmt.Sprintf(
 			`KILL QUERY WHERE current_database = currentDatabase() AND query ILIKE 'INSERT INTO%%%s%%' SYNC`, tableName))
 		// ClickHouse 26.11+ throws NOTHING_TO_KILL when nothing matches (kill_throw_if_noop)
@@ -503,7 +505,6 @@ func (s ClickHouseSuite) CreateSlowInsertViaMV(tableName string, sleepSeconds in
 			rows.Close()
 		}
 		require.NoError(s.t, err)
-		require.NoError(s.t, ch.Exec(s.t.Context(), "DROP VIEW IF EXISTS "+mvName))
 	}
 	return cleanup, nil
 }
