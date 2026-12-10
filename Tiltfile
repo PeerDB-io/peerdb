@@ -19,6 +19,10 @@ ci = os.getenv('PEERDB_CI') == '1'
 compose = read_yaml('./docker-compose-dev.yml')
 if ci:
     compose['services'].pop('peerdb-ui')
+    # Delve host ports sit in the Linux ephemeral range, so an outbound connection on the
+    # runner can grab one and fail the container bind. CI never attaches a debugger.
+    for svc in ['flow-api', 'flow-worker', 'flow-snapshot-worker']:
+        compose['services'][svc]['ports'] = [p for p in compose['services'][svc]['ports'] if not p.endswith(':40000')]
 
 # CI can load the flow images, built once per workflow run, instead of having
 # every runner build them. Drop their compose build sections too, so neither
