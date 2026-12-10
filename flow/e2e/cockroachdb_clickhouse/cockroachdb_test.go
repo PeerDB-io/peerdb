@@ -608,6 +608,33 @@ func pullOneBatch(
 	return records, stream.GetLastCheckpoint(), <-pullErr
 }
 
+// pullUntil runs PullRecords batches, each resuming from the previous batch's
+// checkpoint, until done accepts the accumulated records. A batch ends at the
+// first resolved timestamp past its idle deadline, which can cover only a
+// prefix of the pending events, so one batch is not guaranteed to hold them all.
+func pullUntil(
+	t *testing.T,
+	ctx context.Context,
+	conn *conncockroachdb.CockroachDBConnector,
+	makeRequest func(model.CdcCheckpoint) *model.PullRecordsRequest[model.RecordItems],
+	offset model.CdcCheckpoint,
+	done func([]model.Record[model.RecordItems]) bool,
+) ([]model.Record[model.RecordItems], model.CdcCheckpoint) {
+	t.Helper()
+	var records []model.Record[model.RecordItems]
+	for range 5 {
+		batch, checkpoint, err := pullOneBatch(t, ctx, conn, makeRequest(offset))
+		require.NoError(t, err)
+		records = append(records, batch...)
+		offset = checkpoint
+		if done(records) {
+			return records, offset
+		}
+	}
+	t.Fatalf("expected events did not arrive within 5 batches, got %d records", len(records))
+	return nil, model.CdcCheckpoint{}
+}
+
 func (s CockroachDBSuite) Test_CDC_Live_PullRecords() {
 	t := s.t
 	ctx := t.Context()
@@ -671,10 +698,6 @@ func (s CockroachDBSuite) Test_CDC_Live_PullRecords() {
 		}
 	}
 
-	records, checkpoint, err := pullOneBatch(t, ctx, cfConn, makeRequest(lastOffset))
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(records), 6, "3 inserts + 1 update + 1 delete + 1 mixed-case insert")
-
 	// the connector passes duplicates through (at-least-once delivery, e.g.
 	// after a mid-batch reconnect while a parallel test flips rangefeeds), so
 	// events are asserted as a set: every expected event arrives, nothing
@@ -705,10 +728,29 @@ func (s CockroachDBSuite) Test_CDC_Live_PullRecords() {
 		{"cdc_rows_dst", 3, "delete"},
 		{"cdc_mixed_dst", 10, "insert"},
 	}
-	seen := map[cdcEvent]int{}
+	countEvents := func(records []model.Record[model.RecordItems]) map[cdcEvent]int {
+		seen := map[cdcEvent]int{}
+		for _, record := range records {
+			seen[recordEvent(record)]++
+		}
+		return seen
+	}
+	hasEvents := func(want ...cdcEvent) func([]model.Record[model.RecordItems]) bool {
+		return func(records []model.Record[model.RecordItems]) bool {
+			seen := countEvents(records)
+			for _, event := range want {
+				if seen[event] == 0 {
+					return false
+				}
+			}
+			return true
+		}
+	}
+
+	records, checkpoint := pullUntil(t, ctx, cfConn, makeRequest, lastOffset, hasEvents(expectedEvents...))
+	seen := countEvents(records)
 	for _, record := range records {
 		event := recordEvent(record)
-		seen[event]++
 		switch typed := record.(type) {
 		case *model.InsertRecord[model.RecordItems]:
 			if event == (cdcEvent{"cdc_rows_dst", 1, "insert"}) {
@@ -744,8 +786,8 @@ func (s CockroachDBSuite) Test_CDC_Live_PullRecords() {
 	require.NoError(t, s.source.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES (4, 'd', NULL, NULL, NULL)", plainSrc)))
 	require.NoError(t, s.source.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES (11, 'mixed2')", mixedSQL)))
 
-	records2, checkpoint2, err := pullOneBatch(t, ctx, cfConn, makeRequest(checkpoint))
-	require.NoError(t, err)
+	records2, checkpoint2 := pullUntil(t, ctx, cfConn, makeRequest, checkpoint,
+		hasEvents(cdcEvent{"cdc_rows_dst", 4, "insert"}, cdcEvent{"cdc_mixed_dst", 11, "insert"}))
 	newRows := map[string]int{}
 	for _, record := range records2 {
 		dst := record.GetDestinationTableName()
