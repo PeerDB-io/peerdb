@@ -112,6 +112,17 @@ func (m *pauseDrainMirror) pendingBatches() int64 {
 	return pending
 }
 
+// syncedBatches is the last synced batch of the mirror, summed over tables for query-based CDC sources.
+func (m *pauseDrainMirror) syncedBatches() int64 {
+	m.t.Helper()
+	var synced int64
+	EnvNoError(m.t, m.env, m.ch.Catalog().QueryRow(m.t.Context(), `SELECT
+		COALESCE((SELECT sync_batch_id FROM metadata_last_sync_state WHERE job_name = $1), 0) +
+		COALESCE((SELECT SUM(synced_batch_id)::bigint FROM query_cdc_replication_state WHERE flow_name = $1), 0)`,
+		m.flowJobName).Scan(&synced))
+	return synced
+}
+
 // requireDrainBlocked checks that the mirror keeps draining while normalize is stalled.
 func (m *pauseDrainMirror) requireDrainBlocked() {
 	m.t.Helper()
@@ -142,7 +153,8 @@ func RunPauseDrainFromRunning(ch ClickHouseSuite, source PauseDrainSource) {
 	m.requireDrained()
 }
 
-// RunPauseDrainFromPaused pauses a mirror without draining, then drains it.
+// RunPauseDrainFromPaused pauses a mirror without draining, then drains it. A row inserted while
+// draining is not synced until the mirror resumes.
 func RunPauseDrainFromPaused(ch ClickHouseSuite, source PauseDrainSource) {
 	m := startStalledMirror(ch, source, "drain_paused")
 	defer m.stop()
@@ -150,10 +162,20 @@ func RunPauseDrainFromPaused(ch ClickHouseSuite, source PauseDrainSource) {
 	require.NoError(m.t, m.requestState(protos.FlowStatus_STATUS_PAUSED, false))
 	m.waitForStatus(protos.FlowStatus_STATUS_PAUSED)
 	require.Positive(m.t, m.pendingBatches(), "a plain pause must not normalize the pending batch")
+	synced := m.syncedBatches()
 
 	require.NoError(m.t, m.requestState(protos.FlowStatus_STATUS_PAUSED, true))
+	m.waitForStatus(protos.FlowStatus_STATUS_DRAINING)
+	m.source.Insert(m.srcTable, 4)
 	m.requireDrainBlocked()
-	m.requireDrained()
+
+	m.unstall()
+	m.waitForStatus(protos.FlowStatus_STATUS_PAUSED)
+	require.Zero(m.t, m.pendingBatches())
+	require.Equal(m.t, synced, m.syncedBatches(), "draining must not sync new batches")
+
+	require.NoError(m.t, m.requestState(protos.FlowStatus_STATUS_RUNNING, false))
+	EnvWaitForEqualTablesWithNames(m.env, m.ch, "row inserted while draining synced after resume", m.srcTable, m.dstTable, m.source.Cols)
 }
 
 // RunPauseDrainInterruptedByPause sends a plain pause to a draining mirror: the drain stops before
