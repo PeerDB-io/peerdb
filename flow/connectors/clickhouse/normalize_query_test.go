@@ -282,10 +282,10 @@ func TestBuildQueryAddedColumnDefault(t *testing.T) {
 		query := build(t, nil)
 		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'Data_Region'), "+
 			"JSONExtract(_peerdb_data, 'Data_Region', 'LowCardinality(String)'), "+
-			"CAST('US', 'LowCardinality(String)')) AS `Data_Region`,")
+			"CAST(materialize('US'), 'LowCardinality(String)')) AS `Data_Region`,")
 		require.Contains(t, query, "if(JSONHas(_peerdb_match_data, 'Data_Region'), "+
 			"JSONExtract(_peerdb_match_data, 'Data_Region', 'LowCardinality(String)'), "+
-			"CAST('US', 'LowCardinality(String)')) AS `Data_Region`,")
+			"CAST(materialize('US'), 'LowCardinality(String)')) AS `Data_Region`,")
 		require.Contains(t, query, "JSONExtract(_peerdb_data, 'id', 'Int64') AS `id`,")
 		require.Equal(t, 2, strings.Count(query, "JSONHas("))
 	})
@@ -293,7 +293,7 @@ func TestBuildQueryAddedColumnDefault(t *testing.T) {
 	t.Run("time default with Time64", func(t *testing.T) {
 		query := build(t, []string{shared.Flag_ClickHouseTime64Enabled})
 		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'start'), "+
-			"toTime64OrNull(JSONExtractString(_peerdb_data, 'start'), 6), CAST('13:14:15', 'Time64(6)')) AS `start`,")
+			"toTime64OrNull(JSONExtractString(_peerdb_data, 'start'), 6), CAST(materialize('13:14:15'), 'Time64(6)')) AS `start`,")
 	})
 
 	t.Run("time default without Time64 is not applied", func(t *testing.T) {

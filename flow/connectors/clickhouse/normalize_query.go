@@ -212,7 +212,9 @@ func (t *NormalizeQueryGenerator) BuildQuery(ctx context.Context) (string, error
 			}
 			// Rows synced before the column was added have no key for it. Extracting would write the
 			// type's zero value, and that newer version would replace the column default on merge.
-			return fmt.Sprintf("if(JSONHas(%s, %s), %s, CAST(%s, %s))",
+			// materialize keeps the default from being folded into a constant: on a cluster ClickHouse
+			// sends folded Time64 constants to other shards as an unparsable number.
+			return fmt.Sprintf("if(JSONHas(%s, %s), %s, CAST(materialize(%s), %s))",
 				source, quotedColName, extract(source), *defaultExpr, peerdb_clickhouse.QuoteLiteral(clickHouseType))
 		}
 
