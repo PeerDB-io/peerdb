@@ -26,7 +26,6 @@ const (
 	ErrorMetadataTableCount     = "tableCount"
 )
 
-// ErrUnderMaintenance is the message of the Unavailable error that PeerDB returns while maintenance mode is on.
 var ErrUnderMaintenance = errors.New("PeerDB is under maintenance. Please retry in a few minutes")
 
 type SourceTablesMissingError struct {
