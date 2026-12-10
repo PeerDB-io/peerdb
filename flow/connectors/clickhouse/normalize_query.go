@@ -148,203 +148,77 @@ func (t *NormalizeQueryGenerator) BuildQuery(ctx context.Context) (string, error
 		}
 		clickHouseType = qvalue.ConvertJSONTypeToUppercase(clickHouseType)
 
-		switch clickHouseType {
-		case "Time64(6)", "Nullable(Time64(6))":
-			fmt.Fprintf(&projection,
-				"toTime64OrNull(JSONExtractString(_peerdb_data, %s), 6) AS %s,",
-				peerdb_clickhouse.QuoteLiteral(colName),
-				peerdb_clickhouse.QuoteIdentifier(dstColName),
-			)
-			if t.enablePrimaryUpdate {
-				fmt.Fprintf(&projectionUpdate,
-					"toTime64OrNull(JSONExtractString(_peerdb_match_data, %s), 6) AS %s,",
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
+		var binaryFormat internal.BinaryFormat
+		if colType == types.QValueKindBytes {
+			binaryFormat, err = internal.PeerDBBinaryFormat(ctx, t.env)
+			if err != nil {
+				return "", err
 			}
-		case "Date32", "Nullable(Date32)":
-			fmt.Fprintf(&projection,
-				"%s AS %s,",
-				clampDates(fmt.Sprintf("toDate32(parseDateTime64BestEffortOrNull(JSONExtractString(_peerdb_data, %s),6,'UTC'))",
-					peerdb_clickhouse.QuoteLiteral(colName))),
-				peerdb_clickhouse.QuoteIdentifier(dstColName),
-			)
-			if t.enablePrimaryUpdate {
-				fmt.Fprintf(&projectionUpdate,
-					"%s AS %s,",
-					clampDates(fmt.Sprintf("toDate32(parseDateTime64BestEffortOrNull(JSONExtractString(_peerdb_match_data, %s),6,'UTC'))",
-						peerdb_clickhouse.QuoteLiteral(colName))),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-			}
-		case "DateTime64(6)", "Nullable(DateTime64(6))":
-			// Handle legacy path where TIME is stored as DateTime64 (before Time64 support)
-			if colType == types.QValueKindTime || colType == types.QValueKindTimeTZ {
-				time64Supported := slices.Contains(t.flags, shared.Flag_ClickHouseTime64Enabled)
-				fmt.Fprintf(&projection, "%s AS %s,",
-					extendedTimeToDateTime(fmt.Sprintf("JSONExtractString(_peerdb_data, %s)",
-						peerdb_clickhouse.QuoteLiteral(colName)), time64Supported),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-				if t.enablePrimaryUpdate {
-					fmt.Fprintf(&projectionUpdate, "%s AS %s,",
-						extendedTimeToDateTime(fmt.Sprintf("JSONExtractString(_peerdb_match_data, %s)",
-							peerdb_clickhouse.QuoteLiteral(colName)), time64Supported),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-				}
-			} else {
-				fmt.Fprintf(&projection,
-					"%s AS %s,",
-					clampTimestamps(fmt.Sprintf("parseDateTime64BestEffortOrNull(JSONExtractString(_peerdb_data, %s),6,'UTC')",
-						peerdb_clickhouse.QuoteLiteral(colName))),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-				if t.enablePrimaryUpdate {
-					fmt.Fprintf(&projectionUpdate,
-						"%s AS %s,",
-						clampTimestamps(fmt.Sprintf("parseDateTime64BestEffortOrNull(JSONExtractString(_peerdb_match_data, %s),6,'UTC')",
-							peerdb_clickhouse.QuoteLiteral(colName))),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-				}
-			}
-		case "Array(DateTime64(6))", "Array(Nullable(DateTime64(6)))", "Nullable(Array(DateTime64(6)))":
-			if colType == types.QValueKindArrayTime {
-				// Array-of-TIME shares ClickHouse's Array(DateTime64(6)) representation with
-				// Array-of-TIMESTAMP, so it needs the same extended-time parsing as the
-				// scalar TIME case above, not the timestamp best-effort parser.
-				time64Supported := slices.Contains(t.flags, shared.Flag_ClickHouseTime64Enabled)
-				fmt.Fprintf(&projection,
-					`arrayMap(x -> %s,JSONExtract(_peerdb_data,%s,'Array(String)')) AS %s,`,
-					extendedTimeToDateTime("x", time64Supported),
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-				if t.enablePrimaryUpdate {
-					fmt.Fprintf(&projectionUpdate,
-						`arrayMap(x -> %s,JSONExtract(_peerdb_match_data,%s,'Array(String)')) AS %s,`,
-						extendedTimeToDateTime("x", time64Supported),
-						peerdb_clickhouse.QuoteLiteral(colName),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-				}
-			} else {
-				fmt.Fprintf(&projection,
-					`arrayMap(x -> %s,JSONExtract(_peerdb_data,%s,'Array(String)')) AS %s,`,
-					clampTimestamps("parseDateTime64BestEffortOrNull(x,6,'UTC')"),
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-				if t.enablePrimaryUpdate {
-					fmt.Fprintf(&projectionUpdate,
-						`arrayMap(x -> %s,JSONExtract(_peerdb_match_data,%s,'Array(String)')) AS %s,`,
-						clampTimestamps("parseDateTime64BestEffortOrNull(x,6,'UTC')"),
-						peerdb_clickhouse.QuoteLiteral(colName),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-				}
-			}
-		case "JSON":
-			// JSONExtractString yields '' both for a SQL NULL and for a missing field, and casting '' with
-			// ::JSON raises; every other type lands as its zero value on NULL, so write {} instead.
-			fmt.Fprintf(&projection,
-				"CAST(ifNull(nullIf(JSONExtractString(_peerdb_data, %s), ''), '{}'), 'JSON') AS %s,",
-				peerdb_clickhouse.QuoteLiteral(colName),
-				peerdb_clickhouse.QuoteIdentifier(dstColName),
-			)
-			if t.enablePrimaryUpdate {
-				fmt.Fprintf(&projectionUpdate,
-					"CAST(ifNull(nullIf(JSONExtractString(_peerdb_match_data, %s), ''), '{}'), 'JSON') AS %s,",
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-			}
-		case "Array(JSON)", "Array(Nullable(JSON))":
-			// Arrays of JSON are stored in the raw data as a string holding the whole array.
-			// Extracting the array type straight from the field would find a string and yield [].
-			// A missing field or a JSON null extracts as '', so as the empty array.
-			fmt.Fprintf(&projection, "%s AS %s,",
-				extractJSONArray("JSONExtractString(_peerdb_data, "+peerdb_clickhouse.QuoteLiteral(colName)+")", clickHouseType),
-				peerdb_clickhouse.QuoteIdentifier(dstColName),
-			)
-			if t.enablePrimaryUpdate {
-				fmt.Fprintf(&projectionUpdate, "%s AS %s,",
-					extractJSONArray("JSONExtractString(_peerdb_match_data, "+peerdb_clickhouse.QuoteLiteral(colName)+")", clickHouseType),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-			}
-		case "Nullable(JSON)":
-			// JSONExtractString yields '' both for a JSON null and for a missing field, and casting
-			// '' (or NULL) with ::JSON raises; route those to NULL instead.
-			fmt.Fprintf(&projection,
-				"CAST(nullIf(JSONExtractString(_peerdb_data, %s), ''), 'Nullable(JSON)') AS %s,",
-				peerdb_clickhouse.QuoteLiteral(colName),
-				peerdb_clickhouse.QuoteIdentifier(dstColName),
-			)
-			if t.enablePrimaryUpdate {
-				fmt.Fprintf(&projectionUpdate,
-					"CAST(nullIf(JSONExtractString(_peerdb_match_data, %s), ''), 'Nullable(JSON)') AS %s,",
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-			}
+		}
+		time64Supported := slices.Contains(t.flags, shared.Flag_ClickHouseTime64Enabled)
+		quotedColName := peerdb_clickhouse.QuoteLiteral(colName)
 
-		default:
-			projLen := projection.Len()
+		extract := func(source string) string {
+			jsonString := fmt.Sprintf("JSONExtractString(%s, %s)", source, quotedColName)
+			switch clickHouseType {
+			case "Time64(6)", "Nullable(Time64(6))":
+				return fmt.Sprintf("toTime64OrNull(%s, 6)", jsonString)
+			case "Date32", "Nullable(Date32)":
+				return clampDates(fmt.Sprintf("toDate32(parseDateTime64BestEffortOrNull(%s,6,'UTC'))", jsonString))
+			case "DateTime64(6)", "Nullable(DateTime64(6))":
+				// Handle legacy path where TIME is stored as DateTime64 (before Time64 support)
+				if colType == types.QValueKindTime || colType == types.QValueKindTimeTZ {
+					return extendedTimeToDateTime(jsonString, time64Supported)
+				}
+				return clampTimestamps(fmt.Sprintf("parseDateTime64BestEffortOrNull(%s,6,'UTC')", jsonString))
+			case "Array(DateTime64(6))", "Array(Nullable(DateTime64(6)))", "Nullable(Array(DateTime64(6)))":
+				element := clampTimestamps("parseDateTime64BestEffortOrNull(x,6,'UTC')")
+				if colType == types.QValueKindArrayTime {
+					// Array-of-TIME shares ClickHouse's Array(DateTime64(6)) representation with
+					// Array-of-TIMESTAMP, so it needs the same extended-time parsing as the
+					// scalar TIME case above, not the timestamp best-effort parser.
+					element = extendedTimeToDateTime("x", time64Supported)
+				}
+				return fmt.Sprintf("arrayMap(x -> %s,JSONExtract(%s,%s,'Array(String)'))", element, source, quotedColName)
+			case "JSON":
+				// JSONExtractString yields '' both for a SQL NULL and for a missing field, and casting '' with
+				// ::JSON raises; every other type lands as its zero value on NULL, so write {} instead.
+				return fmt.Sprintf("CAST(ifNull(nullIf(%s, ''), '{}'), 'JSON')", jsonString)
+			case "Array(JSON)", "Array(Nullable(JSON))":
+				// Arrays of JSON are stored in the raw data as a string holding the whole array.
+				// Extracting the array type straight from the field would find a string and yield [].
+				// A missing field or a JSON null extracts as '', so as the empty array.
+				return extractJSONArray(jsonString, clickHouseType)
+			case "Nullable(JSON)":
+				// JSONExtractString yields '' both for a JSON null and for a missing field, and casting
+				// '' (or NULL) with ::JSON raises; route those to NULL instead.
+				return fmt.Sprintf("CAST(nullIf(%s, ''), 'Nullable(JSON)')", jsonString)
+			}
 			if colType == types.QValueKindBytes {
-				format, err := internal.PeerDBBinaryFormat(ctx, t.env)
-				if err != nil {
-					return "", err
-				}
-				switch format {
+				switch binaryFormat {
 				case internal.BinaryFormatRaw:
-					fmt.Fprintf(&projection,
-						"base64Decode(JSONExtractString(_peerdb_data, %s)) AS %s,",
-						peerdb_clickhouse.QuoteLiteral(colName),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-					if t.enablePrimaryUpdate {
-						fmt.Fprintf(&projectionUpdate,
-							"base64Decode(JSONExtractString(_peerdb_match_data, %s)) AS %s,",
-							peerdb_clickhouse.QuoteLiteral(colName),
-							peerdb_clickhouse.QuoteIdentifier(dstColName),
-						)
-					}
+					return fmt.Sprintf("base64Decode(%s)", jsonString)
 				case internal.BinaryFormatHex:
-					fmt.Fprintf(&projection, "hex(base64Decode(JSONExtractString(_peerdb_data, %s))) AS %s,",
-						peerdb_clickhouse.QuoteLiteral(colName),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-					if t.enablePrimaryUpdate {
-						fmt.Fprintf(&projectionUpdate,
-							"hex(base64Decode(JSONExtractString(_peerdb_match_data, %s))) AS %s,",
-							peerdb_clickhouse.QuoteLiteral(colName),
-							peerdb_clickhouse.QuoteIdentifier(dstColName),
-						)
-					}
+					return fmt.Sprintf("hex(base64Decode(%s))", jsonString)
 				}
 			}
+			return fmt.Sprintf("JSONExtract(%s, %s, %s)", source, quotedColName, peerdb_clickhouse.QuoteLiteral(clickHouseType))
+		}
 
-			// proceed with default logic if logic above didn't add any sql
-			if projection.Len() == projLen {
-				fmt.Fprintf(
-					&projection,
-					"JSONExtract(_peerdb_data, %s, %s) AS %s,",
-					peerdb_clickhouse.QuoteLiteral(colName),
-					peerdb_clickhouse.QuoteLiteral(clickHouseType),
-					peerdb_clickhouse.QuoteIdentifier(dstColName),
-				)
-				if t.enablePrimaryUpdate {
-					fmt.Fprintf(
-						&projectionUpdate,
-						"JSONExtract(_peerdb_match_data, %s, %s) AS %s,",
-						peerdb_clickhouse.QuoteLiteral(colName),
-						peerdb_clickhouse.QuoteLiteral(clickHouseType),
-						peerdb_clickhouse.QuoteIdentifier(dstColName),
-					)
-				}
+		defaultExpr := destinationDefaultExpr(column, t.flags)
+		project := func(source string) string {
+			if defaultExpr == nil {
+				return extract(source)
 			}
+			// Rows synced before the column was added have no key for it. Extracting would write the
+			// type's zero value, and that newer version would replace the column default on merge.
+			return fmt.Sprintf("if(JSONHas(%s, %s), %s, CAST(%s, %s))",
+				source, quotedColName, extract(source), *defaultExpr, peerdb_clickhouse.QuoteLiteral(clickHouseType))
+		}
+
+		fmt.Fprintf(&projection, "%s AS %s,", project("_peerdb_data"), peerdb_clickhouse.QuoteIdentifier(dstColName))
+		if t.enablePrimaryUpdate {
+			fmt.Fprintf(&projectionUpdate, "%s AS %s,", project("_peerdb_match_data"), peerdb_clickhouse.QuoteIdentifier(dstColName))
 		}
 	}
 

@@ -1660,6 +1660,10 @@ func (s MySQLClickHouseSuite) Test_MySQL_AlterTableAddColumnDefault() {
 		vals[i] = c.val
 	}
 
+	// Row 3 is synced in the same batch as the ALTER but before it, so its raw data has no key for
+	// the new columns while normalize already writes them; it has to fall back to their defaults.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
+		fmt.Sprintf("INSERT INTO %s (id) VALUES (3)", srcFullName)))
 	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
 		fmt.Sprintf("ALTER TABLE %s %s", srcFullName, strings.Join(adds, ", "))))
 
