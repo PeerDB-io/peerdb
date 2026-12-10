@@ -3812,6 +3812,92 @@ func (s APITestSuite) TestDropQRep() {
 	})
 }
 
+// CREATE MIRROR in nexus stores a QRep mirror in the catalog before it asks the flow API to start it
+func (s APITestSuite) TestQRepStartsMirrorStoredByNexus() {
+	if _, ok := s.source.(*MongoSource); ok {
+		s.t.Skip("QRepFlowWorkFlow is not implemented for MongoDB")
+	}
+
+	peerType, err := s.GetPeerType(s.t.Context(), &protos.PeerInfoRequest{
+		PeerName: s.source.GeneratePeer(s.t).Name,
+	})
+	require.NoError(s.t, err)
+	tableName := AddSuffix(s, "nexusqrep")
+	schemaQualified := AttachSchema(s, tableName)
+	require.NoError(s.t, s.source.Exec(s.t.Context(),
+		fmt.Sprintf("CREATE TABLE %s(id int primary key, val text)", schemaQualified)))
+	require.NoError(s.t, s.source.Exec(s.t.Context(),
+		fmt.Sprintf("INSERT INTO %s(id, val) values (1,'first')", schemaQualified)))
+
+	flowName := fmt.Sprintf("nexusqrepflow_%s_%s", peerType.PeerType, s.suffix)
+	qrepConfig := CreateQRepWorkflowConfig(
+		s.t,
+		flowName,
+		schemaQualified,
+		tableName,
+		fmt.Sprintf("SELECT * FROM %s WHERE id BETWEEN {{.start}} AND {{.end}}", schemaQualified),
+		s.ch.Peer().Name,
+		"",
+		true,
+		"",
+		"",
+	)
+	qrepConfig.SourceName = s.source.GeneratePeer(s.t).Name
+	qrepConfig.WatermarkColumn = "id"
+	qrepConfig.InitialCopyOnly = false
+	qrepConfig.WaitBetweenBatchesSeconds = 5
+	qrepConfig.NumRowsPerPartition = 1
+
+	// the row that create_qrep_flow_job_entry in nexus/catalog inserts
+	_, err = s.catalog.Exec(s.t.Context(), `
+		INSERT INTO flows (name, source_peer, destination_peer, description, query_string, flow_metadata)
+		VALUES ($1, (SELECT id FROM peers WHERE name = $2), (SELECT id FROM peers WHERE name = $3), '', $4, '{}')
+	`, flowName, qrepConfig.SourceName, qrepConfig.DestinationName, qrepConfig.Query)
+	require.NoError(s.t, err)
+	s.t.Cleanup(func() {
+		_, _ = s.catalog.Exec(context.Background(), "DELETE FROM flows WHERE name = $1", flowName)
+	})
+
+	// a different mirror under the same name must not take over the stored one
+	query := qrepConfig.Query
+	qrepConfig.Query = query + " AND val IS NOT NULL"
+	_, err = s.CreateQRepFlow(s.t.Context(), &protos.CreateQRepFlowRequest{QrepConfig: qrepConfig})
+	require.Equal(s.t, codes.AlreadyExists, status.Code(err), "unexpected error: %v", err)
+	qrepConfig.Query = query
+
+	response, err := s.CreateQRepFlow(s.t.Context(), &protos.CreateQRepFlowRequest{QrepConfig: qrepConfig})
+	require.NoError(s.t, err)
+
+	var workflowID string
+	var flowStatus int32
+	var configBytes []byte
+	require.NoError(s.t, s.catalog.QueryRow(s.t.Context(),
+		"SELECT workflow_id, status, config_proto FROM flows WHERE name = $1", flowName,
+	).Scan(&workflowID, &flowStatus, &configBytes))
+	require.Equal(s.t, response.WorkflowId, workflowID)
+	require.Equal(s.t, int32(protos.FlowStatus_STATUS_RUNNING), flowStatus)
+	var storedConfig protos.QRepConfig
+	require.NoError(s.t, proto.Unmarshal(configBytes, &storedConfig))
+	require.Equal(s.t, flowName, storedConfig.FlowJobName)
+	require.Equal(s.t, query, storedConfig.Query)
+
+	// once started, the mirror can't be started again
+	_, err = s.CreateQRepFlow(s.t.Context(), &protos.CreateQRepFlowRequest{QrepConfig: qrepConfig})
+	require.Equal(s.t, codes.AlreadyExists, status.Code(err), "unexpected error: %v", err)
+
+	tc := NewTemporalClient(s.t)
+	env, err := GetPeerflow(s.t.Context(), s.catalog, tc, flowName)
+	require.NoError(s.t, err)
+	EnvWaitForEqualTables(env, s.ch, "qrep initial load", tableName, "id,val")
+
+	_, err = s.FlowStateChange(s.t.Context(), &protos.FlowStateChangeRequest{
+		FlowJobName:        flowName,
+		RequestedFlowState: protos.FlowStatus_STATUS_TERMINATING,
+	})
+	require.NoError(s.t, err)
+	s.waitForFlowDropped(env, flowName)
+}
+
 func (s APITestSuite) TestTableAdditionWithoutInitialLoad() {
 	var cols string
 	switch s.source.(type) {

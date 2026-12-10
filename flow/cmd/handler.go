@@ -118,39 +118,48 @@ func (h *FlowRequestHandler) createCdcJobEntry(ctx context.Context,
 	return nil
 }
 
+// createQRepJobEntry returns false if the name already belongs to a started or different mirror
 func (h *FlowRequestHandler) createQRepJobEntry(ctx context.Context,
 	req *protos.CreateQRepFlowRequest, workflowID string,
-) error {
+) (bool, error) {
 	sourcePeerName := req.QrepConfig.SourceName
 	sourcePeerID, srcErr := h.getPeerID(ctx, sourcePeerName)
 	if srcErr != nil {
-		return fmt.Errorf("unable to get peer id for source peer %s: %w",
+		return false, fmt.Errorf("unable to get peer id for source peer %s: %w",
 			sourcePeerName, srcErr)
 	}
 
 	destinationPeerName := req.QrepConfig.DestinationName
 	destinationPeerID, dstErr := h.getPeerID(ctx, destinationPeerName)
 	if dstErr != nil {
-		return fmt.Errorf("unable to get peer id for target peer %s: %w",
+		return false, fmt.Errorf("unable to get peer id for target peer %s: %w",
 			destinationPeerName, dstErr)
 	}
 
 	cfgBytes, err := proto.Marshal(req.QrepConfig)
 	if err != nil {
-		return fmt.Errorf("unable to marshal qrep config: %w", err)
+		return false, fmt.Errorf("unable to marshal qrep config: %w", err)
 	}
 
 	flowName := req.QrepConfig.FlowJobName
-	if _, err := h.pool.Exec(ctx, `INSERT INTO flows(workflow_id,name,source_peer,destination_peer,config_proto,status,
+	// CREATE MIRROR and EXECUTE MIRROR in nexus store the mirror before starting it here,
+	// so a row with the same peers and query that no workflow has started yet is this mirror's
+	tag, err := h.pool.Exec(ctx, `INSERT INTO flows(workflow_id,name,source_peer,destination_peer,config_proto,status,
 		description, query_string) VALUES ($1,$2,$3,$4,$5,$6,'gRPC',$7)
+		ON CONFLICT (name) DO UPDATE
+		SET workflow_id = EXCLUDED.workflow_id, config_proto = EXCLUDED.config_proto, status = EXCLUDED.status
+		WHERE flows.workflow_id IS NULL AND flows.source_peer = EXCLUDED.source_peer
+			AND flows.destination_peer = EXCLUDED.destination_peer
+			AND flows.query_string IS NOT DISTINCT FROM EXCLUDED.query_string
 	`, workflowID, flowName, sourcePeerID, destinationPeerID, cfgBytes, protos.FlowStatus_STATUS_RUNNING,
 		req.QrepConfig.Query,
-	); err != nil {
-		return fmt.Errorf("unable to insert into flows table for flow %s with source table %s: %w",
+	)
+	if err != nil {
+		return false, fmt.Errorf("unable to insert into flows table for flow %s with source table %s: %w",
 			flowName, req.QrepConfig.WatermarkTable, err)
 	}
 
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 func getWorkflowID(flowName string) string {
@@ -278,8 +287,10 @@ func (h *FlowRequestHandler) CreateQRepFlow(
 		TaskQueue:             h.peerflowTaskQueueID,
 		TypedSearchAttributes: shared.NewSearchAttributes(cfg.FlowJobName),
 	}
-	if err := h.createQRepJobEntry(ctx, req, workflowID); err != nil {
+	if created, err := h.createQRepJobEntry(ctx, req, workflowID); err != nil {
 		return nil, NewInternalApiError(fmt.Errorf("unable to create flow job entry: %w", err))
+	} else if !created {
+		return nil, NewAlreadyExistsApiError(fmt.Errorf("flow already exists: %s", cfg.FlowJobName))
 	}
 	dbtype, err := connectors.LoadPeerType(ctx, h.pool, cfg.SourceName)
 	if err != nil {
