@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/model"
@@ -30,12 +32,15 @@ round trips however many tables the batch has:
 pgx adds a round trip before 2 or 3 when they have statements it hasn't prepared on this connection yet.
 Every decision that needs a result from the server, like replaying a table whose MERGE conflicts, is made
 by the server inside a statement, so a batch never waits on the client in between.
+
+With workers, the tables that apply with a plain MERGE run concurrently instead; see applyConcurrently.
 */
 func (c *PostgresConnector) normalizeBatch(
 	ctx context.Context,
 	batchID int64,
 	req *model.NormalizeRecordsRequest,
 	gen *normalizeStmtGenerator,
+	workers []*pgx.Conn,
 ) (int, error) {
 	tx, err := c.conn.Begin(ctx)
 	if err != nil {
@@ -47,14 +52,107 @@ func (c *PostgresConnector) normalizeBatch(
 	if err != nil {
 		return 0, err
 	}
-	statements := c.planBatch(batchID, req.FlowJobName, tables, gen)
-	rows, err := c.runBatch(ctx, tx, batchID, statements)
-	if err != nil {
-		return 0, err
+	statements, concurrent := c.planBatch(batchID, tables, gen, len(workers) > 0 && len(tables) > 1)
+	metadata := batchStatement{
+		sql:     fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier),
+		args:    []any{batchID, req.FlowJobName},
+		failure: "failed to update metadata for NormalizeTables",
+	}
+	var rows int
+	if len(concurrent) == 0 {
+		if rows, err = c.runBatch(ctx, tx, batchID, append(statements, metadata)); err != nil {
+			return 0, err
+		}
+	} else {
+		if rows, err = c.applyConcurrently(ctx, tx, batchID, statements, concurrent, workers); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, metadata.sql, metadata.args...); err != nil {
+			return 0, metadata.wrapError(err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("failed to commit normalize transaction: %w", err)
+	}
+	return rows, nil
+}
+
+/*
+applyConcurrently applies each table of concurrent in its own transaction on one of the workers, while tx applies
+statements and then helps with the tables left. A table that tx applies commits with the batch, the others commit
+on their own. So a failure can leave some tables at this batch and others at the previous one, until the retry
+applies the whole batch again.
+
+That is safe because a plain MERGE (or the UPSERT and DELETE before Postgres 15) leaves the same rows when it runs
+again: each key gets its last change in the batch, and a column that is unchanged TOAST keeps the destination's
+value, which the first run already left at its final value. The source order replays and the TRUNCATEs would
+change rows again, so planBatch keeps them in tx, where they commit exactly once, together with the metadata.
+*/
+func (c *PostgresConnector) applyConcurrently(
+	ctx context.Context, tx pgx.Tx, batchID int64, statements []batchStatement, concurrent [][]batchStatement, workers []*pgx.Conn,
+) (int, error) {
+	queue := make(chan []batchStatement, len(concurrent))
+	for _, table := range concurrent {
+		queue <- table
+	}
+	close(queue)
+
+	var rows atomic.Int64
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		// tx runs on ctx, not groupCtx: pgx closes a connection whose query is canceled, and this one is the connector's
+		if len(statements) > 0 {
+			n, err := c.runBatch(ctx, tx, batchID, statements)
+			if err != nil {
+				return err
+			}
+			rows.Add(int64(n))
+		}
+		for table := range queue {
+			if groupCtx.Err() != nil {
+				return nil
+			}
+			n, err := c.runBatch(ctx, tx, batchID, table)
+			if err != nil {
+				return err
+			}
+			rows.Add(int64(n))
+		}
+		return nil
+	})
+	for _, conn := range workers[:min(len(workers), len(concurrent))] {
+		group.Go(func() error {
+			for table := range queue {
+				n, err := c.applyTable(groupCtx, conn, batchID, table)
+				if err != nil {
+					return err
+				}
+				rows.Add(int64(n))
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	return int(rows.Load()), nil
+}
+
+// applyTable applies one table's statements in a transaction of its own.
+func (c *PostgresConnector) applyTable(ctx context.Context, conn *pgx.Conn, batchID int64, statements []batchStatement) (int, error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("error starting transaction for normalizing records: %w", err)
+	}
+	defer shared.RollbackTx(tx, c.logger)
+
+	rows, err := c.runBatch(ctx, tx, batchID, statements)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("failed to commit normalize transaction for table %s: %w", statements[len(statements)-1].table, err)
 	}
 	return rows, nil
 }
@@ -188,16 +286,18 @@ func (s batchStatement) wrapError(err error) error {
 // Reading the ID from a setting keeps a block's text the same from batch to batch, so pgx prepares it once.
 const normalizeBatchIDSetting = "peerdb.normalize_batch_id"
 
-// planBatch returns every statement of the batch's pipeline, in order.
+/*
+planBatch returns the statements of the batch's own pipeline, in order, without the metadata update.
+With concurrently, the tables that may apply in a transaction of their own (see applyConcurrently) are left
+out of it, and each gets its own statements in concurrent instead.
+*/
 func (c *PostgresConnector) planBatch(
-	batchID int64, flowJobName string, tables []batchTable, gen *normalizeStmtGenerator,
-) []batchStatement {
+	batchID int64, tables []batchTable, gen *normalizeStmtGenerator, concurrently bool,
+) ([]batchStatement, [][]batchStatement) {
 	var statements []batchStatement
+	replicaRole := batchStatement{sql: setSessionReplicaRoleSQL, failure: "failed to set session_replication_role to replica"}
 	if slices.ContainsFunc(tables, func(t batchTable) bool { return gen.tableSchemaMapping[t.name].System == protos.TypeSystem_PG }) {
-		statements = append(statements, batchStatement{
-			sql:     setSessionReplicaRoleSQL,
-			failure: "failed to set session_replication_role to replica",
-		}, batchStatement{
+		statements = append(statements, replicaRole, batchStatement{
 			sql:     "SELECT set_config('" + normalizeBatchIDSetting + "', $1, true)",
 			args:    []any{strconv.FormatInt(batchID, 10)},
 			failure: "failed to set the normalize batch ID",
@@ -213,15 +313,19 @@ func (c *PostgresConnector) planBatch(
 		}
 	}
 	statements = append(statements, truncateStatements(tables, gen)...)
+	var concurrent [][]batchStatement
 	for _, t := range tables {
-		statements = append(statements, tableStatements(batchID, t, gen)...)
+		own, idempotent := tableStatements(batchID, t, gen)
+		if !concurrently || !idempotent || t.truncated {
+			statements = append(statements, own...)
+			continue
+		}
+		if gen.tableSchemaMapping[t.name].System == protos.TypeSystem_PG {
+			own = append([]batchStatement{replicaRole}, own...)
+		}
+		concurrent = append(concurrent, own)
 	}
-
-	return append(statements, batchStatement{
-		sql:     fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier),
-		args:    []any{batchID, flowJobName},
-		failure: "failed to update metadata for NormalizeTables",
-	})
+	return statements, concurrent
 }
 
 /*
@@ -233,9 +337,10 @@ tableStatements returns the statements that apply table t's changes in the batch
   - MERGE, and replay in source order if it conflicts, when the destination has another unique index.
   - MERGE.
 
-The replays run only for the PG type system. Rows of a replay aren't counted.
+The replays run only for the PG type system. Rows of a replay aren't counted. idempotent is true for the plain
+MERGE, which leaves the same rows when it runs again after it committed; a replay doesn't (see applyConcurrently).
 */
-func tableStatements(batchID int64, t batchTable, gen *normalizeStmtGenerator) []batchStatement {
+func tableStatements(batchID int64, t batchTable, gen *normalizeStmtGenerator) ([]batchStatement, bool) {
 	schema := gen.tableSchemaMapping[t.name]
 	isPgTypeSystem := schema.System == protos.TypeSystem_PG
 	hasPeerDBPrefixedColumn := slices.ContainsFunc(schema.Columns, func(col *protos.FieldDescription) bool {
@@ -244,15 +349,15 @@ func tableStatements(batchID int64, t batchTable, gen *normalizeStmtGenerator) [
 
 	switch {
 	case isPgTypeSystem && (schema.IsReplicaIdentityFull && !t.isPrimaryKeyUnique || t.primaryKeyMoves || hasPeerDBPrefixedColumn):
-		return []batchStatement{{sql: gen.generateOrderedStatement(t.name), table: t.name}}
+		return []batchStatement{{sql: gen.generateOrderedStatement(t.name), table: t.name}}, false
 	case isPgTypeSystem && t.hasSecondaryUniqueIndex:
-		return []batchStatement{{sql: gen.generateMergeOrReplayStatement(t.name), table: t.name}}
+		return []batchStatement{{sql: gen.generateMergeOrReplayStatement(t.name), table: t.name}}, false
 	default:
 		var statements []batchStatement
 		for _, sql := range gen.generateNormalizeStatements(t.name) {
 			statements = append(statements, batchStatement{sql: sql, args: []any{batchID, t.name}, table: t.name, countRows: true})
 		}
-		return statements
+		return statements, true
 	}
 }
 

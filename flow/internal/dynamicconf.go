@@ -636,6 +636,15 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_POSTGRES,
 	},
 	{
+		Name: "PEERDB_POSTGRES_NORMALIZE_PARALLELISM",
+		Description: "How many destination tables of a CDC batch are normalized at once, each on its own connection. " +
+			"Above 1, tables commit separately and the batch counts as normalized once all have. 1 applies a batch in one transaction",
+		DefaultValue:     "1",
+		ValueType:        protos.DynconfValueType_INT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_POSTGRES,
+	},
+	{
 		Name:             "PEERDB_MONGODB_NUM_PARALLEL_DECODE_THREADS",
 		Description:      "Number of parallel threads to use when decoding full BSON documents in MongoDB change events.",
 		DefaultValue:     "1",
@@ -1198,6 +1207,10 @@ func PeerDBMongoDBSampledObjectIDPartitioning(ctx context.Context, env map[strin
 
 func PeerDBPostgresRawBatchCleanupThreshold(ctx context.Context, env map[string]string) (int64, error) {
 	return dynamicConfSigned[int64](ctx, env, "PEERDB_POSTGRES_RAW_BATCH_CLEANUP_THRESHOLD")
+}
+
+func PeerDBPostgresNormalizeParallelism(ctx context.Context, env map[string]string) (int, error) {
+	return dynamicConfSigned[int](ctx, env, "PEERDB_POSTGRES_NORMALIZE_PARALLELISM")
 }
 
 func PeerDBMongoDBNumParallelDecodeThreads(ctx context.Context, env map[string]string) (int64, error) {
