@@ -327,6 +327,8 @@ func createBigQueryAllTypesCdcSourceTable(
 		array_interval ARRAY<INTERVAL>,
 		array_range ARRAY<RANGE<DATE>>,
 		array_record ARRAY<STRUCT<item_name STRING, item_count INT64>>,
+		numeric_param_col NUMERIC(10, 2),
+		bignumeric_param_col BIGNUMERIC(40, 20),
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(fqn)))
 	require.NoError(t, err, "should create all-types BigQuery CDC source table %s", tableName)
@@ -1041,7 +1043,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 		[JSON '{"x":1}', JSON '[true]'],
 		[INTERVAL 2 DAY],
 		[RANGE<DATE> '[2024-01-01, 2024-02-01)'],
-		[STRUCT('item', 9)]
+		[STRUCT('item', 9)],
+		NUMERIC '12345678.91',
+		BIGNUMERIC '12345678901234567890.12345678901234567891'
 	)`, quoteBigQueryTableFQN(tableFQN)))
 	require.NoError(t, err, "should insert all-types CDC row")
 
@@ -1055,7 +1059,8 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 	})
 
 	rows, err := s.GetRows(dstTable,
-		"bignumeric_col,interval_col,range_date_col,record_col,array_bytes,array_time,array_json,array_record")
+		"bignumeric_col,interval_col,range_date_col,record_col,array_bytes,array_time,array_json,array_record,"+
+			"numeric_col,numeric_param_col,bignumeric_param_col")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 1)
 	row := rows.Records[0]
@@ -1076,6 +1081,13 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 	require.True(t, ok)
 	require.Len(t, arrayRecord, 1)
 	require.Equal(t, `{"item_name":"item","item_count":9}`, arrayRecord[0]) //nolint:testifylint // exact match: JSONEq ignores key order
+	// the staged Avro decimal must carry each column's precision/scale, or ClickHouse rejects the insert
+	// into the narrower Decimal(P, S) destination column
+	for i, expected := range []string{"123.456789123", "12345678.91", "12345678901234567890.12345678901234567891"} {
+		num, ok := row[8+i].Value().(decimal.Decimal)
+		require.True(t, ok, "numeric column %d should land as decimal.Decimal, got %T", 8+i, row[8+i].Value())
+		require.Equal(t, expected, num.String())
+	}
 
 	env.Cancel(ctx)
 	e2e.RequireEnvCanceled(t, env)
