@@ -297,7 +297,8 @@ func (g *recordingGauge) recorded() []int64 {
 // creation time rather than a change's, so they must not be reported as source lag.
 func TestSourceLagIgnoresBinlogFileHeaders(t *testing.T) {
 	t.Parallel()
-	const binlogFileAge = 5 * time.Second
+	// margin for other tests' slow statements, which are on the same binlog
+	const binlogFileAge = 10 * time.Second
 
 	ctx := t.Context()
 	connector := newTestConnector(t, ctx)
@@ -323,12 +324,14 @@ func TestSourceLagIgnoresBinlogFileHeaders(t *testing.T) {
 	sourceLag := &recordingGauge{}
 	otelManager.Metrics.SourceLagGauge = sourceLag
 
+	// PullRecords also queries through connector's connection
+	writer := newTestConnector(t, ctx)
 	pullDone := concurrency.NewLatch[error]()
 	go func() {
 		pullDone.Set(connector.PullRecords(ctx, shared.CatalogPool{}, otelManager, req))
 	}()
 
-	_, err = connector.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (1)")
+	_, err = writer.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (1)")
 	require.NoError(t, err)
 	var records int
 	for range req.RecordStream.GetRecords() {
