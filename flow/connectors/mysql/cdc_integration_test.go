@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,10 +18,13 @@ import (
 	tidbmysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/model"
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/concurrency"
 	"github.com/PeerDB-io/peerdb/flow/shared/datatypes"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
@@ -268,4 +272,75 @@ func TestGetTableSchemaPrimaryKeyVariants(t *testing.T) {
 	require.Equal(t, datatypes.MakeNumericTypmod(10, 0), decimalSchema.Columns[0].TypeModifier)
 	require.Equal(t, string(types.QValueKindNumeric), decimalSchema.Columns[1].Type)
 	require.Equal(t, datatypes.MakeNumericTypmod(10, 2), decimalSchema.Columns[1].TypeModifier)
+}
+
+// recordingGauge keeps every recorded value.
+type recordingGauge struct {
+	metric.Int64Gauge
+	mu     sync.Mutex
+	values []int64
+}
+
+func (g *recordingGauge) Record(_ context.Context, value int64, _ ...metric.RecordOption) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.values = append(g.values, value)
+}
+
+func (g *recordingGauge) recorded() []int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.values)
+}
+
+// Every binlog stream starts with the current file's header events, which carry the file's
+// creation time rather than a change's, so they must not be reported as source lag.
+func TestSourceLagIgnoresBinlogFileHeaders(t *testing.T) {
+	t.Parallel()
+	const binlogFileAge = 5 * time.Second
+
+	ctx := t.Context()
+	connector := newTestConnector(t, ctx)
+
+	dbName := testDBName("source_lag")
+	createTestDB(t, ctx, connector, dbName)
+	table := dbName + ".t"
+	quotedTable := "`" + dbName + "`.`t`"
+	_, err := connector.Execute(ctx, "CREATE TABLE "+quotedTable+" (id INT PRIMARY KEY)")
+	require.NoError(t, err)
+	schemas, err := connector.GetTableSchema(ctx, nil, shared.InternalVersion_Latest, protos.TypeSystem_Q,
+		[]*protos.TableMapping{{SourceTableIdentifier: table}})
+	require.NoError(t, err)
+
+	_, err = connector.Execute(ctx, "FLUSH BINARY LOGS")
+	require.NoError(t, err)
+	time.Sleep(binlogFileAge)
+
+	req, otelManager := setupCDCPullRecords(ctx, t, connector, "test_source_lag_binlog_headers")
+	req.IdleTimeout = time.Second
+	req.TableNameMapping = map[string]model.SourceTableMapping{table: {Name: table}}
+	req.TableNameSchemaMapping = map[string]*protos.TableSchema{table: schemas[table]}
+	sourceLag := &recordingGauge{}
+	otelManager.Metrics.SourceLagGauge = sourceLag
+
+	pullDone := concurrency.NewLatch[error]()
+	go func() {
+		pullDone.Set(connector.PullRecords(ctx, shared.CatalogPool{}, otelManager, req))
+	}()
+
+	_, err = connector.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (1)")
+	require.NoError(t, err)
+	var records int
+	for range req.RecordStream.GetRecords() {
+		records++
+	}
+	require.NoError(t, pullDone.Wait())
+	// the record comes after the file headers, so the stream has processed them
+	require.Equal(t, 1, records)
+
+	lags := sourceLag.recorded()
+	require.NotEmpty(t, lags)
+	for _, lag := range lags {
+		require.Lessf(t, lag, binlogFileAge.Milliseconds(), "source lags %v include the binlog file's age", lags)
+	}
 }
