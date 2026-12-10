@@ -40,3 +40,17 @@ func TestTableErrorDetailsLimitViolationsAndIncludeTotalCount(t *testing.T) {
 		require.Equal(t, "public.table_19", failure.Violations[common.MaxTablesInErrorDetails-1].Subject)
 	}
 }
+
+func TestUnderMaintenanceApiErrorCarriesErrorInfo(t *testing.T) {
+	// round trip through the wire format, as a gRPC client receives the status
+	st := status.FromProto(NewUnderMaintenanceApiError().GRPCStatus().Proto())
+	require.Equal(t, codes.Unavailable, st.Code())
+	require.Equal(t, common.ErrUnderMaintenance.Error(), st.Message())
+
+	details := st.Details()
+	require.Len(t, details, 1)
+	info, ok := details[0].(*errdetails.ErrorInfo)
+	require.True(t, ok)
+	require.Equal(t, common.ErrorInfoDomain, info.Domain)
+	require.Equal(t, common.ErrorInfoReasonUnderMaintenance, info.Reason)
+}

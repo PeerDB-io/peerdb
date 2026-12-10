@@ -245,6 +245,9 @@ var (
 	ErrorNotifyInvalidSnapshotIdentifier = ErrorClass{
 		Class: "NOTIFY_INVALID_SNAPSHOT_IDENTIFIER", action: NotifyUser,
 	}
+	ErrorNotifySnapshotNoProgress = ErrorClass{
+		Class: "NOTIFY_SNAPSHOT_NO_PROGRESS", action: NotifyUser,
+	}
 	ErrorNotifyInvalidEnumValue = ErrorClass{
 		Class: "NOTIFY_INVALID_ENUM_VALUE", action: NotifyUser,
 	}
@@ -632,6 +635,11 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		case exceptions.ApplicationErrorTypeIrrecoverableExistingSlot:
 			return ErrorNotifyConnectivity, ErrorInfo{
 				Source: pgErrSource,
+				Code:   temporalErr.Type(),
+			}
+		case exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress:
+			return ErrorNotifySnapshotNoProgress, ErrorInfo{
+				Source: ErrorSourceOther,
 				Code:   temporalErr.Type(),
 			}
 		}
