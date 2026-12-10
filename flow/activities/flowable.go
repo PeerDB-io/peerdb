@@ -41,6 +41,8 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/shared/telemetry"
 )
 
+const syncFlowHeartbeatInterval = 19 * time.Second
+
 type CheckMetadataTablesResult struct {
 	NeedsSetupMetadataTables bool
 }
@@ -377,6 +379,61 @@ func (a *FlowableActivity) CreateNormalizedTable(
 	}, nil
 }
 
+// DrainActivity runs only after SyncFlow has stopped, so the committed batch boundary is stable.
+func (a *FlowableActivity) DrainActivity(
+	ctx context.Context,
+	config *protos.FlowConnectionConfigsCore,
+	options *protos.SyncFlowOptions,
+) error {
+	// Config keeps the table mappings the mirror started with, options also the tables added since.
+	// Normalize must see the column settings of added tables too (same as SyncFlow).
+	// Similar case as the one https://github.com/PeerDB-io/peerdb/pull/4998 fixed.
+	if options != nil {
+		config = proto.CloneOf(config)
+		config.TableMappings = options.TableMappings
+	}
+
+	ctx = context.WithValue(ctx, shared.FlowNameKey, config.FlowJobName)
+	ctx = internal.WithOperationContext(ctx, protos.FlowOperation_FLOW_OPERATION_NORMALIZE)
+	shutdown := common.HeartbeatRoutine(ctx, func() string { return "draining committed CDC batches" })
+	defer shutdown()
+
+	logger := internal.LoggerFromCtx(ctx)
+	destinationType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.DestinationName)
+	if err != nil {
+		return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+	}
+	// Query-based CDC tracks batches per table and has its own normalize.
+	// (e.g: BigQuery source)
+	if isQueryCDCPath(config, destinationType) {
+		if err := a.drainQueryCDC(ctx, config); err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+	} else { // Event subscription based CDC: Postgres, MySQL, MongoDB, ...
+		sourceType, err := connectors.LoadPeerType(ctx, a.CatalogPool, config.SourceName)
+		if err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+		lastNormBatchID, err := getInitialNormalizeBatchID(
+			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+		)
+		if err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+		batchID, err := getLastSyncBatchID(
+			ctx, logger, a.CatalogPool, config.Env, config.DestinationName, destinationType, config.FlowJobName,
+		)
+		if err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+		progress := newSyncNormalizeProgress(batchID, lastNormBatchID)
+		if err := a.startNormalize(ctx, config, sourceType, batchID, progress); err != nil {
+			return a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
+		}
+	}
+	return nil
+}
+
 func (a *FlowableActivity) SyncFlow(
 	ctx context.Context,
 	config *protos.FlowConnectionConfigsCore,
@@ -385,7 +442,7 @@ func (a *FlowableActivity) SyncFlow(
 	activityCtx := ctx
 	// Heartbeats connector setup below, which must not exceed the activity's heartbeat
 	// timeout. Each sync path replaces it with its own heartbeat once it takes over.
-	stopSetupHeartbeat := sync.OnceFunc(common.HeartbeatRoutine(activityCtx, func() string { return "setup" }))
+	stopSetupHeartbeat := sync.OnceFunc(common.HeartbeatRoutineEvery(activityCtx, syncFlowHeartbeatInterval, func() string { return "setup" }))
 	defer stopSetupHeartbeat()
 
 	ctx, cancelCtx := context.WithCancel(ctx)
@@ -440,7 +497,7 @@ func (a *FlowableActivity) SyncFlow(
 		// activity alive while closing the source, even after a worker shutdown has
 		// canceled the derived sync context.
 		stopSetupHeartbeat()
-		stopCloseHeartbeat := common.HeartbeatRoutine(activityCtx, func() string { return "closing source" })
+		stopCloseHeartbeat := common.HeartbeatRoutineEvery(activityCtx, syncFlowHeartbeatInterval, func() string { return "closing source" })
 		defer stopCloseHeartbeat()
 		srcClose(ctx)
 	}()
@@ -478,7 +535,7 @@ func (a *FlowableActivity) syncFlowSharedStream(
 	var syncingBatchID atomic.Int64
 	var syncState atomic.Pointer[string]
 	syncState.Store(new("setup"))
-	shutdown := common.HeartbeatRoutine(ctx, func() string {
+	shutdown := common.HeartbeatRoutineEvery(ctx, syncFlowHeartbeatInterval, func() string {
 		// Must load Waiting after BatchID to avoid race saying we're waiting on currently processing batch
 		sBatchID := syncingBatchID.Load()
 		nBatchID := normalizingBatchID.Load()
@@ -1700,6 +1757,7 @@ var activeFlowStatuses = map[protos.FlowStatus]struct{}{
 	protos.FlowStatus_STATUS_RUNNING:   {},
 	protos.FlowStatus_STATUS_PAUSED:    {},
 	protos.FlowStatus_STATUS_PAUSING:   {},
+	protos.FlowStatus_STATUS_DRAINING:  {},
 	protos.FlowStatus_STATUS_SETUP:     {},
 	protos.FlowStatus_STATUS_SNAPSHOT:  {},
 	protos.FlowStatus_STATUS_RESYNC:    {},

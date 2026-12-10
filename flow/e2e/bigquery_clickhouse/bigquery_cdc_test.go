@@ -327,6 +327,8 @@ func createBigQueryAllTypesCdcSourceTable(
 		array_interval ARRAY<INTERVAL>,
 		array_range ARRAY<RANGE<DATE>>,
 		array_record ARRAY<STRUCT<item_name STRING, item_count INT64>>,
+		numeric_param_col NUMERIC(10, 2),
+		bignumeric_param_col BIGNUMERIC(40, 20),
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(fqn)))
 	require.NoError(t, err, "should create all-types BigQuery CDC source table %s", tableName)
@@ -1041,7 +1043,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 		[JSON '{"x":1}', JSON '[true]'],
 		[INTERVAL 2 DAY],
 		[RANGE<DATE> '[2024-01-01, 2024-02-01)'],
-		[STRUCT('item', 9)]
+		[STRUCT('item', 9)],
+		NUMERIC '12345678.91',
+		BIGNUMERIC '12345678901234567890.12345678901234567891'
 	)`, quoteBigQueryTableFQN(tableFQN)))
 	require.NoError(t, err, "should insert all-types CDC row")
 
@@ -1055,7 +1059,8 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 	})
 
 	rows, err := s.GetRows(dstTable,
-		"bignumeric_col,interval_col,range_date_col,record_col,array_bytes,array_time,array_json,array_record")
+		"bignumeric_col,interval_col,range_date_col,record_col,array_bytes,array_time,array_json,array_record,"+
+			"numeric_col,numeric_param_col,bignumeric_param_col")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 1)
 	row := rows.Records[0]
@@ -1076,6 +1081,13 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_All_Types() {
 	require.True(t, ok)
 	require.Len(t, arrayRecord, 1)
 	require.Equal(t, `{"item_name":"item","item_count":9}`, arrayRecord[0]) //nolint:testifylint // exact match: JSONEq ignores key order
+	// the staged Avro decimal must carry each column's precision/scale, or ClickHouse rejects the insert
+	// into the narrower Decimal(P, S) destination column
+	for i, expected := range []string{"123.456789123", "12345678.91", "12345678901234567890.12345678901234567891"} {
+		num, ok := row[8+i].Value().(decimal.Decimal)
+		require.True(t, ok, "numeric column %d should land as decimal.Decimal, got %T", 8+i, row[8+i].Value())
+		require.Equal(t, expected, num.String())
+	}
 
 	env.Cancel(ctx)
 	e2e.RequireEnvCanceled(t, env)
@@ -1869,6 +1881,47 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Replication_State_Handler() {
 
 	env.Cancel(ctx)
 	e2e.RequireEnvCanceled(t, env)
+}
+
+func (s BigQueryClickhouseSuite) pauseDrainSource() e2e.PauseDrainSource {
+	t := s.T()
+	source := s.Source().(*bigQuerySource)
+	insert := func(srcTable string, id int) {
+		tableFQN := fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, srcTable)
+		bqInsertRows(t.Context(), t, source, tableFQN, []bqCdcRow{{ID: int64(id), Val: "val"}})
+	}
+	return e2e.PauseDrainSource{
+		Setup: func(srcTable string, dstTable string) *protos.FlowConnectionConfigs {
+			createBigQueryCdcSourceTable(t.Context(), t, source, srcTable, false)
+			insert(srcTable, 1)
+			return bqCdcFlowConnectionConfig(s, srcTable, dstTable, bqCdcFlowParams{
+				eventsFunction:    protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
+				replicationMethod: protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS,
+			})
+		},
+		Insert: insert,
+		Cols:   "id,val",
+	}
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_From_Running() {
+	e2e.RunPauseDrainFromRunning(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_From_Paused() {
+	e2e.RunPauseDrainFromPaused(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Interrupted_By_Pause() {
+	e2e.RunPauseDrainInterruptedByPause(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Repeated() {
+	e2e.RunPauseDrainRepeated(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Retries_Failed_Normalize() {
+	e2e.RunPauseDrainRetriesFailedNormalize(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
 }
 
 func readBigQueryTableCursor(t *testing.T, pool *pgxpool.Pool, flowJobName string, sourceTableIdentifier string) time.Time {

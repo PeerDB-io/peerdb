@@ -14,12 +14,15 @@ def resolve_ancillary_env(var_name, default=None):
             return line.strip().split('=', 1)[1]
     return default
 
-# Flow tests talk to flow-api directly, so skip nexus and the UI there.
+# Flow tests talk to flow-api directly, so skip the UI there.
 ci = os.getenv('PEERDB_CI') == '1'
 compose = read_yaml('./docker-compose-dev.yml')
 if ci:
-    compose['services'].pop('peerdb')
     compose['services'].pop('peerdb-ui')
+    # Delve host ports sit in the Linux ephemeral range, so an outbound connection on the
+    # runner can grab one and fail the container bind. CI never attaches a debugger.
+    for svc in ['flow-api', 'flow-worker', 'flow-snapshot-worker']:
+        compose['services'][svc]['ports'] = [p for p in compose['services'][svc]['ports'] if not p.endswith(':40000')]
 
 # CI can load the flow images, built once per workflow run, instead of having
 # every runner build them. Drop their compose build sections too, so neither
@@ -71,15 +74,6 @@ if not prebuilt_flow_images:
         )
 
 if not ci:
-    docker_build('peerdb', '.',
-        dockerfile='stacks/peerdb-server.Dockerfile',
-        only=['nexus/', 'protos/', 'scripts/', 'stacks/peerdb-server.Dockerfile'],
-        build_args={
-            'BUILD_MODE': 'debug',
-            'CARGO_FLAGS': '--no-default-features --features mysql',
-        },
-    )
-
     docker_build('peerdb-ui', '.',
         dockerfile='stacks/peerdb-ui.Dockerfile',
         target='dev',
@@ -97,7 +91,6 @@ if not ci:
     dc_resource('peerdb-ui', resource_deps=['proto-gen'], labels=['PeerDB'], links=[
         link('http://localhost:' + str(peerbd_ui_port), 'PeerDB UI'),
     ])
-    dc_resource('peerdb', resource_deps=['proto-gen'], labels=['PeerDB'])
 local_resource(
     'catalog-ready',
     cmd='for i in $(seq 240); do docker exec catalog pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 0.5; done; exit 1',

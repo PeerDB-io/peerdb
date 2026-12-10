@@ -172,8 +172,9 @@ func (n *normalizeStmtGenerator) orderedBlock(dstTable string) string {
 	return fmt.Sprintf(`<<_peerdb_apply>> DECLARE r record; batch_id bigint := current_setting('%s')::bigint; BEGIN
 FOR r IN SELECT %s FROM %s.%s x, jsonb_to_record(x._peerdb_data) n(%s),
 jsonb_to_record(x._peerdb_data || coalesce(x._peerdb_match_data, '{}')) o(%s)
-WHERE x._peerdb_batch_id = _peerdb_apply.batch_id AND x._peerdb_destination_table_name = %s ORDER BY x._peerdb_timestamp
+WHERE x._peerdb_batch_id = _peerdb_apply.batch_id AND x._peerdb_destination_table_name = %s%s ORDER BY x._peerdb_timestamp
 LOOP %s END LOOP; END`, normalizeBatchIDSetting, strings.Join(sel, ","),
 		n.metadataSchema, n.rawTableName, strings.Join(newDefs, ","), strings.Join(oldDefs, ","),
-		utils.QuoteLiteral(dstTable), body)
+		utils.QuoteLiteral(dstTable), n.afterLastTruncate(dstTable, "x._peerdb_", "_peerdb_apply.batch_id", utils.QuoteLiteral(dstTable)),
+		body)
 }

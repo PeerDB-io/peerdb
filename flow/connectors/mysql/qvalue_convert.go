@@ -462,7 +462,7 @@ func binaryColumnLength(mytype byte, meta uint16) int {
 func QValueFromMysqlRowEvent(
 	ev *replication.TableMapEvent, idx int,
 	enums []string, sets []string,
-	qkind types.QValueKind, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
+	qkind types.QValueKind, typmod int32, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
 	wrapNonObjectJSON bool,
 ) (types.QValue, error) {
 	mytype := ev.ColumnType[idx]
@@ -589,7 +589,13 @@ func QValueFromMysqlRowEvent(
 		}
 		return types.QValueFloat64{Val: val}, nil
 	case decimal.Decimal:
-		return types.QValueNumeric{Val: val}, nil
+		// Every stored column has a typmod (a DOUBLE gets (22,0)) and type changes aren't propagated, so only trust it
+		// for numeric columns. Schemas stored before MySQL recorded numeric precision have TypeModifier 0.
+		if qkind != types.QValueKindNumeric || typmod <= 0 {
+			return types.QValueNumeric{Val: val}, nil
+		}
+		precision, scale := common.ParseNumericTypmod(typmod)
+		return types.QValueNumeric{Val: val, Precision: precision, Scale: scale}, nil
 	case int:
 		// YEAR: https://dev.mysql.com/doc/refman/8.4/en/year.html
 		return types.QValueInt16{Val: int16(val)}, nil

@@ -55,6 +55,46 @@ func TestInitializeQueryCDCReplicationState(t *testing.T) {
 	require.WithinDuration(t, syncedAt, state.LastSyncedAt, 0)
 }
 
+func TestGetQueryCDCPendingBatches(t *testing.T) {
+	ctx := t.Context()
+	pool, err := internal.GetCatalogConnectionPoolFromEnv(ctx)
+	require.NoError(t, err)
+	metadata := NewPostgresMetadataFromCatalog(internal.LoggerFromCtx(ctx), pool)
+
+	flowName := "test_get_query_cdc_pending_batches_" + uuid.NewString()
+	otherFlowName := flowName + "_other"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM `+queryCDCReplicationStateTableName+` WHERE flow_name = ANY($1)`,
+			[]string{flowName, otherFlowName})
+	})
+
+	for _, state := range []struct {
+		flowName   string
+		table      string
+		synced     int64
+		normalized int64
+	}{
+		{flowName: flowName, table: "never_synced", synced: 0, normalized: 0},
+		{flowName: flowName, table: "caught_up", synced: 7, normalized: 7},
+		{flowName: flowName, table: "one_batch_behind", synced: 8, normalized: 7},
+		{flowName: flowName, table: "several_batches_behind", synced: 12, normalized: 7},
+		{flowName: otherFlowName, table: "other_mirror", synced: 3, normalized: 1},
+	} {
+		now := time.Now()
+		require.NoError(t, metadata.RecordQueryCDCAttempt(ctx, state.flowName, state.table, now))
+		require.NoError(t, metadata.RecordQueryCDCSync(ctx, state.flowName, state.table, "cursor", now, state.synced))
+		require.NoError(t, metadata.RecordQueryCDCNormalize(
+			ctx, state.flowName, state.table, state.normalized, &model.RecordTypeCounts{}, now))
+	}
+
+	pending, err := metadata.GetQueryCDCPendingBatches(ctx, flowName)
+	require.NoError(t, err)
+	require.Equal(t, map[string]QueryCDCPendingBatches{
+		"one_batch_behind":       {StartBatchID: 8, EndBatchID: 8},
+		"several_batches_behind": {StartBatchID: 8, EndBatchID: 12},
+	}, pending)
+}
+
 func TestOffloadRestoreSensitivePartitionRanges(t *testing.T) {
 	const encKeyID = "test_enc_key"
 	t.Setenv("PEERDB_CURRENT_ENC_KEY_ID", encKeyID)

@@ -8,10 +8,14 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/log"
 
+	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/model/qvalue"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/datatypes"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
@@ -220,7 +224,7 @@ func TestQValueFromMysql_WrapNonObjectJSON(t *testing.T) {
 
 			// the row-event path passes the server text through unchanged, so compare semantically
 			for _, val := range []any{[]byte(tc.in), tc.in} {
-				got, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindJSON, val, nil, logger, &coercionReported, wrap)
+				got, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindJSON, -1, val, nil, logger, &coercionReported, wrap)
 				require.NoError(t, err)
 				require.JSONEq(t, want, got.(types.QValueJSON).Val, "cdc in=%q (%T) wrap=%v", tc.in, val, wrap)
 			}
@@ -255,10 +259,51 @@ func TestQValueFromMysql_MariaDBJSONKeepsText(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, want, got.(types.QValueJSON).Val, "snapshot in=%q wrap=%v", tc.in, wrap)
 
-			got, err = QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindJSON, []byte(tc.in), nil, logger, &coercionReported, wrap)
+			got, err = QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindJSON, -1, []byte(tc.in), nil, logger, &coercionReported, wrap)
 			require.NoError(t, err)
 			require.Equal(t, want, got.(types.QValueJSON).Val, "cdc in=%q wrap=%v", tc.in, wrap)
 		}
+	}
+}
+
+// TestQValueFromMysqlRowEvent_DecimalPrecision covers binlog decimals keeping the column's precision and scale,
+// so a DECIMAL(40,0) value with 39 integer digits isn't cleared as if it were an unbounded numeric.
+func TestQValueFromMysqlRowEvent_DecimalPrecision(t *testing.T) {
+	ev := &replication.TableMapEvent{ColumnType: []byte{mysql.MYSQL_TYPE_NEWDECIMAL}}
+	logger := log.NewStructuredLogger(nil)
+	var coercionReported bool
+	wide := decimal.RequireFromString("123859113600581650000000000000000000000")
+
+	for _, tc := range []struct {
+		name          string
+		qkind         types.QValueKind
+		typmod        int32
+		val           decimal.Decimal
+		wantPrecision int16
+		wantScale     int16
+		wantStored    decimal.Decimal
+	}{
+		{"decimal(40,0)", types.QValueKindNumeric, datatypes.MakeNumericTypmod(40, 0), wide, 40, 0, wide},
+		{"unbounded", types.QValueKindNumeric, -1, wide, 0, 0, decimal.Zero},
+		{"unset typmod", types.QValueKindNumeric, 0, wide, 0, 0, decimal.Zero},
+		{
+			"double changed to decimal", types.QValueKindFloat64, datatypes.MakeNumericTypmod(22, 0),
+			decimal.RequireFromString("12.3456"), 0, 0, decimal.RequireFromString("12.3456"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := QValueFromMysqlRowEvent(
+				ev, 0, nil, nil, tc.qkind, tc.typmod, tc.val, nil, logger, &coercionReported, false)
+			require.NoError(t, err)
+			numeric := got.(types.QValueNumeric)
+			require.True(t, tc.val.Equal(numeric.Val))
+			require.Equal(t, tc.wantPrecision, numeric.Precision)
+			require.Equal(t, tc.wantScale, numeric.Scale)
+
+			destType := qvalue.GetNumericDestinationType(numeric.Precision, numeric.Scale, protos.DBType_CLICKHOUSE, false)
+			stored, _, _ := qvalue.TruncateNumeric(tc.val, destType.Precision, destType.Scale, protos.DBType_CLICKHOUSE, nil)
+			require.True(t, tc.wantStored.Equal(stored), "stored %s, want %s", stored, tc.wantStored)
+		})
 	}
 }
 
@@ -275,7 +320,7 @@ func TestQValueFromMysqlRowEvent_DateIntoTimestamp(t *testing.T) {
 			ColumnName: [][]byte{[]byte("gamily")},
 			ColumnType: []byte{mytype},
 		}
-		_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, "2012-04-15",
+		_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, -1, "2012-04-15",
 			nil, logger, &coercionReported, false)
 		incompatible, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)
 		require.True(t, ok, "mysql type %d: got %v", mytype, err)
@@ -285,7 +330,7 @@ func TestQValueFromMysqlRowEvent_DateIntoTimestamp(t *testing.T) {
 
 	// a datetime column keeps returning the parse error, so a real parsing bug still classifies as OTHER
 	ev := &replication.TableMapEvent{ColumnType: []byte{mysql.MYSQL_TYPE_DATETIME2}}
-	_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, "2012-04-15",
+	_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, -1, "2012-04-15",
 		nil, logger, &coercionReported, false)
 	require.Error(t, err)
 	_, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)

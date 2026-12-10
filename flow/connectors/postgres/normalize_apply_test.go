@@ -160,6 +160,63 @@ var applyCases = []applyCase{
 		},
 		expect: "1:2 2:5 3:6",
 	},
+	// TRUNCATE on the plain MERGE path: changes before it are dropped, and keys it freed are inserted again
+	{
+		table: "trm", ddl: "create table trm(id int primary key, v text); insert into trm values (1,'a'),(2,'b')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"1","v":"a1"}|{}|`, `0|{"id":"3","v":"c"}|{}|`, `3|{}|{}|`,
+			`0|{"id":"1","v":"new"}|{}|`, `0|{"id":"4","v":"d"}|{}|`, `1|{"id":"4","v":"d2"}|{}|`,
+		},
+		expect: "1:new 4:d2",
+	},
+	// two TRUNCATEs in a batch: only the changes after the last one remain, and a final TRUNCATE leaves nothing
+	{
+		table: "trt", ddl: "create table trt(id int primary key, v text); insert into trt values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`0|{"id":"2","v":"b"}|{}|`, `3|{}|{}|`, `0|{"id":"3","v":"c"}|{}|`, `3|{}|{}|`, `0|{"id":"4","v":"d"}|{}|`},
+		expect: "4:d",
+	},
+	{
+		table: "tre", ddl: "create table tre(id int primary key, v text); insert into tre values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`0|{"id":"2","v":"b"}|{}|`, `3|{}|{}|`},
+		expect: "",
+	},
+	// TRUNCATE on the source order path: a key move before it is dropped, the one after it is applied
+	{
+		table: "trk", ddl: "create table trk(id int primary key, v text); insert into trk values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw: []string{
+			`1|{"id":"10","v":"a"}|{"id":"1","v":null}|`, `3|{}|{}|`,
+			`0|{"id":"1","v":"x"}|{}|`, `1|{"id":"2","v":"x"}|{"id":"1","v":null}|`,
+		},
+		expect: "2:x",
+	},
+	// TRUNCATE on the MERGE-or-replay path: the DO block's MERGE applies only the swap after it, into an empty table
+	{
+		table: "trs", ddl: "create table trs(id int primary key, code text not null unique); insert into trs values (1,'a'),(2,'b'),(3,'c')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}},
+		raw: []string{
+			`1|{"id":"3","code":"z"}|{}|`, `3|{}|{}|`, `0|{"id":"1","code":"a"}|{}|`, `0|{"id":"2","code":"b"}|{}|`,
+			`1|{"id":"1","code":"tmp"}|{}|`, `1|{"id":"2","code":"a"}|{}|`, `1|{"id":"1","code":"b"}|{}|`,
+		},
+		expect: "1:b 2:a",
+	},
+	// TRUNCATE of a table without a primary key: the whole-row replay keeps duplicates inserted after it
+	{
+		table: "trn", ddl: "create table trn(a int, b text); alter table trn replica identity full; insert into trn values (1,'x'),(1,'x')",
+		full: true, noKeys: true, cols: [][2]string{{"a", "int4"}, {"b", "text"}},
+		raw:    []string{`2|{"a":"1","b":"x"}|{"a":"1","b":"x"}|`, `3|{}|{}|`, `0|{"a":"2","b":"y"}|{}|`, `0|{"a":"2","b":"y"}|{}|`},
+		expect: "2:y 2:y",
+	},
+	// soft delete: TRUNCATE marks the rows deleted, like a DELETE would, and a key inserted again is live
+	{
+		table: "trd", ddl: "create table trd(id int primary key, v text, del bool not null default false, at timestamptz); insert into trd(id, v) values (1,'a'),(2,'b')",
+		soft: true, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+		raw:    []string{`1|{"id":"1","v":"a1"}|{}|`, `3|{}|{}|`, `0|{"id":"2","v":"b2"}|{}|`},
+		expect: "1:a 2:b2", deleted: "1:true:true 2:false:true",
+	},
 	// plain MERGE with unchanged TOAST: updates leaving out big, big and big2, or nothing (distinct toast column sets),
 	// and an insert then update whose TOAST value the pull side backfilled from the insert
 	{
@@ -305,7 +362,8 @@ func TestNormalizeRecords(t *testing.T) {
 }
 
 // TestNormalizeRecordsOneBatch applies every case in one batch, so their statements share one pipeline,
-// including MERGEs that conflict in the middle of it and replay in source order.
+// including MERGEs that conflict in the middle of it and replay in source order. With parallelism above 1,
+// the plain MERGEs apply on connections of their own instead, alongside the rest.
 func TestNormalizeRecordsOneBatch(t *testing.T) {
 	ctx := t.Context()
 	c, err := NewPostgresConnector(ctx, nil, internal.GetCatalogPostgresConfigFromEnv(ctx))
@@ -315,22 +373,32 @@ func TestNormalizeRecordsOneBatch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.SetupMetadataTables(ctx))
 
-	job := setupApplyJob(t, c)
-	req := &model.NormalizeRecordsRequest{FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{}}
-	for i, ac := range applyCases {
-		if ac.soft {
-			// soft delete is set for the whole mirror, so it gets its own test case above
-			continue
-		}
-		setupApplyCase(t, c, job, ac, 1+100*i)
-		req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
-	}
-	_, err = c.NormalizeRecords(ctx, req)
-	require.NoError(t, err)
-	for _, ac := range applyCases {
-		if !ac.soft {
-			t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
-		}
+	for _, parallelism := range []string{"1", "4"} {
+		t.Run("parallelism "+parallelism, func(t *testing.T) {
+			job := setupApplyJob(t, c)
+			req := &model.NormalizeRecordsRequest{
+				FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{},
+				Env: map[string]string{"PEERDB_POSTGRES_NORMALIZE_PARALLELISM": parallelism},
+			}
+			for i, ac := range applyCases {
+				if ac.soft {
+					// soft delete is set for the whole mirror, so it gets its own test case above
+					continue
+				}
+				setupApplyCase(t, c, job, ac, 1+100*i)
+				req.TableNameSchemaMapping[job+"."+ac.table] = applySchema(ac)
+			}
+			_, err := c.NormalizeRecords(ctx, req)
+			require.NoError(t, err)
+			for _, ac := range applyCases {
+				if !ac.soft {
+					t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+				}
+			}
+			normalized, err := c.GetLastNormalizeBatchID(ctx, job)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), normalized)
+		})
 	}
 }
 
@@ -365,7 +433,7 @@ func TestNormalizeRecordsWithoutMerge(t *testing.T) {
 	}
 	gen.unchangedToastColumnsMap, err = c.getTableNametoUnchangedCols(ctx, job, 1)
 	require.NoError(t, err)
-	_, err = c.normalizeBatch(ctx, 1, req, gen)
+	_, err = c.normalizeBatch(ctx, 1, req, gen, nil)
 	require.NoError(t, err)
 	for _, ac := range cases {
 		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
@@ -393,25 +461,26 @@ func setupApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase
 	t.Helper()
 	_, err := c.conn.Exec(t.Context(), ac.ddl)
 	require.NoError(t, err)
-	insertRaw(t, c, job, ac.table, 1, firstTimestamp, ac.raw)
+	insertRaw(t, c, job, job+"."+ac.table, 1, firstTimestamp, ac.raw)
 }
 
-// insertRaw adds changes for the job's table to batch batchID of the raw table, with timestamps from firstTimestamp on.
-func insertRaw(t *testing.T, c *PostgresConnector, job string, table string, batchID int64, firstTimestamp int, raw []string) {
+// insertRaw adds changes for destination table dstTable to batch batchID of the job's raw table,
+// with timestamps from firstTimestamp on.
+func insertRaw(t *testing.T, c *PostgresConnector, job string, dstTable string, batchID int64, firstTimestamp int, raw []string) {
 	t.Helper()
 	for i, r := range raw {
 		f := strings.SplitN(r, "|", 4)
 		_, err := c.conn.Exec(t.Context(), fmt.Sprintf(`insert into %s.%s values (gen_random_uuid(), $1, $2, $3, $4::text::int, $5, $6, $7)`,
-			c.metadataSchema, getRawTableIdentifier(job)), firstTimestamp+i, job+"."+table, f[1], f[0], f[2], batchID, f[3])
+			c.metadataSchema, getRawTableIdentifier(job)), firstTimestamp+i, dstTable, f[1], f[0], f[2], batchID, f[3])
 		require.NoError(t, err)
 	}
 }
 
-// checkApplyCase checks that the case's table has the rows it expects.
-func checkApplyCase(t *testing.T, c *PostgresConnector, job string, ac applyCase) {
+// checkApplyCase checks that the case's table, in schema, has the rows it expects.
+func checkApplyCase(t *testing.T, c *PostgresConnector, schema string, ac applyCase) {
 	t.Helper()
 	ctx := t.Context()
-	parsed, err := common.ParseTableIdentifier(job + "." + ac.table)
+	parsed, err := common.ParseTableIdentifier(schema + "." + ac.table)
 	require.NoError(t, err)
 	name := parsed.String()
 	if ac.soft {
@@ -486,10 +555,10 @@ func TestNormalizeRecordsSeveralBatches(t *testing.T) {
 		_, err := c.conn.Exec(t.Context(), ac.ddl)
 		require.NoError(t, err)
 	}
-	insertRaw(t, c, job, "mv", 1, 1, []string{`1|{"id":"2","v":"b"}|{"id":"1","v":null}|`})
-	insertRaw(t, c, job, "mg", 1, 10, []string{`0|{"id":"1","v":"a","big":"BIG"}|{}|`})
-	insertRaw(t, c, job, "mv", 2, 20, []string{`1|{"id":"3","v":"c"}|{"id":"2","v":null}|`})
-	insertRaw(t, c, job, "mg", 2, 30, []string{`1|{"id":"1","v":"b"}|{}|big`, `0|{"id":"2","v":"c","big":"B2"}|{}|`})
+	insertRaw(t, c, job, job+".mv", 1, 1, []string{`1|{"id":"2","v":"b"}|{"id":"1","v":null}|`})
+	insertRaw(t, c, job, job+".mg", 1, 10, []string{`0|{"id":"1","v":"a","big":"BIG"}|{}|`})
+	insertRaw(t, c, job, job+".mv", 2, 20, []string{`1|{"id":"3","v":"c"}|{"id":"2","v":null}|`})
+	insertRaw(t, c, job, job+".mg", 2, 30, []string{`1|{"id":"1","v":"b"}|{}|big`, `0|{"id":"2","v":"c","big":"B2"}|{}|`})
 
 	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
 		FlowJobName: job, SyncBatchID: 2,
@@ -514,7 +583,7 @@ func TestNormalizeRecordsUnmappedTable(t *testing.T) {
 		raw: []string{`0|{"id":"1","v":"a"}|{}|`}, expect: "1:a",
 	}
 	setupApplyCase(t, c, job, ok, 1)
-	insertRaw(t, c, job, "unmapped", 1, 10, []string{`0|{"id":"1","v":"a"}|{}|`})
+	insertRaw(t, c, job, job+".unmapped", 1, 10, []string{`0|{"id":"1","v":"a"}|{}|`})
 	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
 		FlowJobName: job, SyncBatchID: 1, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".ok": applySchema(ok)},
 	})
@@ -577,6 +646,125 @@ func TestNormalizeRecordsErrorTable(t *testing.T) {
 	}
 }
 
+/*
+TestNormalizeRecordsConcurrentTables locks mv, which replays in source order as its key moves, so the batch can't
+finish. The plain MERGE tables, TblB in a mixed-case schema and cc, must commit meanwhile on connections of their
+own while the batch stays unnormalized. Canceling mv's statement then fails the batch like a crash would, and
+the retry applies the whole batch again over tables that already have it: TblB's TOAST-unchanged update, its
+deletes and its updates must leave the same rows.
+*/
+func TestNormalizeRecordsConcurrentTables(t *testing.T) {
+	c := newApplyConnector(t)
+	// other locks mv and reads the tables while c normalizes
+	other := newApplyConnector(t)
+	for _, soft := range []bool{false, true} {
+		t.Run(fmt.Sprintf("soft delete %t", soft), func(t *testing.T) {
+			ctx := t.Context()
+			job := setupApplyJob(t, c)
+			mixed := "Mixed_" + job
+			const softCols = "del bool not null default false, at timestamptz"
+			mv := applyCase{
+				table: "mv", ddl: "create table mv(id int primary key, v text, " + softCols + "); insert into mv values (1,'a')",
+				soft: soft, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+				expect: "1:a", deleted: "1:false:false",
+			}
+			b := applyCase{
+				table: "TblB", ddl: fmt.Sprintf(`create schema %[1]s;
+					create table %[1]s."TblB"(id int primary key, "Val" text, big text, %[2]s);
+					insert into %[1]s."TblB" values (1,'a','BIG1'),(2,'b','BIG2'),(3,'c','BIG3')`, common.QuoteIdentifier(mixed), softCols),
+				soft: soft, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"Val", "text"}, {"big", "text"}},
+				raw: []string{
+					`1|{"id":"1","Val":"a2"}|{}|big`,
+					`2|{"id":"2","Val":"b","big":"BIG2"}|{"id":"2","Val":"b","big":"BIG2"}|`,
+					`0|{"id":"4","Val":"d","big":"BIG4"}|{}|`,
+					`0|{"id":"5","Val":"e","big":"BIG5"}|{}|`,
+					`2|{"id":"5","Val":"e","big":"BIG5"}|{"id":"5","Val":"e","big":"BIG5"}|`,
+					`1|{"id":"3","Val":"c1","big":"BIG3"}|{}|`,
+					`1|{"id":"3","Val":"c2","big":"BIG3"}|{}|`,
+				},
+				expect: "1:a2:BIG1 3:c2:BIG3 4:d:BIG4",
+			}
+			cc := applyCase{
+				table: "cc", ddl: "create table cc(id int primary key, v text, " + softCols + "); insert into cc values (1,'x')",
+				soft: soft, keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}},
+				raw: []string{`1|{"id":"1","v":"y"}|{}|`, `0|{"id":"2","v":"z"}|{}|`}, expect: "1:y 2:z", deleted: "1:false:true 2:false:true",
+			}
+			if soft {
+				b.expect = "1:a2:BIG1 2:b:BIG2 3:c2:BIG3 4:d:BIG4 5:e:BIG5"
+				b.deleted = "1:false:true 2:true:true 3:false:true 4:false:true 5:true:true"
+			}
+			for _, ac := range []applyCase{mv, b, cc} {
+				_, err := c.conn.Exec(ctx, ac.ddl)
+				require.NoError(t, err)
+			}
+			insertRaw(t, c, job, job+".mv", 1, 1, []string{`1|{"id":"2","v":"a"}|{"id":"1","v":null}|`})
+			insertRaw(t, c, job, mixed+".TblB", 1, 100, b.raw)
+			insertRaw(t, c, job, job+".cc", 1, 200, cc.raw)
+			req := &model.NormalizeRecordsRequest{
+				FlowJobName: job, SyncBatchID: 1,
+				TableNameSchemaMapping: map[string]*protos.TableSchema{
+					job + ".mv": applySchema(mv), mixed + ".TblB": applySchema(b), job + ".cc": applySchema(cc),
+				},
+				Env: map[string]string{"PEERDB_POSTGRES_NORMALIZE_PARALLELISM": "0"},
+			}
+			if soft {
+				req.SoftDeleteColName, req.SyncedAtColName = "del", "at"
+			}
+			_, err := c.NormalizeRecords(ctx, req)
+			require.ErrorContains(t, err, "PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got 0")
+			req.Env["PEERDB_POSTGRES_NORMALIZE_PARALLELISM"] = "4"
+
+			lockTx, err := other.conn.Begin(ctx)
+			require.NoError(t, err)
+			defer lockTx.Rollback(ctx) //nolint:errcheck // rolled back below, this only covers a failed check
+			_, err = lockTx.Exec(ctx, "lock table "+job+".mv in exclusive mode")
+			require.NoError(t, err)
+			normalized := make(chan error, 1)
+			go func() {
+				_, err := c.NormalizeRecords(ctx, req)
+				normalized <- err
+			}()
+			require.Eventually(t, func() bool {
+				// mv's statement waits for the lock, and TblB and cc have committed
+				var done bool
+				err := lockTx.QueryRow(ctx, fmt.Sprintf(`select exists(select from pg_locks where relation = '%s.mv'::regclass
+					and not granted) and exists(select from %s."TblB" where "Val" = 'c2') and exists(select from %s.cc where v = 'y')`,
+					job, common.QuoteIdentifier(mixed), job)).Scan(&done)
+				return err == nil && done
+			}, 30*time.Second, 50*time.Millisecond)
+			checkApplyCase(t, other, mixed, b)
+			checkApplyCase(t, other, job, cc)
+			checkApplyCase(t, other, job, mv)
+			batchID, err := other.GetLastNormalizeBatchID(ctx, job)
+			require.NoError(t, err)
+			require.Equal(t, int64(0), batchID)
+
+			var canceled int
+			require.NoError(t, lockTx.QueryRow(ctx, fmt.Sprintf(`select count(*) filter (where pg_cancel_backend(pid))
+				from pg_locks where relation = '%s.mv'::regclass and not granted`, job)).Scan(&canceled))
+			require.Equal(t, 1, canceled)
+			require.ErrorContains(t, <-normalized, "error executing normalize statement for table "+job+".mv: ")
+			require.NoError(t, lockTx.Rollback(ctx))
+			checkApplyCase(t, other, mixed, b)
+			checkApplyCase(t, other, job, cc)
+			checkApplyCase(t, other, job, mv)
+			batchID, err = other.GetLastNormalizeBatchID(ctx, job)
+			require.NoError(t, err)
+			require.Equal(t, int64(0), batchID)
+
+			_, err = c.NormalizeRecords(ctx, req)
+			require.NoError(t, err)
+			mv.expect, mv.deleted = "2:a", "2:false:true"
+			checkApplyCase(t, c, mixed, b)
+			checkApplyCase(t, c, job, cc)
+			checkApplyCase(t, c, job, mv)
+			batchID, err = c.GetLastNormalizeBatchID(ctx, job)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), batchID)
+		})
+	}
+}
+
 func TestNormalizeThroughput(t *testing.T) {
 	rows, _ := strconv.Atoi(os.Getenv("PEERDB_APPLY_BENCH_ROWS"))
 	if rows == 0 {
@@ -627,4 +815,54 @@ func TestNormalizeThroughput(t *testing.T) {
 		require.NoError(t, err)
 		t.Logf("BENCH shape=%s rows=%d normalize_s=%.2f", shape, rows, time.Since(start).Seconds())
 	}
+}
+
+// TestNormalizeRecordsTruncateForeignKey truncates a parent and a child that references it in one batch. Truncated
+// one at a time, the parent would fail on the child's foreign key; the source truncated them in one statement.
+func TestNormalizeRecordsTruncateForeignKey(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	parent := applyCase{
+		table: "fkp", ddl: "create table fkp(id int primary key, v text); insert into fkp values (1,'a')",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "10:p",
+	}
+	child := applyCase{
+		table: "fkc", ddl: "create table fkc(id int primary key, pid int references fkp(id)); insert into fkc values (1,1)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"pid", "int4"}}, expect: "1:10",
+	}
+	for _, ac := range []applyCase{parent, child} {
+		_, err := c.conn.Exec(t.Context(), ac.ddl)
+		require.NoError(t, err)
+	}
+	// the sync side writes one TRUNCATE row per table of the statement, with the same timestamp
+	insertRaw(t, c, job, job+".fkp", 1, 1, []string{`3|{}|{}|`})
+	insertRaw(t, c, job, job+".fkc", 1, 1, []string{`3|{}|{}|`})
+	insertRaw(t, c, job, job+".fkp", 1, 2, []string{`0|{"id":"10","v":"p"}|{}|`})
+	insertRaw(t, c, job, job+".fkc", 1, 3, []string{`0|{"id":"1","pid":"10"}|{}|`})
+	_, err := c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".fkp": applySchema(parent), job + ".fkc": applySchema(child)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, parent)
+	checkApplyCase(t, c, job, child)
+}
+
+// TestNormalizeRecordsTruncateLaterBatch truncates in batch 2 what batch 1 wrote, in one NormalizeRecords call.
+func TestNormalizeRecordsTruncateLaterBatch(t *testing.T) {
+	c := newApplyConnector(t)
+	job := setupApplyJob(t, c)
+	ac := applyCase{
+		table: "trl", ddl: "create table trl(id int primary key, v text)",
+		keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "3:c",
+	}
+	_, err := c.conn.Exec(t.Context(), ac.ddl)
+	require.NoError(t, err)
+	insertRaw(t, c, job, job+".trl", 1, 1, []string{`0|{"id":"1","v":"a"}|{}|`, `0|{"id":"2","v":"b"}|{}|`})
+	insertRaw(t, c, job, job+".trl", 2, 10, []string{`3|{}|{}|`, `0|{"id":"3","v":"c"}|{}|`})
+	_, err = c.NormalizeRecords(t.Context(), &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 2, TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".trl": applySchema(ac)},
+	})
+	require.NoError(t, err)
+	checkApplyCase(t, c, job, ac)
 }

@@ -71,6 +71,36 @@ func (e *PostgresLogicalMessageProcessingError) Unwrap() error {
 	return e.error
 }
 
+// DDLReplicationError is raised when replicated DDL needs an operator: it could not be
+// captured or applied (Blocking: the mirror stops normalizing until it is resolved), or it was
+// applied but left something the destination cannot reproduce, such as values recomputed by a
+// table rewrite.
+type DDLReplicationError struct {
+	Err      error
+	Object   string
+	Message  string
+	Blocking bool
+}
+
+func NewDDLReplicationError(object string, message string, err error, blocking bool) *DDLReplicationError {
+	return &DDLReplicationError{Object: object, Message: message, Err: err, Blocking: blocking}
+}
+
+func (e *DDLReplicationError) Error() string {
+	msg := "DDL replication: " + e.Message
+	if e.Object != "" {
+		msg = "DDL replication of " + e.Object + ": " + e.Message
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *DDLReplicationError) Unwrap() error {
+	return e.Err
+}
+
 type PublicationMissingError struct {
 	PublicationName string
 }

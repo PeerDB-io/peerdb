@@ -96,7 +96,15 @@ func syncRecordsCore[Items model.Items](
 
 	numRecords := int64(0)
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
+	// rows of a record that writes more than one, waiting for the next calls
+	var pendingRows [][]any
 	streamReadFunc := func() ([]any, error) {
+		if len(pendingRows) > 0 {
+			row := pendingRows[0]
+			pendingRows = pendingRows[1:]
+			numRecords += 1
+			return row, nil
+		}
 		for record := range req.Records.GetRecords() {
 			var row []any
 			switch typedRecord := record.(type) {
@@ -173,6 +181,16 @@ func syncRecordsCore[Items model.Items](
 
 			case *model.MessageRecord[Items]:
 				continue
+
+			case *model.TruncateRecord[Items]:
+				rows, err := truncateRows(req.Version, req.SyncBatchID, typedRecord)
+				if err != nil {
+					return nil, err
+				}
+				if len(rows) == 0 {
+					continue
+				}
+				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)
@@ -308,6 +326,30 @@ func (c *PostgresConnector) NormalizeRecords(
 		alwaysIdentityColumns: alwaysIdentityColumns,
 	}
 
+	parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
+	if err != nil {
+		return model.NormalizeResponse{}, err
+	}
+	if parallelism < 1 {
+		return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
+	}
+	// c.conn applies tables too, so it counts toward the parallelism
+	workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
+	defer func() {
+		for _, conn := range workers {
+			conn.Close(ctx)
+		}
+	}()
+	for range cap(workers) {
+		conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+		if err != nil {
+			return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
+		}
+		workers = append(workers, conn)
+		// a worker idles while a batch has no table for it
+		setIdleSessionTimeout(ctx, conn, c.logger)
+	}
+
 	totalRowsAffected := 0
 	for batchID := normBatchID + 1; batchID <= req.SyncBatchID; batchID++ {
 		unchangedToastColumnsMap, err := c.getTableNametoUnchangedCols(ctx, req.FlowJobName, batchID)
@@ -316,7 +358,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		}
 		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
 
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen)
+		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}

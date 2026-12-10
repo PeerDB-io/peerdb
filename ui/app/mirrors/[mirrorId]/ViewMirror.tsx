@@ -57,6 +57,7 @@ export default function ViewMirror({
             mirrorStatus={mirrorState.currentFlowState}
             editLink={`/mirrors/${mirrorId}/edit`}
             canResync={canResync}
+            canDrain={dbType === DBType.CLICKHOUSE}
             isNotPaused={isNotPaused}
           />
         </div>

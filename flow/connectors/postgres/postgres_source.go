@@ -867,7 +867,7 @@ func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string)
 
 	if publicationExists {
 		if _, err := c.conn.Exec(
-			ctx, "DROP PUBLICATION IF EXISTS "+publicationName,
+			ctx, "DROP PUBLICATION IF EXISTS "+common.QuoteIdentifier(publicationName),
 		); err != nil && !shared.IsSQLStateError(err, pgerrcode.ReadOnlySQLTransaction) {
 			return fmt.Errorf("error dropping publication: %w", err)
 		}
