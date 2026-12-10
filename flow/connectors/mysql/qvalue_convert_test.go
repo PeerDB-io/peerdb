@@ -1,6 +1,8 @@
 package connmysql
 
 import (
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/model/qvalue"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/datatypes"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -302,4 +305,34 @@ func TestQValueFromMysqlRowEvent_DecimalPrecision(t *testing.T) {
 			require.True(t, tc.wantStored.Equal(stored), "stored %s, want %s", stored, tc.wantStored)
 		})
 	}
+}
+
+// TestQValueFromMysqlRowEvent_DateIntoTimestamp covers a source column changed from a datetime type to DATE
+// while the pipe keeps the timestamp type: the date-only value surfaces as an incompatible column type.
+func TestQValueFromMysqlRowEvent_DateIntoTimestamp(t *testing.T) {
+	logger := log.NewStructuredLogger(slog.New(slog.DiscardHandler))
+	var coercionReported bool
+
+	for _, mytype := range []byte{mysql.MYSQL_TYPE_DATE, mysql.MYSQL_TYPE_NEWDATE} {
+		ev := &replication.TableMapEvent{
+			Schema:     []byte("yamanai"),
+			Table:      []byte("squushy_overtide"),
+			ColumnName: [][]byte{[]byte("gamily")},
+			ColumnType: []byte{mytype},
+		}
+		_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, -1, "2012-04-15",
+			nil, logger, &coercionReported, false)
+		incompatible, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)
+		require.True(t, ok, "mysql type %d: got %v", mytype, err)
+		require.Equal(t, "yamanai.squushy_overtide", incompatible.TableName)
+		require.Equal(t, "gamily", incompatible.ColumnName)
+	}
+
+	// a datetime column keeps returning the parse error, so a real parsing bug still classifies as OTHER
+	ev := &replication.TableMapEvent{ColumnType: []byte{mysql.MYSQL_TYPE_DATETIME2}}
+	_, err := QValueFromMysqlRowEvent(ev, 0, nil, nil, types.QValueKindTimestamp, -1, "2012-04-15",
+		nil, logger, &coercionReported, false)
+	require.Error(t, err)
+	_, ok := errors.AsType[*exceptions.MySQLIncompatibleColumnTypeError](err)
+	require.False(t, ok)
 }
