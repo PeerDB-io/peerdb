@@ -1142,8 +1142,8 @@ func startCDC(
 	var finishedError bool
 	syncCtx, cancelSync := workflow.WithCancel(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 365 * 24 * time.Hour,
-		// SyncFlow heartbeats every minute (syncFlowHeartbeatInterval); 3m10s tolerates two missed heartbeats plus slack.
-		HeartbeatTimeout:    3*time.Minute + 10*time.Second,
+		// SyncFlow heartbeats every 19s (syncFlowHeartbeatInterval); 1m tolerates two missed heartbeats plus slack.
+		HeartbeatTimeout:    time.Minute,
 		WaitForCancellation: true,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
 	}))

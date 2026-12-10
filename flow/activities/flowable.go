@@ -41,7 +41,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/shared/telemetry"
 )
 
-const syncFlowHeartbeatInterval = 1 * time.Minute
+const syncFlowHeartbeatInterval = 19 * time.Second
 
 type CheckMetadataTablesResult struct {
 	NeedsSetupMetadataTables bool
