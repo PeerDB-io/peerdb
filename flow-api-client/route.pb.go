@@ -5708,8 +5708,11 @@ type FlowStateChangeRequest struct {
 	FlowConfigUpdate    *FlowConfigUpdate `protobuf:"bytes,5,opt,name=flow_config_update,json=flowConfigUpdate,proto3,oneof" json:"flow_config_update,omitempty"`
 	DropMirrorStats     bool              `protobuf:"varint,6,opt,name=drop_mirror_stats,json=dropMirrorStats,proto3" json:"drop_mirror_stats,omitempty"`
 	SkipDestinationDrop bool              `protobuf:"varint,7,opt,name=skip_destination_drop,json=skipDestinationDrop,proto3" json:"skip_destination_drop,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// On pause, wait for all committed CDC batches to reach destination tables.
+	// Supported for running or paused CDC mirrors with a ClickHouse destination.
+	Drain         bool `protobuf:"varint,8,opt,name=drain,proto3" json:"drain,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FlowStateChangeRequest) Reset() {
@@ -5773,6 +5776,13 @@ func (x *FlowStateChangeRequest) GetDropMirrorStats() bool {
 func (x *FlowStateChangeRequest) GetSkipDestinationDrop() bool {
 	if x != nil {
 		return x.SkipDestinationDrop
+	}
+	return false
+}
+
+func (x *FlowStateChangeRequest) GetDrain() bool {
+	if x != nil {
+		return x.Drain
 	}
 	return false
 }
@@ -7349,13 +7359,14 @@ const file_route_proto_rawDesc = "" +
 	"\amirrors\x18\x01 \x03(\v2\x1d.peerdb_route.ListMirrorsItemR\amirrors\"\x18\n" +
 	"\x16ListMirrorNamesRequest\"/\n" +
 	"\x17ListMirrorNamesResponse\x12\x14\n" +
-	"\x05names\x18\x01 \x03(\tR\x05names\"\xdf\x02\n" +
+	"\x05names\x18\x01 \x03(\tR\x05names\"\xf5\x02\n" +
 	"\x16FlowStateChangeRequest\x121\n" +
 	"\rflow_job_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bflowNameR\vflowJobName\x12I\n" +
 	"\x14requested_flow_state\x18\x02 \x01(\x0e2\x17.peerdb_flow.FlowStatusR\x12requestedFlowState\x12P\n" +
 	"\x12flow_config_update\x18\x05 \x01(\v2\x1d.peerdb_flow.FlowConfigUpdateH\x00R\x10flowConfigUpdate\x88\x01\x01\x12*\n" +
 	"\x11drop_mirror_stats\x18\x06 \x01(\bR\x0fdropMirrorStats\x122\n" +
-	"\x15skip_destination_drop\x18\a \x01(\bR\x13skipDestinationDropB\x15\n" +
+	"\x15skip_destination_drop\x18\a \x01(\bR\x13skipDestinationDrop\x12\x14\n" +
+	"\x05drain\x18\b \x01(\bR\x05drainB\x15\n" +
 	"\x13_flow_config_update\"\x19\n" +
 	"\x17FlowStateChangeResponse\"\x16\n" +
 	"\x14PeerDBVersionRequest\"|\n" +

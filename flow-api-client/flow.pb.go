@@ -300,6 +300,9 @@ const (
 	FlowStatus_STATUS_RESYNC      FlowStatus = 9
 	FlowStatus_STATUS_FAILED      FlowStatus = 10
 	FlowStatus_STATUS_MODIFYING   FlowStatus = 11
+	// Stopping CDC sync and applying all committed batches before pausing.
+	// Flow can be resumed while draining thus interrupting the draining activity.
+	FlowStatus_STATUS_DRAINING FlowStatus = 12
 )
 
 // Enum value maps for FlowStatus.
@@ -317,6 +320,7 @@ var (
 		9:  "STATUS_RESYNC",
 		10: "STATUS_FAILED",
 		11: "STATUS_MODIFYING",
+		12: "STATUS_DRAINING",
 	}
 	FlowStatus_value = map[string]int32{
 		"STATUS_UNKNOWN":     0,
@@ -331,6 +335,7 @@ var (
 		"STATUS_RESYNC":      9,
 		"STATUS_FAILED":      10,
 		"STATUS_MODIFYING":   11,
+		"STATUS_DRAINING":    12,
 	}
 )
 
@@ -6712,7 +6717,7 @@ const file_flow_proto_rawDesc = "" +
 	"\n" +
 	"TypeSystem\x12\x05\n" +
 	"\x01Q\x10\x00\x12\x06\n" +
-	"\x02PG\x10\x01*\xad\x02\n" +
+	"\x02PG\x10\x01*\xc9\x02\n" +
 	"\n" +
 	"FlowStatus\x12\x19\n" +
 	"\x0eSTATUS_UNKNOWN\x10\x00\x1a\x05\x98\xfa\x91?\x01\x12\x12\n" +
@@ -6727,7 +6732,8 @@ const file_flow_proto_rawDesc = "" +
 	"\rSTATUS_RESYNC\x10\t\x1a\x05\x98\xfa\x91?\x01\x12\x11\n" +
 	"\rSTATUS_FAILED\x10\n" +
 	"\x12\x1b\n" +
-	"\x10STATUS_MODIFYING\x10\v\x1a\x05\x98\xfa\x91?\x01*H\n" +
+	"\x10STATUS_MODIFYING\x10\v\x1a\x05\x98\xfa\x91?\x01\x12\x1a\n" +
+	"\x0fSTATUS_DRAINING\x10\f\x1a\x05\x98\xfa\x91?\x01*H\n" +
 	"\x10DynconfValueType\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\n" +
 	"\n" +
