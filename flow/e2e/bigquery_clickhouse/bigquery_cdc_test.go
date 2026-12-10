@@ -1908,6 +1908,10 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Repeated() {
 	e2e.RunPauseDrainRepeated(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
 }
 
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Pause_Drain_Retries_Failed_Normalize() {
+	e2e.RunPauseDrainRetriesFailedNormalize(s.GenericSuite.(e2e.ClickHouseSuite), s.pauseDrainSource())
+}
+
 func readBigQueryTableCursor(t *testing.T, pool *pgxpool.Pool, flowJobName string, sourceTableIdentifier string) time.Time {
 	t.Helper()
 	var cursorText string

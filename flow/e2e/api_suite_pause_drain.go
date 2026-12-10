@@ -211,6 +211,30 @@ func RunPauseDrainRepeated(ch ClickHouseSuite, source PauseDrainSource) {
 	m.requireDrained()
 }
 
+// RunPauseDrainRetriesFailedNormalize drains a mirror whose normalize fails: the mirror keeps draining,
+// reports the error and pauses once normalize succeeds.
+func RunPauseDrainRetriesFailedNormalize(ch ClickHouseSuite, source PauseDrainSource) {
+	m := startStalledMirror(ch, source, "drain_failing")
+	defer m.stop()
+
+	// swap the stalling view for a failing one while nothing normalizes
+	require.NoError(m.t, m.requestState(protos.FlowStatus_STATUS_PAUSED, false))
+	m.waitForStatus(protos.FlowStatus_STATUS_PAUSED)
+	badMV := m.ch.NewMVManager(m.dstTable, "drain")
+	require.NoError(m.t, badMV.CreateBadMV(m.t.Context()))
+	m.unstall()
+
+	require.NoError(m.t, m.requestState(protos.FlowStatus_STATUS_PAUSED, true))
+	EnvWaitFor(m.t, m.env, 3*time.Minute, "drain error reported", func() bool {
+		count, err := GetLogCount(m.t.Context(), m.ch.Catalog(), m.flowJobName, "error", "Intentional MV failure")
+		return err == nil && count > 0
+	})
+	m.requireDrainBlocked()
+
+	require.NoError(m.t, badMV.DropBadMV(m.t.Context()))
+	m.requireDrained()
+}
+
 func (s APITestSuite) pauseDrainSource() PauseDrainSource {
 	flowConnConfig := func(srcTable string, dstTable string) *protos.FlowConnectionConfigs {
 		connectionGen := FlowConnectionGenerationConfig{
@@ -273,4 +297,8 @@ func (s APITestSuite) TestPauseDrainInterruptedByPause() {
 
 func (s APITestSuite) TestPauseDrainRepeated() {
 	RunPauseDrainRepeated(s.ch, s.pauseDrainSource())
+}
+
+func (s APITestSuite) TestPauseDrainRetriesFailedNormalize() {
+	RunPauseDrainRetriesFailedNormalize(s.ch, s.pauseDrainSource())
 }
