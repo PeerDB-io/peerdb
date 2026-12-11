@@ -1,14 +1,17 @@
 package connpostgres
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/sanitize"
@@ -18,6 +21,10 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/shared/concurrency"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
+
+// CopyFrom reads into a 65536 byte buffer after a 5 byte message header, so this size
+// makes each flushed chunk fill exactly one CopyData message.
+const pgCopyBufferSize = 65536 - 5
 
 type PgCopyShared struct {
 	schemaLatch *concurrency.Latch[[]string]
@@ -79,13 +86,22 @@ func (p PgCopyWriter) ExecuteQueryWithTx(
 		return 0, 0, err
 	}
 
-	fieldDescriptions := norows.FieldDescriptions()
+	fieldDescriptions := slices.Clone(norows.FieldDescriptions())
+	norows.Close()
+	if err := norows.Err(); err != nil {
+		return 0, 0, err
+	}
 	cols := make([]string, 0, len(fieldDescriptions))
 	for _, fd := range fieldDescriptions {
 		cols = append(cols, fd.Name)
 	}
+	if qe.snapshot != "" && fromOneTable(fieldDescriptions) {
+		var err error
+		if query, cols, err = snapshotColumns(ctx, tx, query, fieldDescriptions); err != nil {
+			return 0, 0, err
+		}
+	}
 	p.SetSchema(cols)
-	norows.Close()
 
 	query, err = sanitize.SanitizeSQL(query, args...)
 	if err != nil {
@@ -94,11 +110,16 @@ func (p PgCopyWriter) ExecuteQueryWithTx(
 
 	copyQuery := fmt.Sprintf("COPY (%s) TO STDOUT", query)
 	qe.logger.Info("[pg_query_executor] executing copy", slog.String("query", copyQuery))
-	ct, err := qe.conn.PgConn().CopyTo(ctx, p.PipeWriter, copyQuery)
+	// CopyTo writes once per row; without buffering every row becomes its own pipe read and destination write.
+	buffered := bufio.NewWriterSize(p.PipeWriter, pgCopyBufferSize)
+	ct, err := qe.conn.PgConn().CopyTo(ctx, buffered, copyQuery)
 	if err != nil {
 		qe.logger.Info("[pg_query_executor] failed to copy",
 			slog.String("copyQuery", copyQuery), slog.Any("error", err))
 		return 0, 0, fmt.Errorf("[pg_query_executor] failed to copy: %w", err)
+	}
+	if err := buffered.Flush(); err != nil {
+		return 0, 0, fmt.Errorf("[pg_query_executor] failed to flush copy data: %w", err)
 	}
 
 	qe.logger.Info("Committing transaction")
@@ -138,4 +159,33 @@ func (p PgCopyReader) CopyInto(ctx context.Context, c *PostgresConnector, tx pgx
 		fmt.Sprintf("COPY %s (%s) FROM STDIN", table.Sanitize(), strings.Join(quotedCols, ",")),
 	)
 	return ct.RowsAffected(), err
+}
+
+func fromOneTable(fields []pgconn.FieldDescription) bool {
+	return len(fields) > 0 && fields[0].TableOID != 0 &&
+		!slices.ContainsFunc(fields, func(fd pgconn.FieldDescription) bool { return fd.TableOID != fields[0].TableOID })
+}
+
+func snapshotColumns(ctx context.Context, tx pgx.Tx, query string, fields []pgconn.FieldDescription) (string, []string, error) {
+	rows, err := tx.Query(ctx, `SELECT attnum, attname FROM pg_catalog.pg_attribute
+		WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`, fields[0].TableOID)
+	if err != nil {
+		return "", nil, err
+	}
+	names := make(map[uint16]string)
+	var num uint16
+	var name string
+	if _, err := pgx.ForEachRow(rows, []any{&num, &name}, func() error {
+		names[num] = name
+		return nil
+	}); err != nil {
+		return "", nil, err
+	}
+	sel, cols := make([]string, 0, len(fields)), make([]string, 0, len(fields))
+	for _, fd := range fields {
+		if name, ok := names[fd.TableAttributeNumber]; ok {
+			sel, cols = append(sel, common.QuoteIdentifier(fd.Name)+" AS "+common.QuoteIdentifier(name)), append(cols, name)
+		}
+	}
+	return "SELECT " + strings.Join(sel, ",") + " FROM (" + query + ") _peerdb_snapshot", cols, nil
 }

@@ -285,6 +285,17 @@ func RecordQRepRun(
 	return nil
 }
 
+func NoQRepPartitionCompletedSince(ctx context.Context, pool shared.CatalogPool, parentMirrorName string, cutoff time.Time) (bool, error) {
+	var stalled bool
+	if err := pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(end_time) < $2::timestamp, true) FROM peerdb_stats.qrep_partitions WHERE parent_mirror_name=$1`,
+		parentMirrorName, cutoff,
+	).Scan(&stalled); err != nil {
+		return false, fmt.Errorf("error while reading last completed partition of mirror %s: %w", parentMirrorName, err)
+	}
+	return stalled, nil
+}
+
 func RecordQRepPartitions(
 	ctx context.Context,
 	logger log.Logger,

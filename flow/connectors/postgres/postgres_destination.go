@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,14 +96,23 @@ func syncRecordsCore[Items model.Items](
 
 	numRecords := int64(0)
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
+	// rows of a record that writes more than one, waiting for the next calls
+	var pendingRows [][]any
 	streamReadFunc := func() ([]any, error) {
+		if len(pendingRows) > 0 {
+			row := pendingRows[0]
+			pendingRows = pendingRows[1:]
+			numRecords += 1
+			return row, nil
+		}
 		for record := range req.Records.GetRecords() {
 			var row []any
 			switch typedRecord := record.(type) {
 			case *model.InsertRecord[Items]:
 				itemsJSON, err := typedRecord.Items.ToJSONWithOptions(model.ToJSONOptions{
-					UnnestColumns: nil,
-					HStoreAsJSON:  false,
+					UnnestColumns:   nil,
+					HStoreAsJSON:    false,
+					NilBytesAsEmpty: true,
 				})
 				if err != nil {
 					return nil, fmt.Errorf("failed to serialize insert record items to JSON: %w", err)
@@ -120,15 +131,17 @@ func syncRecordsCore[Items model.Items](
 
 			case *model.UpdateRecord[Items]:
 				newItemsJSON, err := typedRecord.NewItems.ToJSONWithOptions(model.ToJSONOptions{
-					UnnestColumns: nil,
-					HStoreAsJSON:  false,
+					UnnestColumns:   nil,
+					HStoreAsJSON:    false,
+					NilBytesAsEmpty: true,
 				})
 				if err != nil {
 					return nil, fmt.Errorf("failed to serialize update record new items to JSON: %w", err)
 				}
 				oldItemsJSON, err := typedRecord.OldItems.ToJSONWithOptions(model.ToJSONOptions{
-					UnnestColumns: nil,
-					HStoreAsJSON:  false,
+					UnnestColumns:   nil,
+					HStoreAsJSON:    false,
+					NilBytesAsEmpty: true,
 				})
 				if err != nil {
 					return nil, fmt.Errorf("failed to serialize update record old items to JSON: %w", err)
@@ -147,8 +160,9 @@ func syncRecordsCore[Items model.Items](
 
 			case *model.DeleteRecord[Items]:
 				itemsJSON, err := typedRecord.Items.ToJSONWithOptions(model.ToJSONOptions{
-					UnnestColumns: nil,
-					HStoreAsJSON:  false,
+					UnnestColumns:   nil,
+					HStoreAsJSON:    false,
+					NilBytesAsEmpty: true,
 				})
 				if err != nil {
 					return nil, fmt.Errorf("failed to serialize delete record items to JSON: %w", err)
@@ -162,11 +176,21 @@ func syncRecordsCore[Items model.Items](
 					2,
 					itemsJSON,
 					req.SyncBatchID,
-					"",
+					utils.KeysToString(typedRecord.UnchangedToastColumns),
 				}
 
 			case *model.MessageRecord[Items]:
 				continue
+
+			case *model.TruncateRecord[Items]:
+				rows, err := truncateRows(req.Version, req.SyncBatchID, typedRecord)
+				if err != nil {
+					return nil, err
+				}
+				if len(rows) == 0 {
+					continue
+				}
+				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)
@@ -203,18 +227,20 @@ func syncRecordsCore[Items model.Items](
 	c.logger.Info(fmt.Sprintf("synced %d records to Postgres table %s via COPY",
 		syncedRecordsCount, rawTableIdentifier))
 
-	// updating metadata with new offset and syncBatchID
+	if len(req.Records.SchemaDeltas) != 0 {
+		if err := c.prepareSyncSchema(ctx, req.FlowJobName, req.Records.SchemaDeltas); err != nil {
+			return nil, err
+		}
+	}
+
+	// Take the metadata row lock only after DDL finishes. Normalize holds table
+	// locks before updating this row, so the reverse order can deadlock.
 	lastCP := req.Records.GetLastCheckpoint()
 	if err := c.updateSyncMetadata(ctx, req.FlowJobName, lastCP, req.SyncBatchID, syncRecordsTx); err != nil {
 		return nil, err
 	}
-	// transaction commits
 	if err := syncRecordsTx.Commit(ctx); err != nil {
 		return nil, err
-	}
-
-	if err := c.ReplayTableSchemaDeltas(ctx, req.Env, req.FlowJobName, req.TableMappings, req.Records.SchemaDeltas, nil); err != nil {
-		return nil, fmt.Errorf("failed to sync schema changes: %w", err)
 	}
 
 	return &model.SyncResponse{
@@ -224,6 +250,26 @@ func syncRecordsCore[Items model.Items](
 		TableNameRowsMapping: tableNameRowsMapping,
 		TableSchemaDeltas:    req.Records.SchemaDeltas,
 	}, nil
+}
+
+// Destination DDL must commit before the catalog schema: once the catalog knows a
+// column, source replay may no longer emit its schema delta.
+func (c *PostgresConnector) prepareSyncSchema(ctx context.Context, flowName string, deltas []*protos.TableSchemaDelta) error {
+	// c.conn has an open transaction containing the raw records. Use a separate
+	// connection so DDL can commit before that transaction saves the checkpoint.
+	ddlConn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+	if err != nil {
+		return fmt.Errorf("failed to connect for sync schema changes: %w", err)
+	}
+	defer ddlConn.Close(ctx)
+	if err := c.replayTableSchemaDeltas(ctx, ddlConn, deltas); err != nil {
+		return fmt.Errorf("failed to sync schema changes: %w", err)
+	}
+	catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(ctx)
+	if err != nil {
+		return err
+	}
+	return internal.ApplySchemaDeltasToCatalog(ctx, catalogPool, flowName, deltas)
 }
 
 func (c *PostgresConnector) NormalizeRecords(
@@ -262,6 +308,11 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
+	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	if err != nil {
+		return model.NormalizeResponse{}, err
+	}
+
 	normalizeStmtGen := normalizeStmtGenerator{
 		Logger:             c.logger,
 		rawTableName:       rawTableIdentifier,
@@ -270,8 +321,33 @@ func (c *PostgresConnector) NormalizeRecords(
 			SoftDeleteColName: req.SoftDeleteColName,
 			SyncedAtColName:   req.SyncedAtColName,
 		},
-		supportsMerge:  pgversion >= shared.POSTGRES_15,
-		metadataSchema: c.metadataSchema,
+		supportsMerge:         pgversion >= shared.POSTGRES_15,
+		metadataSchema:        c.metadataSchema,
+		alwaysIdentityColumns: alwaysIdentityColumns,
+	}
+
+	parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
+	if err != nil {
+		return model.NormalizeResponse{}, err
+	}
+	if parallelism < 1 {
+		return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
+	}
+	// c.conn applies tables too, so it counts toward the parallelism
+	workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
+	defer func() {
+		for _, conn := range workers {
+			conn.Close(ctx)
+		}
+	}()
+	for range cap(workers) {
+		conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+		if err != nil {
+			return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
+		}
+		workers = append(workers, conn)
+		// a worker idles while a batch has no table for it
+		setIdleSessionTimeout(ctx, conn, c.logger)
 	}
 
 	totalRowsAffected := 0
@@ -282,12 +358,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		}
 		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
 
-		destinationTableNames, err := c.getDistinctTableNamesInBatch(
-			ctx, req.FlowJobName, batchID, req.TableNameSchemaMapping)
-		if err != nil {
-			return model.NormalizeResponse{}, err
-		}
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, destinationTableNames, &normalizeStmtGen)
+		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
@@ -345,78 +416,37 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 	)
 }
 
-type batchEntry struct {
-	tableName string
-	statement string
-}
-
-func (c *PostgresConnector) normalizeBatch(
-	ctx context.Context,
-	batchID int64,
-	req *model.NormalizeRecordsRequest,
-	destinationTableNames []string,
-	normalizeStmtGen *normalizeStmtGenerator,
-) (int, error) {
-	tx, err := c.conn.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("error starting transaction for normalizing records: %w", err)
-	}
-	defer shared.RollbackTx(tx, c.logger)
-
-	for _, tableName := range destinationTableNames {
-		if schema, ok := normalizeStmtGen.tableSchemaMapping[tableName]; ok && schema.System == protos.TypeSystem_PG {
-			if _, err := tx.Exec(ctx, setSessionReplicaRoleSQL); err != nil {
-				return 0, fmt.Errorf("failed to set session_replication_role to replica: %w", err)
-			}
-			break
-		}
-	}
-
-	batch := &pgx.Batch{}
-	var entries []batchEntry
-	for _, destinationTableName := range destinationTableNames {
-		normalizeStatements := normalizeStmtGen.generateNormalizeStatements(destinationTableName)
-		for _, stmt := range normalizeStatements {
-			batch.Queue(stmt, batchID, destinationTableName)
-			entries = append(entries, batchEntry{tableName: destinationTableName, statement: stmt})
-		}
-	}
-	batch.Queue(
-		fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier),
-		batchID, req.FlowJobName,
-	)
-
-	results := tx.SendBatch(ctx, batch)
-	defer results.Close()
-
-	totalRowsAffected := 0
-	for _, entry := range entries {
-		ct, err := results.Exec()
+// getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
+// (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
+// and must not update.
+func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+	quotedTables := make([]string, 0, len(tables))
+	for _, table := range tables {
+		parsed, err := common.ParseTableIdentifier(table)
 		if err != nil {
-			c.logger.Error("error executing normalize statement",
-				slog.String("statement", entry.statement),
-				slog.Int64("batchID", batchID),
-				slog.String("destinationTableName", entry.tableName),
-				slog.Any("error", err),
-			)
-			return 0, fmt.Errorf("error executing normalize statement for table %s: %w", entry.tableName, err)
+			return nil, err
 		}
-		totalRowsAffected += int(ct.RowsAffected())
+		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	if _, err := results.Exec(); err != nil {
-		return 0, fmt.Errorf("failed to update metadata for NormalizeTables: %w", err)
+	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
+		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
+		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get identity columns of destination tables: %w", err)
 	}
-
-	if err := results.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close batch results: %w", err)
+	result := make(map[string][]string)
+	var idx int64
+	var column string
+	if _, err := pgx.ForEachRow(rows, []any{&idx, &column}, func() error {
+		table := tables[idx-1]
+		result[table] = append(result[table], column)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("failed to scan identity columns of destination tables: %w", err)
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("failed to commit normalize transaction: %w", err)
-	}
-
-	return totalRowsAffected, nil
+	return result, nil
 }
 
 // CreateRawTable creates a raw table, implementing the Connector interface.
@@ -474,6 +504,7 @@ func (c *PostgresConnector) SetupNormalizedTable(
 	config *protos.SetupNormalizedTableBatchInput,
 	tableIdentifier string,
 	tableSchema *protos.TableSchema,
+	_ protos.DBType,
 ) (bool, error) {
 	createNormalizedTablesTx := tx.(pgx.Tx)
 
@@ -511,8 +542,6 @@ func (c *PostgresConnector) SetupNormalizedTable(
 	return false, nil
 }
 
-// replayTableSchemaDeltaCore changes a destination table to match the schema at source
-// This could involve adding or dropping multiple columns.
 func (c *PostgresConnector) ReplayTableSchemaDeltas(
 	ctx context.Context,
 	_ map[string]string,
@@ -520,13 +549,18 @@ func (c *PostgresConnector) ReplayTableSchemaDeltas(
 	_ []*protos.TableMapping,
 	schemaDeltas []*protos.TableSchemaDelta,
 	_ []string,
+	_ uint32, _ protos.DBType,
 ) error {
+	return c.replayTableSchemaDeltas(ctx, c.conn, schemaDeltas)
+}
+
+func (c *PostgresConnector) replayTableSchemaDeltas(ctx context.Context, conn *pgx.Conn, schemaDeltas []*protos.TableSchemaDelta) error {
 	if len(schemaDeltas) == 0 {
 		return nil
 	}
 
 	// Postgres is cool and supports transactional DDL. So we use a transaction.
-	tableSchemaModifyTx, err := c.conn.Begin(ctx)
+	tableSchemaModifyTx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("error starting transaction for schema modification: %w",
 			err)

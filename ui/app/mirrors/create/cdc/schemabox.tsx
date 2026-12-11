@@ -3,6 +3,9 @@
 import { TableMapRow } from '@/app/dto/MirrorsDTO';
 import { useSelectTheme } from '@/app/styles/select';
 import {
+  BigqueryCdcEventsFunction,
+  bigqueryCdcEventsFunctionToJSON,
+  BigQueryReplicationMethod,
   TableEngine,
   tableEngineFromJSON,
   tableEngineToJSON,
@@ -34,6 +37,11 @@ import {
   getDefaultDestinationTable,
 } from '../handlers';
 import {
+  deletePreimageEnabled,
+  isMongoSource,
+  withDeletePreimage,
+} from '../helpers/mongo';
+import {
   structuredIngestionConfig,
   structuredIngestionEnabled,
   withStructuredIngestionConfig,
@@ -64,8 +72,16 @@ function cannotMirrorReason(row: TableMapRow): string {
   return `This table cannot be mirrored. ${reasons.join(' ')}`;
 }
 
+// Query CDC polls on TIMESTAMP(col); the backend rejects DATETIME and DATE watermarks
+function timestampColumnOptions(columns?: ColumnsItem[]) {
+  return (columns ?? [])
+    .filter((column) => column.type.toUpperCase() === 'TIMESTAMP')
+    .map((column) => ({ value: column.name, label: column.name }));
+}
+
 interface SchemaBoxProps {
   sourcePeer: string;
+  sourceType?: DBType;
   schema: string;
   rows: TableMapRow[];
   setRows: Dispatch<SetStateAction<TableMapRow[]>>;
@@ -76,13 +92,27 @@ interface SchemaBoxProps {
   structuredIngestionSupported: boolean;
   setStructuredIngestionSupported: Dispatch<SetStateAction<boolean>>;
   peerType?: DBType;
+  bigqueryReplicationMethod?: BigQueryReplicationMethod;
   alreadySelectedTables: TableMapping[] | undefined;
   initialLoadOnly?: boolean;
 }
 
+const bigqueryEventsFunctionOptions = [
+  {
+    value: BigqueryCdcEventsFunction.BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
+    label: 'APPENDS (inserts only)',
+  },
+  {
+    value: BigqueryCdcEventsFunction.BIGQUERY_CDC_EVENTS_FUNCTION_CHANGES,
+    label: 'CHANGES (inserts, updates, deletes)',
+  },
+];
+
 export default function SchemaBox({
   sourcePeer,
+  sourceType,
   peerType,
+  bigqueryReplicationMethod,
   schema,
   rows,
   setRows,
@@ -94,6 +124,8 @@ export default function SchemaBox({
   initialLoadOnly,
 }: SchemaBoxProps) {
   const selectTheme = useSelectTheme();
+  // MongoDB specific settings apply to any MongoDB source, whether or not structured ingestion is on
+  const mongoSource = isMongoSource(sourceType);
   const styledTheme = useStyledTheme();
   const [tablesLoading, startTablesTransition] = useTransition();
   const [columnsLoading, startColumnsTransition] = useTransition();
@@ -193,6 +225,26 @@ export default function SchemaBox({
     setRows(newRows);
   };
 
+  const updateBigqueryEventsFunction = (
+    source: string,
+    bigqueryCdcEventsFunction: BigqueryCdcEventsFunction
+  ) => {
+    const newRows = [...rows];
+    const index = newRows.findIndex((row) => row.source === source);
+    newRows[index] = { ...newRows[index], bigqueryCdcEventsFunction };
+    setRows(newRows);
+  };
+
+  const updateQueryCdcWatermarkColumn = (
+    source: string,
+    queryCdcWatermarkColumn: string
+  ) => {
+    const newRows = [...rows];
+    const index = newRows.findIndex((row) => row.source === source);
+    newRows[index] = { ...newRows[index], queryCdcWatermarkColumn };
+    setRows(newRows);
+  };
+
   const updateStructuredIngestion = (source: string, enabled: boolean) => {
     const newRows = [...rows];
     const index = newRows.findIndex((row) => row.source === source);
@@ -221,6 +273,13 @@ export default function SchemaBox({
       enabled: structuredIngestionEnabled(newRows[index]),
       dropUnexpectedValues,
     });
+    setRows(newRows);
+  };
+
+  const updateDeletePreimage = (source: string, enabled: boolean) => {
+    const newRows = [...rows];
+    const index = newRows.findIndex((row) => row.source === source);
+    newRows[index] = withDeletePreimage(newRows[index], enabled);
     setRows(newRows);
   };
 
@@ -301,10 +360,15 @@ export default function SchemaBox({
                 row.shardingKey = existingRow.shardingKey;
                 row.policyName = existingRow.policyName;
                 row.partitionByExpr = existingRow.partitionByExpr;
+                row.bigqueryCdcEventsFunction =
+                  existingRow.bigqueryCdcEventsFunction;
+                row.queryCdcWatermarkColumn =
+                  existingRow.queryCdcWatermarkColumn;
                 row.exclude = new Set(existingRow.exclude ?? []);
                 row.destination = existingRow.destinationTableIdentifier;
                 row.structuredIngestionConfig =
                   existingRow.structuredIngestionConfig;
+                row.mongoConfig = existingRow.mongoConfig;
                 // For a structured mapping the columns are the destination schema, and a
                 // schemaless source reports none to rediscover, so they come from the
                 // saved mapping or not at all.
@@ -498,6 +562,61 @@ export default function SchemaBox({
                             ) => updatePartitionKey(row.source, e.target.value)}
                           />
                         </div>
+
+                        {bigqueryReplicationMethod ===
+                          BigQueryReplicationMethod.BIGQUERY_REPLICATION_METHOD_EVENTS && (
+                          <div style={{ width: '30%', fontSize: 12 }}>
+                            Events Function:
+                            <ReactSelect
+                              isDisabled={row.editingDisabled}
+                              styles={engineOptionStyles}
+                              theme={selectTheme}
+                              options={bigqueryEventsFunctionOptions}
+                              value={
+                                bigqueryEventsFunctionOptions.find(
+                                  (x) =>
+                                    x.value === row.bigqueryCdcEventsFunction ||
+                                    bigqueryCdcEventsFunctionToJSON(x.value) ===
+                                      (row.bigqueryCdcEventsFunction as unknown)
+                                ) ?? bigqueryEventsFunctionOptions[0]
+                              }
+                              onChange={(selectedOption) =>
+                                selectedOption &&
+                                updateBigqueryEventsFunction(
+                                  row.source,
+                                  selectedOption.value
+                                )
+                              }
+                            />
+                          </div>
+                        )}
+
+                        {bigqueryReplicationMethod ===
+                          BigQueryReplicationMethod.BIGQUERY_REPLICATION_METHOD_QUERY && (
+                          <div style={{ width: '30%', fontSize: 12 }}>
+                            Watermark Column (TIMESTAMP):
+                            <ReactSelect
+                              isDisabled={row.editingDisabled}
+                              isLoading={columnsLoading}
+                              styles={engineOptionStyles}
+                              theme={selectTheme}
+                              placeholder='Select watermark column'
+                              options={timestampColumnOptions(columns)}
+                              value={
+                                timestampColumnOptions(columns).find(
+                                  (x) => x.value === row.queryCdcWatermarkColumn
+                                ) ?? null
+                              }
+                              onChange={(selectedOption) =>
+                                selectedOption &&
+                                updateQueryCdcWatermarkColumn(
+                                  row.source,
+                                  selectedOption.value
+                                )
+                              }
+                            />
+                          </div>
+                        )}
 
                         {peerType?.toString() ===
                           DBType[DBType.CLICKHOUSE].toString() && (
@@ -721,6 +840,40 @@ export default function SchemaBox({
                                           }
                                         />
                                       )}
+                                    </div>
+                                  )}
+                                  {mongoSource && (
+                                    <div
+                                      style={{ width: '100%', fontSize: 12 }}
+                                    >
+                                      <RowWithCheckbox
+                                        label={
+                                          <Label
+                                            as='label'
+                                            style={{ fontSize: 13 }}
+                                          >
+                                            <Tooltip
+                                              style={tooltipStyle(styledTheme)}
+                                              content='Carry the document as it stood before the delete on delete events, instead of only its _id, so the deleted row keeps its values. Requires changeStreamPreAndPostImages to be enabled on the collection.'
+                                            >
+                                              Include pre-image on deletes
+                                            </Tooltip>
+                                          </Label>
+                                        }
+                                        action={
+                                          <Checkbox
+                                            style={{ marginLeft: 0 }}
+                                            disabled={row.editingDisabled}
+                                            checked={deletePreimageEnabled(row)}
+                                            onCheckedChange={(state: boolean) =>
+                                              updateDeletePreimage(
+                                                row.source,
+                                                state
+                                              )
+                                            }
+                                          />
+                                        }
+                                      />
                                     </div>
                                   )}
                                 </div>

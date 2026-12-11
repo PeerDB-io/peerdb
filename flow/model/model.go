@@ -17,8 +17,12 @@ import (
 type SourceTableMapping struct {
 	// StructuredIngestionConfiguration is the table's structured ingestion settings, nil when it uses none.
 	StructuredIngestionConfiguration *protos.StructuredIngestionTableConfig
-	Exclude                          map[string]struct{}
-	Name                             string
+	// MongoConfiguration is the table's MongoDB specific settings, nil when it has none.
+	MongoConfiguration *protos.MongoTableConfig
+	Exclude            map[string]struct{}
+	Name               string
+	// Columns holds the table's column settings.
+	Columns []*protos.ColumnSetting
 }
 
 func NewSourceTableMapping(name string, exclude []string) SourceTableMapping {
@@ -30,6 +34,17 @@ func NewSourceTableMapping(name string, exclude []string) SourceTableMapping {
 		}
 	}
 	return SourceTableMapping{Name: name, Exclude: exset}
+}
+
+// ExplicitDestinationType returns the destination type from the first column setting that names the
+// column, which is the one the destination resolves the column's type from, or "" when it sets none.
+func ExplicitDestinationType(columns []*protos.ColumnSetting, name string) string {
+	for _, column := range columns {
+		if column.SourceName == name {
+			return column.DestinationType
+		}
+	}
+	return ""
 }
 
 func NewSourceTableMappingWithStructuredIngestion(
@@ -95,12 +110,16 @@ type PullRecordsRequest[T Items] struct {
 	OverrideReplicationSlotName string
 	// LastOffset is the latest LSN that was synced.
 	LastOffset CdcCheckpoint
+	// destination capabilities recorded at mirror creation
+	Flags []string
 	// MaxBatchSize is the max number of records to fetch.
 	MaxBatchSize uint32
 	// peerdb versioning to prevent breaking changes
 	InternalVersion uint32
 	// IdleTimeout is the timeout to wait for new records.
 	IdleTimeout time.Duration
+	// ReplicateDDL turns captured DDL messages into DDLRecords; Postgres sources only.
+	ReplicateDDL bool
 }
 
 // PullTableRecordsRequest is one table's pull request in the query-based CDC
@@ -168,15 +187,13 @@ type SyncQueryCDCRequest struct {
 	TableSchema  *protos.TableSchema
 	Records      <-chan Record[RecordItems]
 	Version      uint32
-	Flags        []string
-	SchemaDeltas []*protos.TableSchemaDelta
 	// BatchID is this table's own batch sequence number for the records being
 	// staged, persisted as its new synced_batch_id on success.
 	BatchID           int64
 	SoftDeleteColName string
 }
 
-// NormalizeQueryCDCRequest asks QueryCDCSyncConnector.NormalizeQueryCDC to
+// NormalizeQueryCDCRequest asks QueryCDCNormalizeConnector.NormalizeQueryCDC to
 // insert batches [StartBatchID, EndBatchID], previously staged by
 // SyncQueryCDC, straight into the final destination table, bypassing any
 // raw-table hop.
@@ -198,8 +215,11 @@ type NormalizeQueryCDCRequest struct {
 
 type ToJSONOptions struct {
 	UnnestColumns        map[string]struct{}
-	HStoreAsJSON         bool
 	ClearValuesOverBytes int // 0 means preserve values
+	HStoreAsJSON         bool
+	// NilBytesAsEmpty writes a QValueBytes with a nil Val as an empty value instead of null (a NULL arrives as
+	// QValueNull, so nil there is an empty value)
+	NilBytesAsEmpty bool
 }
 
 func NewToJSONOptions(unnestCols []string, hstoreAsJSON bool) ToJSONOptions {
@@ -263,6 +283,9 @@ type SyncRecordsRequest[T Items] struct {
 	SyncBatchID   int64
 	Version       uint32
 	Flags         []string
+	SourceType    protos.DBType
+	// ReplicateDDL: the stream can contain DDLRecords; Postgres destinations only.
+	ReplicateDDL bool
 }
 type NormalizeRecordsRequest struct {
 	Env                    map[string]string
@@ -274,6 +297,9 @@ type NormalizeRecordsRequest struct {
 	TableMappings          []*protos.TableMapping
 	SyncBatchID            int64
 	Version                uint32
+	SourceType             protos.DBType
+	// ReplicateDDL: apply the DDL synced with each batch; Postgres destinations only.
+	ReplicateDDL bool
 }
 
 //nolint:govet // no need to save on fieldalignment
@@ -291,6 +317,9 @@ type SyncResponse struct {
 }
 
 type NormalizeResponse struct {
+	// DDLNotices are replicated DDL that was applied but needs an operator (for example a table
+	// rewrite whose recomputed values are not replicated); the caller pages with them.
+	DDLNotices   []error
 	StartBatchID int64
 	EndBatchID   int64
 }

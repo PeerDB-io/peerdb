@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -130,6 +132,8 @@ func (s *SnapshotFlowExecution) cloneTable(
 		WorkflowTaskTimeout: 5 * time.Minute,
 		TaskQueue:           taskQueue,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+		ParentClosePolicy:   enums.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		WaitForCancellation: true,
 	})
 
 	var tableSchema *protos.TableSchema
@@ -189,12 +193,7 @@ func (s *SnapshotFlowExecution) cloneTable(
 		if err := initTableSchema(); err != nil {
 			return err
 		}
-		for _, col := range tableSchema.Columns {
-			if col.Name == mapping.PartitionKey && col.Nullable {
-				watermarkColumnNullable = true
-				break
-			}
-		}
+		watermarkColumnNullable = partitionKeyMayBeNull(tableSchema, mapping)
 	}
 
 	config := &protos.QRepConfig{
@@ -230,6 +229,20 @@ func (s *SnapshotFlowExecution) cloneTable(
 	return boundSelector.SpawnChild(childCtx, QRepFlowWorkflow, nil, config, nil)
 }
 
+// excluded columns are missing from the stored schema, so their nullability is unknown;
+// keys that are never part of the schema (like ctid) can't be excluded and can't be NULL, so they fall through to false
+func partitionKeyMayBeNull(tableSchema *protos.TableSchema, mapping *protos.TableMapping) bool {
+	if slices.Contains(mapping.Exclude, mapping.PartitionKey) {
+		return true
+	}
+	for _, col := range tableSchema.Columns {
+		if col.Name == mapping.PartitionKey {
+			return col.Nullable
+		}
+	}
+	return false
+}
+
 func (s *SnapshotFlowExecution) cloneTables(
 	ctx workflow.Context,
 	snapshotType snapshotType,
@@ -258,6 +271,7 @@ func (s *SnapshotFlowExecution) cloneTables(
 	}
 
 	boundSelector := shared.NewBoundSelector(ctx, "CloneTablesSelector", maxParallelClones)
+	defer func() { boundSelector.WaitForCancellation(ctx) }()
 
 	sourcePeerType, err := getPeerType(ctx, s.config.SourceName)
 	if err != nil {
@@ -331,15 +345,50 @@ func (s *SnapshotFlowExecution) cloneTablesWithSlot(
 	return nil
 }
 
+// failOnNoProgress checks every hour that the snapshot still completes partitions.
+// It returns a context that it cancels when the check fails, and a getter for the error of that check.
+func failOnNoProgress(ctx workflow.Context, config *protos.FlowConnectionConfigsCore) (workflow.Context, func() error) {
+	var noProgressErr error
+	ctx, cancel := workflow.WithCancel(ctx)
+	snapshotStart := workflow.Now(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		checkCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: time.Minute,
+		})
+		for workflow.Sleep(ctx, time.Hour) == nil {
+			if err := workflow.ExecuteActivity(
+				checkCtx, snapshot.FailSnapshotWithoutProgress, config.FlowJobName, config.Env, snapshotStart,
+			).Get(ctx, nil); err != nil {
+				if ctx.Err() == nil {
+					noProgressErr = err
+					cancel()
+				}
+				return
+			}
+		}
+	})
+	return ctx, func() error { return noProgressErr }
+}
+
 func SnapshotFlowWorkflow(
 	ctx workflow.Context,
 	config *protos.FlowConnectionConfigsCore,
-) error {
+) (err error) {
 	se := &SnapshotFlowExecution{
 		config: config,
 		logger: log.With(workflow.GetLogger(ctx),
 			slog.String(string(shared.FlowNameKey), config.FlowJobName),
 			slog.String("sourcePeer", config.SourceName)),
+	}
+
+	if config.DoInitialSnapshot && !config.Resync && !isTableAdditionChild(ctx) {
+		var noProgressErr func() error
+		ctx, noProgressErr = failOnNoProgress(ctx, config)
+		defer func() {
+			if checkErr := noProgressErr(); checkErr != nil {
+				err = checkErr
+			}
+		}()
 	}
 
 	numTablesInParallel := int(max(config.SnapshotNumTablesInParallel, 1))
@@ -389,6 +438,10 @@ func SnapshotFlowWorkflow(
 			config.FlowJobName,
 			config.SourceName,
 			config.Env,
+			// this flow's own tables, not the mirror's: a table addition runs this workflow as a
+			// child scoped to the tables being added, and the catalog is only updated with them
+			// once the addition completes
+			config.TableMappings,
 		)
 
 		fExportSnapshot := workflow.ExecuteActivity(
@@ -396,6 +449,7 @@ func SnapshotFlowWorkflow(
 			snapshot.WaitForExportSnapshot,
 			sessionInfo.SessionID,
 		)
+		defer func() { waitForCancellation(ctx, fMaintain, fExportSnapshot) }()
 
 		var sessionError error
 		var txnSnapshotState *activities.TxSnapshotState
@@ -412,6 +466,9 @@ func SnapshotFlowWorkflow(
 			sessionError = ctx.Err()
 		})
 		sessionSelector.Select(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if sessionError != nil {
 			return sessionError
 		}

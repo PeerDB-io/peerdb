@@ -14,7 +14,43 @@ def resolve_ancillary_env(var_name, default=None):
             return line.strip().split('=', 1)[1]
     return default
 
-docker_compose('./docker-compose-dev.yml', project_name='peerdb-' + resolve_env('DEFAULT_TILT_PORT', '10350'), env_file='.env')
+# Flow tests talk to flow-api directly, so skip the UI there.
+ci = os.getenv('PEERDB_CI') == '1'
+compose = read_yaml('./docker-compose-dev.yml')
+if ci:
+    compose['services'].pop('peerdb-ui')
+    # Delve host ports sit in the Linux ephemeral range, so an outbound connection on the
+    # runner can grab one and fail the container bind. CI never attaches a debugger.
+    for svc in ['flow-api', 'flow-worker', 'flow-snapshot-worker']:
+        compose['services'][svc]['ports'] = [p for p in compose['services'][svc]['ports'] if not p.endswith(':40000')]
+
+# CI can load the flow images, built once per workflow run, instead of having
+# every runner build them. Drop their compose build sections too, so neither
+# Tilt nor compose rebuilds them.
+prebuilt_flow_images = os.getenv('PEERDB_CI_PREBUILT_FLOW_IMAGES') == '1'
+if prebuilt_flow_images:
+    for svc in ['flow-migrate', 'flow-api', 'flow-worker', 'flow-snapshot-worker']:
+        compose['services'][svc].pop('build')
+
+# Use an already running Temporal instead of the temporal containers, e.g. one shared with
+# other local services. It must have the default namespace and the MirrorName search attribute.
+external_temporal = os.getenv('EXTERNAL_TEMPORAL_HOST_PORT', resolve_env('EXTERNAL_TEMPORAL_HOST_PORT', ''))
+temporal_services = ['temporal', 'temporal-admin-tools', 'temporal-ui']
+if external_temporal:
+    for svc in temporal_services:
+        compose['services'].pop(svc)
+    for svc in compose['services'].values():
+        env = svc.get('environment')
+        if type(env) == 'dict' and 'TEMPORAL_HOST_PORT' in env:
+            env['TEMPORAL_HOST_PORT'] = external_temporal
+        deps = svc.get('depends_on')
+        if type(deps) == 'dict':
+            for dep in temporal_services:
+                deps.pop(dep, None)
+        elif type(deps) == 'list':
+            svc['depends_on'] = [dep for dep in deps if dep not in temporal_services]
+
+docker_compose(encode_yaml(compose), project_name='peerdb-' + resolve_env('DEFAULT_TILT_PORT', '10350'), env_file='.env')
 
 peerbd_ui_port = resolve_env('PEERBD_UI_PORT', '3030')
 temporal_port = resolve_env('TEMPORAL_PORT', '7233')
@@ -27,44 +63,22 @@ docker_go_debug_port_flow_api = resolve_env('DOCKER_GO_DEBUG_PORT_FLOW_API', '14
 
 flow_ignore = ['flow/e2e/', 'flow/**/*_test.go']
 
-docker_build('flow-api', '.',
-    dockerfile='stacks/flow.Dockerfile',
-    target='flow-api-debug' if resolve_env('DOCKER_GO_DEBUG_FLOW_API') in ('1', 'true') else 'flow-api',
-    only=['flow/', 'stacks/flow.Dockerfile'],
-    ignore=flow_ignore,
-    build_args={'DEBUG_BUILD': resolve_env('DOCKER_GO_DEBUG_FLOW_API',''),'PEERDB_VERSION_SHA_SHORT': os.getenv('PEERDB_VERSION_SHA_SHORT', 'unknown')},
-)
+if not prebuilt_flow_images:
+    for image, debug_var in [('flow-api', 'DOCKER_GO_DEBUG_FLOW_API'),
+                             ('flow-worker', 'DOCKER_GO_DEBUG_FLOW_WORKER'),
+                             ('flow-snapshot-worker', 'DOCKER_GO_DEBUG_FLOW_SNAPSHOT_WORKER')]:
+        custom_build(image, 'stacks/build-flow-images.sh %s $EXPECTED_REF' % image,
+            deps=['flow/', 'stacks/flow.Dockerfile', 'stacks/build-flow-images.sh'],
+            ignore=flow_ignore,
+            env={debug_var: resolve_env(debug_var, '')},
+        )
 
-docker_build('flow-worker', '.',
-    dockerfile='stacks/flow.Dockerfile',
-    target='flow-worker-debug' if resolve_env('DOCKER_GO_DEBUG_FLOW_WORKER') in ('1', 'true') else 'flow-worker',
-    only=['flow/', 'stacks/flow.Dockerfile'],
-    build_args={'DEBUG_BUILD': resolve_env('DOCKER_GO_DEBUG_FLOW_WORKER','')},
-    ignore=flow_ignore,
-)
-
-docker_build('flow-snapshot-worker', '.',
-    dockerfile='stacks/flow.Dockerfile',
-    target='flow-snapshot-worker-debug' if resolve_env('DOCKER_GO_DEBUG_FLOW_SNAPSHOT_WORKER') in ('1', 'true') else 'flow-snapshot-worker',
-    only=['flow/', 'stacks/flow.Dockerfile'],
-    build_args={'DEBUG_BUILD': resolve_env('DOCKER_GO_DEBUG_FLOW_SNAPSHOT_WORKER','')},
-    ignore=flow_ignore,
-)
-
-docker_build('peerdb', '.',
-    dockerfile='stacks/peerdb-server.Dockerfile',
-    only=['nexus/', 'protos/', 'scripts/', 'stacks/peerdb-server.Dockerfile'],
-    build_args={
-        'BUILD_MODE': 'debug',
-        'CARGO_FLAGS': '--no-default-features --features mysql',
-    },
-)
-
-docker_build('peerdb-ui', '.',
-    dockerfile='stacks/peerdb-ui.Dockerfile',
-    target='dev',
-    only=['ui/', 'stacks/peerdb-ui.Dockerfile', 'stacks/ui/'],
-)
+if not ci:
+    docker_build('peerdb-ui', '.',
+        dockerfile='stacks/peerdb-ui.Dockerfile',
+        target='dev',
+        only=['ui/', 'stacks/peerdb-ui.Dockerfile', 'stacks/ui/'],
+    )
 
 local_resource(
     'proto-gen',
@@ -73,23 +87,39 @@ local_resource(
     labels=['PeerDB'],
 )
 
-dc_resource('peerdb-ui', resource_deps=['proto-gen'], labels=['PeerDB'], links=[
-    link('http://localhost:' + str(peerbd_ui_port), 'PeerDB UI'),
-])
-dc_resource('flow-migrate', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('flow-api', resource_deps=['proto-gen'], labels=['PeerDB'], links=[
+if not ci:
+    dc_resource('peerdb-ui', resource_deps=['proto-gen'], labels=['PeerDB'], links=[
+        link('http://localhost:' + str(peerbd_ui_port), 'PeerDB UI'),
+    ])
+local_resource(
+    'catalog-ready',
+    cmd='for i in $(seq 240); do docker exec catalog pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 0.5; done; exit 1',
+    resource_deps=['catalog'],
+    labels=['PeerDB'],
+    allow_parallel=True,
+)
+dc_resource('flow-migrate', resource_deps=['proto-gen', 'catalog-ready'], labels=['PeerDB'])
+temporal_deps = [] if external_temporal else ['temporal-ready']
+dc_resource('flow-api', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'], links=[
     link('http://localhost:' + str(flow_api_grpc_port), 'Flow API gRPC'),
     link('http://localhost:' + str(flow_api_http_port), 'Flow API HTTP'),
 ])
-dc_resource('temporal-ui', labels=['PeerDB'], links=[
-    link('http://localhost:' + str(temporal_ui_port), 'Temporal UI'),
-])
+if not external_temporal:
+    dc_resource('temporal-ui', labels=['PeerDB'], auto_init=not ci, links=[
+        link('http://localhost:' + str(temporal_ui_port), 'Temporal UI'),
+    ])
+    dc_resource('temporal', resource_deps=['catalog-ready'], labels=['PeerDB'])
+    dc_resource('temporal-admin-tools', labels=['PeerDB'])
+    local_resource(
+        'temporal-ready',
+        cmd='for i in $(seq 240); do docker exec temporal-admin-tools temporal operator search-attribute list --namespace default 2>/dev/null | grep -qw MirrorName && exit 0; sleep 0.5; done; exit 1',
+        resource_deps=['temporal-admin-tools'],
+        labels=['PeerDB'],
+        allow_parallel=True,
+    )
 dc_resource('catalog', labels=['PeerDB'])
-dc_resource('temporal', labels=['PeerDB'])
-dc_resource('temporal-admin-tools', labels=['PeerDB'])
-dc_resource('flow-worker', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('flow-snapshot-worker', resource_deps=['proto-gen'], labels=['PeerDB'])
-dc_resource('peerdb', resource_deps=['proto-gen'], labels=['PeerDB'])
+dc_resource('flow-worker', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'])
+dc_resource('flow-snapshot-worker', resource_deps=['proto-gen'] + temporal_deps, labels=['PeerDB'])
 dc_resource('minio', labels=['PeerDB'])
 
 
@@ -99,14 +129,16 @@ local_resource(
     'provision-mongodb',
     cmd='./local_provision_scripts/mongodb.sh',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['mongodb']
+    resource_deps=['mongodb'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-clickhouse',
     cmd='./local_provision_scripts/clickhouse.sh',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['clickhouse']
+    resource_deps=['clickhouse'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -114,55 +146,63 @@ local_resource(
     cmd='./local_provision_scripts/clickhouse-cluster.sh',
     labels=['Ancillary-DB-Provisioning'],
     resource_deps=['provision-clickhouse', 'clickhouse-02', 'clickhouse-keeper'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-cockroachdb',
     cmd='./local_provision_scripts/cockroachdb.sh',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['cockroachdb']
+    resource_deps=['cockroachdb'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-mysql-gtid',
     cmd='./local_provision_scripts/mysql.sh peerdb-mysql-gtid',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['mysql-gtid']
+    resource_deps=['mysql-gtid'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-mysql-pos',
     cmd='./local_provision_scripts/mysql.sh peerdb-mysql-pos',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['mysql-pos']
+    resource_deps=['mysql-pos'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-mariadb',
     cmd='./local_provision_scripts/mysql.sh peerdb-mariadb',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['mariadb']
+    resource_deps=['mariadb'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-postgres',
     cmd='./local_provision_scripts/postgres.sh',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['postgres']
+    resource_deps=['postgres'],
+    allow_parallel=True,
 )
 
 local_resource(
     'provision-postgres2',
     cmd='./local_provision_scripts/postgres.sh peerdb-postgres2',
     labels=['Ancillary-DB-Provisioning'],
-    resource_deps=['postgres2']
+    resource_deps=['postgres2'],
+    allow_parallel=True,
 )
 
 local_resource(
     'setup-postgres-peer',
     cmd='./local_provision_scripts/setup-postgres-peer.sh',
     labels=['Setup-PeerDB-Peers'],
-    resource_deps=['flow-api', 'provision-postgres']
+    resource_deps=['flow-api', 'provision-postgres'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -170,27 +210,31 @@ local_resource(
     cmd='./local_provision_scripts/setup-postgres2-peer.sh',
     labels=['Setup-PeerDB-Peers'],
     resource_deps=['flow-api', 'provision-postgres2'],
+    allow_parallel=True,
 )
 
 local_resource(
     'setup-clickhouse-peer',
     cmd='./local_provision_scripts/setup-clickhouse-peer.sh',
     labels=['Setup-PeerDB-Peers'],
-    resource_deps=['flow-api', 'provision-clickhouse'],
+    resource_deps=['flow-api', 'provision-clickhouse', 'minio'],
+    allow_parallel=True,
 )
 
 local_resource(
     'setup-clickhouse-cluster-peer',
     cmd='./local_provision_scripts/setup-clickhouse-cluster-peer.sh',
     labels=['Setup-PeerDB-Peers'],
-    resource_deps=['flow-api', 'provision-clickhouse-cluster'],
+    resource_deps=['flow-api', 'provision-clickhouse-cluster', 'minio'],
+    allow_parallel=True,
 )
 
 local_resource(
     'setup-cockroachdb-peer',
     cmd='./local_provision_scripts/setup-cockroachdb-peer.sh',
     labels=['Setup-PeerDB-Peers'],
-    resource_deps=['peerdb', 'provision-cockroachdb'],
+    resource_deps=['flow-api', 'provision-cockroachdb'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -198,6 +242,7 @@ local_resource(
     cmd='./local_provision_scripts/setup-mongodb-peer.sh',
     labels=['Setup-PeerDB-Peers'],
     resource_deps=['flow-api', 'provision-mongodb'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -205,6 +250,7 @@ local_resource(
     cmd='./local_provision_scripts/setup-mysql-gtid-peer.sh',
     labels=['Setup-PeerDB-Peers'],
     resource_deps=['flow-api', 'provision-mysql-gtid'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -212,6 +258,7 @@ local_resource(
     cmd='./local_provision_scripts/setup-mysql-pos-peer.sh',
     labels=['Setup-PeerDB-Peers'],
     resource_deps=['flow-api', 'provision-mysql-pos'],
+    allow_parallel=True,
 )
 
 local_resource(
@@ -219,6 +266,7 @@ local_resource(
     cmd='./local_provision_scripts/setup-mariadb-peer.sh',
     labels=['Setup-PeerDB-Peers'],
     resource_deps=['flow-api', 'provision-mariadb'],
+    allow_parallel=True,
 )
 
 # CI (tilt-flow.yml) exports the ancillary image pins as empty strings when
@@ -294,7 +342,7 @@ local_resource(
 
 # Monitoring and utility tools
 
-dc_resource('dozzle', labels=['Monitoring'], links=[
+dc_resource('dozzle', labels=['Monitoring'], auto_init=not ci, links=[
     link('http://localhost:8118', 'Dozzle Container Monitor'),
 ])
 
@@ -343,23 +391,22 @@ def e2e_test(name, package, test_run, extra_deps=[], vars_overrides={}):
         allow_parallel=True,
     )
 
-def connector_test(connector, extra_deps=[], vars_overrides={}, name='', test_run=''):
+def connector_test(connector, extra_deps=[], vars_overrides={}, name=''):
     overrides_str = ' '.join(['%s=%s' % (var, value) for var, value in vars_overrides.items()])
-    test_run_arg = (' -run %s' % test_run) if test_run else ''
     local_resource(
         'connector_' + (name or connector),
-        cmd='cd flow && %s go test -tags tilt -count=1 -v%s ./connectors/%s/...' % (overrides_str, test_run_arg, connector),
+        cmd='cd flow && %s go test -tags tilt -count=1 -v ./connectors/%s/...' % (overrides_str, connector),
         labels=['Test'],
         auto_init=False,
         resource_deps=['catalog'] + extra_deps,
         allow_parallel=True,
     )
 
-def pkg_test(pkg, extra_deps=[], vars_overrides={}, test_run=''):
+def pkg_test(pkg, extra_deps=[], vars_overrides={}, test_run='', name=''):
     overrides_str = ' '.join(['%s=%s' % (var, value) for var, value in vars_overrides.items()])
     test_run_arg = (' -run %s' % test_run) if test_run else ''
     local_resource(
-        'pkg_' + pkg,
+        'pkg_' + (name or pkg),
         cmd='cd flow/pkg && %s go test -tags tilt -count=1 -v%s ./%s/...' % (overrides_str, test_run_arg, pkg),
         labels=['Test'],
         auto_init=False,
@@ -381,9 +428,10 @@ mysql_pos_vars = {
     'CI_SSH_MYSQL_HOST': resolve_env('CI_SSH_MYSQL_HOST'),
 }
 mariadb_vars = {
-    'CI_MARIADB_PORT': resolve_env('CI_MARIADB_PORT'),
-    'CI_MARIADB_VERSION': resolve_env('CI_MARIADB_VERSION'),
-    'CI_MARIADB_ROOT_PASSWORD': resolve_env('CI_MARIADB_ROOT_PASSWORD'),
+    'CI_MYSQL_HOST': resolve_env('CI_MARIADB_HOST'),
+    'CI_MYSQL_PORT': resolve_env('CI_MARIADB_PORT'),
+    'CI_MYSQL_VERSION': resolve_env('CI_MARIADB_VERSION'),
+    'CI_MYSQL_ROOT_PASSWORD': resolve_env('CI_MARIADB_ROOT_PASSWORD'),
 }
 
 # Generic e2e tests
@@ -399,7 +447,7 @@ e2e_test('mysql-gtid', 'mysql_clickhouse', 'TestGenericCH_MySQL', ['provision-my
 e2e_test('mysql-pos', 'mysql_clickhouse', 'TestGenericCH_MySQL', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars)
 
 # MariaDB to ClickHouse generic tests
-e2e_test('mariadb', 'mysql_clickhouse', 'TestGenericCH_MariaDB', ['provision-mariadb'], vars_overrides=mariadb_vars)
+e2e_test('mariadb', 'mysql_clickhouse', 'TestGenericCH_MySQL', ['provision-mariadb'], vars_overrides=mariadb_vars)
 
 # MongoDB to ClickHouse test suite
 e2e_test('mongodb', 'mongo_clickhouse', 'TestMongoClickhouseSuite', ['provision-mongodb'])
@@ -414,7 +462,7 @@ e2e_test('switchboard-postgres', 'switchboard_postgres', 'TestSwitchboardPostgre
 
 e2e_test('switchboard-mysql-gtid', 'switchboard_mysql', 'TestSwitchboardMySQL', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars)
 e2e_test('switchboard-mysql-pos', 'switchboard_mysql', 'TestSwitchboardMySQL', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars)
-e2e_test('switchboard-mariadb', 'switchboard_mysql', 'TestSwitchboardMariaDB', ['provision-mariadb'], vars_overrides=mariadb_vars)
+e2e_test('switchboard-mariadb', 'switchboard_mysql', 'TestSwitchboardMySQL', ['provision-mariadb'], vars_overrides=mariadb_vars)
 
 e2e_test('switchboard-mongodb', 'switchboard_mongo', 'TestSwitchboardMongo', ['provision-mongodb'])
 
@@ -424,7 +472,7 @@ e2e_test('peer-flow-postgres', 'postgres_clickhouse', '^TestPeerFlowE2ETestSuite
 
 e2e_test('peer-flow-mysql-gtid', 'mysql_clickhouse', '^TestPeerFlowE2ETestSuiteMySQL_CH$', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars)
 e2e_test('peer-flow-mysql-pos', 'mysql_clickhouse', '^TestPeerFlowE2ETestSuiteMySQL_CH$', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars)
-e2e_test('peer-flow-mariadb', 'mysql_clickhouse', '^TestPeerFlowE2ETestSuiteMariaDB_CH$', ['provision-mariadb'], vars_overrides=mariadb_vars)
+e2e_test('peer-flow-mariadb', 'mysql_clickhouse', '^TestPeerFlowE2ETestSuiteMySQL_CH$', ['provision-mariadb'], vars_overrides=mariadb_vars)
 
 # API e2e tests
 
@@ -432,7 +480,7 @@ e2e_test('api-postgres', 'postgres_clickhouse', 'TestApiPg', ['provision-postgre
 
 e2e_test('api-mysql-gtid', 'mysql_clickhouse', 'TestApiMy', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars)
 e2e_test('api-mysql-pos', 'mysql_clickhouse', 'TestApiMy', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars)
-e2e_test('api-mariadb', 'mysql_clickhouse', 'TestApiMariaDB', ['provision-mariadb'], vars_overrides=mariadb_vars)
+e2e_test('api-mariadb', 'mysql_clickhouse', 'TestApiMy', ['provision-mariadb'], vars_overrides=mariadb_vars)
 
 e2e_test('api-mongodb', 'mongo_clickhouse', 'TestApiMongo', ['provision-mongodb'])
 
@@ -440,9 +488,9 @@ e2e_test('api-mongodb', 'mongo_clickhouse', 'TestApiMongo', ['provision-mongodb'
 
 connector_test('postgres', ['provision-postgres'])
 
-connector_test('mysql', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars, name='mysql-gtid', test_run="'(TestMySQLOnlyIntegration|TestIntegration.*)/mysql$'")
-connector_test('mysql', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars, name='mysql-pos', test_run="'(TestMySQLOnlyIntegration|TestIntegration.*)/mysql$'")
-connector_test('mysql', ['provision-mariadb'], vars_overrides=mariadb_vars, name='mariadb', test_run="'TestIntegration.*/mariadb$'")
+connector_test('mysql', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars, name='mysql-gtid')
+connector_test('mysql', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars, name='mysql-pos')
+connector_test('mysql', ['provision-mariadb'], vars_overrides=mariadb_vars, name='mariadb')
 
 connector_test('mongo', ['provision-mongodb'])
 
@@ -453,3 +501,7 @@ connector_test('clickhouse', ['provision-clickhouse'])
 pkg_test('mongo', ['provision-mongodb'])
 
 pkg_test('clickhouse', ['provision-clickhouse'])
+
+pkg_test('mysql', ['provision-mysql-gtid'], vars_overrides=mysql_gtid_vars, name='mysql-gtid')
+pkg_test('mysql', ['provision-mysql-pos'], vars_overrides=mysql_pos_vars, name='mysql-pos')
+pkg_test('mysql', ['provision-mariadb'], vars_overrides=mariadb_vars, name='mariadb')

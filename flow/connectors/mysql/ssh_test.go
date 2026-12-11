@@ -12,6 +12,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
 )
 
 func setupMySQLConnectorWithDirectSSH(ctx context.Context, t *testing.T) *MySqlConnector {
@@ -42,8 +43,12 @@ func setupMySQLConnectorWithDirectSSH(ctx context.Context, t *testing.T) *MySqlC
 	return connector
 }
 
-func TestMySQLOnlyIntegrationSyncerClose(t *testing.T) {
+func TestSyncerClose(t *testing.T) {
 	t.Parallel()
+	flavor, _ := internal.MySQLTestFlavorAndMechanism(t)
+	if flavor == protos.MySqlFlavor_MYSQL_MARIA {
+		t.Skip("SSH tests only run for MySQL")
+	}
 
 	ctx := t.Context()
 	connector := setupMySQLConnectorWithDirectSSH(ctx, t)
@@ -51,7 +56,7 @@ func TestMySQLOnlyIntegrationSyncerClose(t *testing.T) {
 
 	pos, err := connector.GetMasterPos(ctx)
 	require.NoError(t, err)
-	syncer, _, _, _, err := connector.startCdcStreamingFilePos(ctx, pos, nil) //nolint:dogsled
+	syncer, _, _, _, err := connector.startCdcStreamingFilePos(ctx, pos, nil, nil) //nolint:dogsled
 	require.NoError(t, err)
 
 	// Let CDC streaming establish before closing the syncer.

@@ -110,6 +110,7 @@ func init() {
 	gob.Register(types.QValueBytes{})
 	gob.Register(types.QValueUUID{})
 	gob.Register(types.QValueJSON{})
+	gob.Register(types.QValueArrayJSON{})
 	gob.Register(types.QValueHStore{})
 	gob.Register(types.QValueGeography{})
 	gob.Register(types.QValueGeometry{})
@@ -143,6 +144,8 @@ func (c *CDCStore[T]) initPebbleDB() error {
 	gob.Register(&model.DeleteRecord[T]{})
 	gob.Register(&model.RelationRecord[T]{})
 	gob.Register(&model.MessageRecord[T]{})
+	gob.Register(&model.TruncateRecord[T]{})
+	gob.Register(&model.DDLRecord[T]{})
 
 	var err error
 	// we don't want a WAL since cache, we don't want to overwrite another DB either

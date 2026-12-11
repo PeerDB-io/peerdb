@@ -57,6 +57,13 @@ type MirrorDestinationValidationConnector interface {
 	ValidateMirrorDestination(context.Context, *protos.FlowConnectionConfigsCore, map[string]*protos.TableSchema) error
 }
 
+type DestinationTableValidationConnector interface {
+	Connector
+
+	// ValidateDestinationTables checks table mapping settings that need neither the server nor source schemas.
+	ValidateDestinationTables(context.Context, []*protos.TableMapping) error
+}
+
 type StatActivityConnector interface {
 	Connector
 
@@ -101,10 +108,14 @@ type CDCPullConnectorCore interface {
 		*protos.EnsurePullabilityBatchOutput, error)
 
 	// For InitialSnapshotOnly correctness without replication slot
-	// `any` is for returning transaction if necessary
+	// `any` is for returning transaction if necessary.
+	// tableMappings is the snapshotting flow's own table set, which is not always the
+	// mirror's: a table addition runs this as a child flow scoped to just the tables being
+	// added, and the catalog still holds the mirror's pre-addition config while it runs.
 	ExportTxSnapshot(
 		ctx context.Context,
 		flowName string,
+		tableMappings []*protos.TableMapping,
 		env map[string]string,
 	) (*protos.ExportTxSnapshotOutput, any, error)
 
@@ -122,6 +133,18 @@ type CDCPullConnectorCore interface {
 
 	// PullFlowCleanup drops both the Postgres publication and replication slot, as a part of DROP MIRROR
 	PullFlowCleanup(ctx context.Context, jobName string) error
+}
+
+// TableAdditionSourceConnector is implemented by sources that need per-table setup
+// before tables added to a running mirror can be replicated. Sources whose replication
+// position already covers every table (e.g. MySQL binlog, MongoDB change streams) don't.
+type TableAdditionSourceConnector interface {
+	Connector
+
+	// AddTablesToReplication runs before the added tables' initial snapshot, if any, and
+	// must be idempotent. Starting replication before the snapshot may re-read rows
+	// changed while it runs, which the destination's deduplication absorbs.
+	AddTablesToReplication(ctx context.Context, req *protos.AddTablesToReplicationInput) error
 }
 
 type CDCPullConnector interface {
@@ -190,6 +213,7 @@ type NormalizedTablesConnector interface {
 		config *protos.SetupNormalizedTableBatchInput,
 		destinationTableIdentifier string,
 		sourceTableSchema *protos.TableSchema,
+		sourceType protos.DBType,
 	) (bool, error)
 }
 
@@ -215,7 +239,8 @@ type CDCSyncConnectorCore interface {
 	// This could involve adding multiple columns.
 	// Connectors which are non-normalizing should implement this as a nop.
 	ReplayTableSchemaDeltas(ctx context.Context, env map[string]string, flowJobName string,
-		tableMappings []*protos.TableMapping, schemaDeltas []*protos.TableSchemaDelta, flags []string,
+		tableMappings []*protos.TableMapping, schemaDeltas []*protos.TableSchemaDelta, flags []string, version uint32,
+		sourceType protos.DBType,
 	) error
 }
 
@@ -228,14 +253,19 @@ type CDCSyncConnector interface {
 }
 
 // QueryCDCSyncConnector is implemented by destinations that can stage one
-// table's CDC records (SyncQueryCDC) and separately insert staged batches
-// straight into the final destination table (NormalizeQueryCDC), skipping any
-// raw-table hop.
+// table's CDC records (SyncQueryCDC), to be inserted into the final destination
+// table later by QueryCDCNormalizeConnector, skipping any raw-table hop.
 type QueryCDCSyncConnector interface {
 	Connector
 
 	// SyncQueryCDC should be idempotent given the same records and BatchID.
 	SyncQueryCDC(ctx context.Context, req *model.SyncQueryCDCRequest) (*model.RecordTypeCounts, error)
+}
+
+// QueryCDCNormalizeConnector is implemented by destinations that can insert
+// batches staged by QueryCDCSyncConnector straight into the final destination table.
+type QueryCDCNormalizeConnector interface {
+	Connector
 
 	// NormalizeQueryCDC should be idempotent given the same batch range.
 	NormalizeQueryCDC(ctx context.Context, req *model.NormalizeQueryCDCRequest) (*model.RecordTypeCounts, error)
@@ -372,12 +402,6 @@ type GetLogRetentionConnector interface {
 	GetLogRetentionHours(ctx context.Context) (float64, error)
 }
 
-type GetServerSideCommitLagConnector interface {
-	Connector
-
-	GetServerSideCommitLagMicroseconds(ctx context.Context, flowJobName string) (int64, error)
-}
-
 // SourceClockOffsetConnector exposes the source connector's estimated clock offset
 // (source clock minus worker clock).
 type SourceClockOffsetConnector interface {
@@ -390,6 +414,12 @@ type DatabaseVariantConnector interface {
 	Connector
 
 	GetDatabaseVariant(ctx context.Context) (protos.DatabaseVariant, error)
+}
+
+type TopologyTypeConnector interface {
+	Connector
+
+	GetTopologyType(ctx context.Context) (string, error)
 }
 
 type ReplicationMechanismInUseConnector interface {
@@ -417,39 +447,17 @@ func LoadPeerType(ctx context.Context, catalogPool shared.CatalogPool, peerName 
 	return dbtype, nil
 }
 
-func LoadPeerTypes(ctx context.Context, catalogPool shared.CatalogPool, peerNames []string) (map[string]protos.DBType, error) {
-	if len(peerNames) == 0 {
-		return nil, nil
-	}
-
-	rows, err := catalogPool.Query(ctx, "SELECT name, type FROM peers WHERE name = ANY($1)", peerNames)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query peer types: %w", err)
-	}
-
-	peerTypes := make(map[string]protos.DBType, len(peerNames))
-	var peerName string
+func LoadFlowSourcePeerType(ctx context.Context, catalogPool shared.CatalogPool, flowName string) (protos.DBType, error) {
+	row := catalogPool.QueryRow(ctx,
+		"SELECT p.type FROM flows f JOIN peers p ON p.id = f.source_peer WHERE f.name = $1", flowName)
 	var dbtype protos.DBType
-	if _, err := pgx.ForEachRow(rows, []any{&peerName, &dbtype}, func() error {
-		peerTypes[peerName] = dbtype
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("error querying peer rows: %w", err)
-	}
-
-	// Verify all requested peers were found
-	var missingPeers []string
-	for _, peerName := range peerNames {
-		if _, found := peerTypes[peerName]; !found {
-			missingPeers = append(missingPeers, peerName)
+	if err := row.Scan(&dbtype); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, exceptions.NewNotFoundError(fmt.Errorf("flow not found: %s", flowName))
 		}
+		return 0, exceptions.NewCatalogError(fmt.Errorf("failed to load source peer type for flow %s: %w", flowName, err))
 	}
-
-	if len(missingPeers) > 0 {
-		return nil, fmt.Errorf("peers not found: %v", missingPeers)
-	}
-
-	return peerTypes, nil
+	return dbtype, nil
 }
 
 func LoadPeers(ctx context.Context, catalogPool shared.CatalogPool, peerNames []string) (map[string]*protos.Peer, error) {
@@ -613,7 +621,7 @@ func getConnector(ctx context.Context, env map[string]string, config *protos.Pee
 	case *protos.Peer_S3Config:
 		return conns3.NewS3Connector(ctx, inner.S3Config)
 	case *protos.Peer_MongoConfig:
-		return connmongo.NewMongoConnector(ctx, inner.MongoConfig)
+		return connmongo.NewMongoConnector(ctx, env, inner.MongoConfig)
 	case *protos.Peer_MysqlConfig:
 		return connmysql.NewMySqlConnector(ctx, inner.MysqlConfig)
 	case *protos.Peer_ClickhouseConfig:
@@ -652,6 +660,34 @@ func GetAs[T Connector](ctx context.Context, env map[string]string, config *prot
 		conn.Close()
 		return none, noopClose, errors.ErrUnsupported
 	}
+}
+
+// GetQueryCDCStagingByName gets a connector for staging query-based CDC records only,
+// without connecting to the destination server where that is possible, so staging
+// is not blocked by the destination being down. The returned connector must not be
+// used to normalize.
+func GetQueryCDCStagingByName(
+	ctx context.Context, env map[string]string, catalogPool shared.CatalogPool, name string,
+) (QueryCDCSyncConnector, func(context.Context), error) {
+	peer, err := LoadPeer(ctx, catalogPool, name)
+	if err != nil {
+		return nil, noopClose, err
+	}
+
+	chConfig, ok := peer.Config.(*protos.Peer_ClickhouseConfig)
+	if !ok {
+		return GetAs[QueryCDCSyncConnector](ctx, env, peer)
+	}
+
+	conn, err := connclickhouse.NewClickHouseStagingConnector(ctx, env, chConfig.ClickhouseConfig)
+	if err != nil {
+		return nil, noopClose, exceptions.NewPeerCreateError(err)
+	}
+	return conn, func(closeCtx context.Context) {
+		if err := conn.Close(); err != nil {
+			internal.LoggerFromCtx(closeCtx).Error("error closing connector", slog.Any("error", err))
+		}
+	}, nil
 }
 
 // Gets peer and connector by name. Returns a close function to recruit the compiler into helping us avoid connection leaks.
@@ -730,6 +766,9 @@ var (
 	_ CDCPullConnector = &connmongo.MongoConnector{}
 
 	_ CDCPullPgConnector = &connpostgres.PostgresConnector{}
+
+	_ TableAdditionSourceConnector = &connpostgres.PostgresConnector{}
+	_ TableAdditionSourceConnector = &connbigquery.BigQueryConnector{}
 
 	_ CDCSyncConnector = &connpostgres.PostgresConnector{}
 	_ CDCSyncConnector = &connbigquery.BigQueryConnector{}
@@ -820,6 +859,8 @@ var (
 	_ MirrorDestinationValidationConnector = &connpostgres.PostgresConnector{}
 	_ MirrorDestinationValidationConnector = &connbigquery.BigQueryConnector{}
 
+	_ DestinationTableValidationConnector = &connclickhouse.ClickHouseConnector{}
+
 	_ GetFlagsConnector = &connclickhouse.ClickHouseConnector{}
 
 	_ GetVersionConnector = &connclickhouse.ClickHouseConnector{}
@@ -830,8 +871,6 @@ var (
 	_ GetLogRetentionConnector = &connmysql.MySqlConnector{}
 	_ GetLogRetentionConnector = &connmongo.MongoConnector{}
 
-	_ GetServerSideCommitLagConnector = &connmongo.MongoConnector{}
-
 	_ SourceClockOffsetConnector = &connpostgres.PostgresConnector{}
 	_ SourceClockOffsetConnector = &connmysql.MySqlConnector{}
 	_ SourceClockOffsetConnector = &connmongo.MongoConnector{}
@@ -840,6 +879,8 @@ var (
 	_ DatabaseVariantConnector = &connmysql.MySqlConnector{}
 	_ DatabaseVariantConnector = &connmongo.MongoConnector{}
 	_ DatabaseVariantConnector = &conncockroachdb.CockroachDBConnector{}
+
+	_ TopologyTypeConnector = &connmongo.MongoConnector{}
 
 	_ TableSizeEstimatorConnector = &connpostgres.PostgresConnector{}
 	_ TableSizeEstimatorConnector = &connmysql.MySqlConnector{}
@@ -854,6 +895,7 @@ var (
 	_ CDCPullConnector                = &conncockroachdb.CockroachDBConnector{}
 	_ MirrorSourceValidationConnector = &conncockroachdb.CockroachDBConnector{}
 
-	_ QueryCDCPullConnector = &connbigquery.BigQueryConnector{}
-	_ QueryCDCSyncConnector = &connclickhouse.ClickHouseConnector{}
+	_ QueryCDCPullConnector      = &connbigquery.BigQueryConnector{}
+	_ QueryCDCSyncConnector      = &connclickhouse.ClickHouseConnector{}
+	_ QueryCDCNormalizeConnector = &connclickhouse.ClickHouseConnector{}
 )

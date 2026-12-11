@@ -88,6 +88,7 @@ func (c *PostgresConnector) CreateReplConn(ctx context.Context, env map[string]s
 	replConfig.Config.RuntimeParams["replication"] = "database"
 	replConfig.Config.RuntimeParams["bytea_output"] = "hex"
 	replConfig.Config.RuntimeParams["intervalstyle"] = "postgres"
+	replConfig.Config.RuntimeParams["extra_float_digits"] = "3"
 	replConfig.Config.RuntimeParams["DateStyle"] = "ISO, DMY"
 	// Required for QueryExecModeSimpleProtocol below; pgx refuses simple
 	// protocol when the server reports standard_conforming_strings=off.
@@ -105,7 +106,7 @@ func (c *PostgresConnector) CreateReplConn(ctx context.Context, env map[string]s
 		c.logger.Info("not setting wal_sender_timeout")
 	}
 
-	conn, err := NewPostgresConnFromConfig(ctx, replConfig, c.Config.TlsHost, c.rdsAuth, c.ssh)
+	conn, err := NewPostgresConnFromConfig(ctx, replConfig, c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
 	if err != nil {
 		internal.LoggerFromCtx(ctx).Error("failed to create replication connection", slog.Any("error", err))
 		return nil, walSenderTimeout{}, fmt.Errorf("failed to create replication connection: %w", err)
@@ -284,10 +285,7 @@ func pullCore[Items model.Items](
 		}
 	}()
 
-	slotName := GetDefaultSlotName(req.FlowJobName)
-	if req.OverrideReplicationSlotName != "" {
-		slotName = req.OverrideReplicationSlotName
-	}
+	slotName := GetSlotName(req.FlowJobName, req.OverrideReplicationSlotName)
 
 	publicationName := GetDefaultPublicationName(req.FlowJobName)
 	if req.OverridePublicationName != "" {
@@ -329,6 +327,10 @@ func pullCore[Items model.Items](
 	if err != nil {
 		return fmt.Errorf("failed to get get setting for sourceSchemaAsDestinationColumn: %w", err)
 	}
+	sourceSchemaFromInheritanceChild, err := internal.PeerDBPostgresSourceSchemaFromInheritanceChild(ctx, req.Env)
+	if err != nil {
+		return fmt.Errorf("failed to get setting for sourceSchemaFromInheritanceChild: %w", err)
+	}
 	originMetaAsDestinationColumn, err := internal.PeerDBOriginMetaAsDestinationColumn(ctx, req.Env)
 	if err != nil {
 		return fmt.Errorf("failed to get get setting for originMetaAsDestinationColumn: %w", err)
@@ -336,6 +338,10 @@ func pullCore[Items model.Items](
 	fastProcessJsonColumns, err := internal.PeerDBPostgresFastProcessJsonColumns(ctx, req.Env)
 	if err != nil {
 		return fmt.Errorf("failed to get setting for fastProcessJsonColumns: %w", err)
+	}
+	nativeJSONEnabled, err := internal.PeerDBEnableClickHouseJSON(ctx, req.Env)
+	if err != nil {
+		return fmt.Errorf("failed to read PEERDB_CLICKHOUSE_ENABLE_JSON: %w", err)
 	}
 
 	cdc, err := c.NewPostgresCDCSource(ctx, &PostgresCDCConfig{
@@ -351,8 +357,11 @@ func pullCore[Items model.Items](
 		FastProcessJsonColumns:                   fastProcessJsonColumns,
 		HandleInheritanceForNonPartitionedTables: handleInheritanceForNonPartitionedTables,
 		SourceSchemaAsDestinationColumn:          sourceSchemaAsDestinationColumn,
+		SourceSchemaFromInheritanceChild:         sourceSchemaFromInheritanceChild,
 		OriginMetaAsDestinationColumn:            originMetaAsDestinationColumn,
 		InternalVersion:                          req.InternalVersion,
+		Flags:                                    req.Flags,
+		NativeJSONEnabled:                        nativeJSONEnabled,
 	})
 	if err != nil {
 		c.logger.Error("error creating cdc source", slog.Any("error", err))
@@ -721,6 +730,7 @@ func (c *PostgresConnector) EnsurePullability(
 func (c *PostgresConnector) ExportTxSnapshot(
 	ctx context.Context,
 	_ string,
+	_ []*protos.TableMapping,
 	env map[string]string,
 ) (*protos.ExportTxSnapshotOutput, any, error) {
 	skipSnapshotExport, err := internal.PeerDBSkipSnapshotExport(ctx, env)
@@ -783,10 +793,7 @@ func (c *PostgresConnector) SetupReplication(
 		return model.SetupReplicationResult{}, fmt.Errorf("invalid flow job name: `%s`, it should be ^[a-z_][a-z0-9_]*$", req.FlowJobName)
 	}
 
-	slotName := GetDefaultSlotName(req.FlowJobName)
-	if req.ExistingReplicationSlotName != "" {
-		slotName = req.ExistingReplicationSlotName
-	}
+	slotName := GetSlotName(req.FlowJobName, req.ExistingReplicationSlotName)
 
 	publicationName := GetDefaultPublicationName(req.FlowJobName)
 	if req.ExistingPublicationName != "" {
@@ -860,7 +867,7 @@ func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string)
 
 	if publicationExists {
 		if _, err := c.conn.Exec(
-			ctx, "DROP PUBLICATION IF EXISTS "+publicationName,
+			ctx, "DROP PUBLICATION IF EXISTS "+common.QuoteIdentifier(publicationName),
 		); err != nil && !shared.IsSQLStateError(err, pgerrcode.ReadOnlySQLTransaction) {
 			return fmt.Errorf("error dropping publication: %w", err)
 		}
@@ -1072,7 +1079,8 @@ func getOpenReplicationConnectionsForUser(ctx context.Context, conn *pgx.Conn, u
 	}, nil
 }
 
-func (c *PostgresConnector) AddTablesToPublication(ctx context.Context, req *protos.AddTablesToPublicationInput) error {
+// AddTablesToReplication adds the tables to the mirror's publication, if PeerDB manages it.
+func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *protos.AddTablesToReplicationInput) error {
 	if req == nil || len(req.AdditionalTables) == 0 {
 		return nil
 	}

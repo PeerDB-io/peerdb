@@ -40,10 +40,47 @@ on:
         type: string
         required: false
         default: ''
+      runner:
+        description: >-
+          GitHub-hosted runner label for the tilt job. flow.yml sets it per
+          source family.
+        type: string
+        required: false
+        default: ubuntu-latest-8-cores
       run_label:
         description: >-
           Short label identifying this run's version/flavor combination; used in
           the artifact name and the test-results combination id.
+        type: string
+        required: false
+        default: ''
+      go_build_cache_artifact_id:
+        description: >-
+          ID of an unarchived artifact holding prebuilt Go build cache
+          entries as a zstd tarball (flow.yml's go_build_cache job). Leave
+          empty to compile from setup-go's dependency cache alone.
+        type: string
+        required: false
+        default: ''
+      go_build_cache_artifact_digest:
+        description: >-
+          SHA-256 digest of go_build_cache_artifact_id, as reported by
+          upload-artifact; the download is verified against it.
+        type: string
+        required: false
+        default: ''
+      flow_images_artifact_id:
+        description: >-
+          ID of an unarchived artifact holding the flow-api, flow-worker and
+          flow-snapshot-worker images as a zstd `docker save` tarball
+          (flow.yml's flow_images job). Leave empty to have Tilt build them.
+        type: string
+        required: false
+        default: ''
+      flow_images_artifact_digest:
+        description: >-
+          SHA-256 digest of flow_images_artifact_id, as reported by
+          upload-artifact; the download is verified against it.
         type: string
         required: false
         default: ''
@@ -148,6 +185,8 @@ permissions:
   # (RDS IAM auth tests).
   id-token: write
   contents: read
+  # actions: resolve the prebuilt Go build cache artifact's download URL.
+  actions: read
 
 concurrency:
   # Keyed per PR (falling back to the ref) and per input combination, so the
@@ -162,6 +201,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
+  # Tells the Tiltfile to skip services the tests don't use (UI).
+  PEERDB_CI: "1"
   # All tilt CLI calls in this repo talk to the control API on this port (see tilt.sh).
   TILT_PORT: "10352"
   # Pin Tilt for reproducible runs (matches the version used locally).
@@ -169,7 +210,7 @@ env:
   # Don't phone home from CI.
   DO_NOT_TRACK: "1"
   # How many times to (re)load an unhealthy core PeerDB service before giving up.
-  # Core services like flow-api/peerdb occasionally fail to initialize on a cold
+  # Core services like flow-api occasionally fail to initialize on a cold
   # start; reloading the individual resource recovers them. Bump this if the
   # runner is flaky.
   CORE_SERVICE_RECOVERY_ATTEMPTS: "3"
@@ -205,10 +246,10 @@ env:
 
 jobs:
   tilt:
-    runs-on: ubuntu-latest-64-core
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
-      - uses: Kesin11/actions-timeline@57fc93f20c6da7fbc14063c6d24a2a5627c799ad # v3.2.0
+      - uses: Kesin11/actions-timeline@460b1f8a750077029ad3589824d371b200e91dcf # v3.2.1
         with:
           expand-composite-actions: true
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -231,9 +272,44 @@ jobs:
           suffix="$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '-' | tr -s '-' | sed 's/^-*//; s/-*$//')"
           echo "suffix=${suffix:-all}" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare environment for Tilt
+        run: |
+          # Tilt reads .env at the project root; it is gitignored, so seed it
+          # from the checked-in template.
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+          # The test launchers run `go test` on the host (Tilt local_resource),
+          # but .env points the DBs at host.docker.internal. Map that name to the
+          # loopback so the host can reach the docker-compose published ports.
+          echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
+
+      # Optimization: Tilt pulls the service images one at a time. Pull them all in
+      # parallel in the background in advance, so they are on the runner when Tilt
+      # starts the services. If a pull here fails, Tilt pulls that image itself,
+      # and a pull still running here is joined, not repeated.
+      - name: Start pulling service images
+        continue-on-error: true
+        env:
+          ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
+        run: |
+          # Unset empty *_IMAGE pins, as the Tiltfile does, so compose uses ancillary.env.
+          for var in $(compgen -e); do
+            if [[ "$var" == *_IMAGE && -z "${!var}" ]]; then unset "$var"; fi
+          done
+          ./scripts/generate-test-environment.sh
+          images="$RUNNER_TEMP/service-images.txt"
+          {
+            docker compose -f docker-compose-dev.yml --env-file .env config --images \
+              catalog temporal temporal-admin-tools minio
+            docker compose -f ancillary-docker-compose.yml --env-file ancillary.env config --images \
+              $ANCILLARY_SERVICES
+          } > "$images"
+          nohup xargs -P 16 -n 1 docker pull --quiet < "$images" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
+
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.4'
           cache-dependency-path: |
             flow/go.sum
             flow/pkg/go.sum
@@ -242,11 +318,134 @@ jobs:
       # go generate) on `tilt up`. The flow docker images and the host-run tests
       # both consume the resulting flow/generated code, so buf must be on PATH.
       - name: Install buf
-        uses: bufbuild/buf-action@8c6a16e16f12ba20b6470afa9c2ba9b5ba8c97c3 # v1
+        uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1
         with:
           setup_only: true
           github_token: ${{ github.token }}
 
+      - run: go mod download
+        working-directory: ./flow
+
+      - name: Install Tilt
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
+          tilt version
+
+      # Load the flow images built once by the caller, so Tilt runs them instead
+      # of compiling peer-flow in Docker on every runner. Must finish before
+      # Tilt starts, since Tilt brings the flow containers up right away. Best
+      # effort: on any failure Tilt builds the images itself.
+      - name: Load prebuilt flow images
+        if: inputs.flow_images_artifact_id != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.flow_images_artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.flow_images_artifact_digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/flow-images.tar.zst"
+          bash .github/scripts/fetch-artifact.sh "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive"
+          start=$SECONDS
+          zstd -d -T0 < "$archive" | docker load
+          rm -f "$archive"
+          echo "loaded in $((SECONDS - start))s"
+          # Read by the Tiltfile.
+          echo "PEERDB_CI_PREBUILT_FLOW_IMAGES=1" >> "$GITHUB_ENV"
+
+      # Start Tilt.
+      - name: Start Tilt
+        run: |
+          set -euo pipefail
+          # `tilt up` serves the control API and runs until torn down, so launch
+          # it in the background and drive it via the CLI in later steps.
+          # Retain timestamped startup output until initialization finishes.
+          rm -f "$RUNNER_TEMP/tilt-startup-complete"
+          nohup bash -o pipefail -c '
+            export TZ=UTC
+            tilt up --port "$TILT_PORT" --stream=true --log-source=all 2>&1 |
+              while IFS= read -r line || [[ -n "$line" ]]; do
+                if [[ -e "$RUNNER_TEMP/tilt-startup-complete" ]]; then
+                  # Keep draining so Tilt cannot block or get a broken pipe.
+                  cat >/dev/null
+                  break
+                fi
+                printf "[%(%Y-%m-%dT%H:%M:%SZ)T] %s\n" -1 "$line"
+              done
+          ' > "$RUNNER_TEMP/tilt-startup.log" 2>&1 &
+
+          echo "Waiting for the Tilt API to come up..."
+          # `tilt wait` fails immediately on a missing resource, so wait for the
+          # (Tiltfile) resource itself rather than just a reachable API.
+          for i in $(seq 1 60); do
+            if tilt --port "$TILT_PORT" get uiresource "(Tiltfile)" >/dev/null 2>&1; then
+              echo "Tilt API is reachable."
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::Tilt API did not become reachable or the Tiltfile resource was not registered."
+              cat "$RUNNER_TEMP/tilt-startup.log" || true
+              exit 1
+            fi
+            sleep 2
+          done
+
+          echo "Waiting for the Tiltfile evaluation to complete..."
+          if ! tilt --port "$TILT_PORT" wait --for=condition=Ready "uiresource/(Tiltfile)" --timeout=300s; then
+            echo "::error::Tiltfile evaluation did not complete."
+            cat "$RUNNER_TEMP/tilt-startup.log" || true
+            exit 1
+          fi
+
+      # Start the requested ancillary services without waiting for them, so
+      # the host-side steps below overlap with Tilt bringing everything up.
+      - name: Start requested ancillary services
+        env:
+          ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANCILLARY_SERVICES// /}" ]; then
+            echo "::error::No ancillary services specified."
+            exit 1
+          fi
+
+          echo "Enabling ancillary services: $ANCILLARY_SERVICES"
+          # enable accepts multiple resources at once...
+          tilt --port "$TILT_PORT" enable $ANCILLARY_SERVICES
+          # ...but enabling is not enough: each must be triggered to start.
+          for svc in $ANCILLARY_SERVICES; do
+            echo "Triggering $svc"
+            tilt --port "$TILT_PORT" trigger "$svc"
+          done
+
+      # Layer the caller's prebuilt entries for this commit over setup-go's
+      # dependency cache. Runs while Tilt brings the services up in the
+      # background. Best effort: without them the tests still compile,
+      # just from scratch. download-artifact fetches over a single stream, so
+      # fetch-artifact.sh resolves the artifact's blob URL and lets azcopy
+      # fetch it in parallel ranges instead.
+      - name: Fetch prebuilt Go build cache
+        if: inputs.go_build_cache_artifact_id != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.go_build_cache_artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.go_build_cache_artifact_digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/go-build-cache.tar.zst"
+          bash .github/scripts/fetch-artifact.sh "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive"
+          # Tilt's proto-gen runs `go run` on the same GOCACHE; let it finish first.
+          tilt --port "$TILT_PORT" wait --for=condition=Ready uiresource/proto-gen --timeout=300s
+          start=$SECONDS
+          gocache="$(go env GOCACHE)"
+          mkdir -p "$gocache"
+          zstd -d -T0 < "$archive" | tar -x -C "$gocache"
+          rm -f "$archive"
+          echo "unpacked in $((SECONDS - start))s"
+
+      # Only the host-run tests need these (Tilt's proto-gen and provisioning
+      # don't), so install them while Tilt starts up.
       - name: install lib-geos and pg_dump
         run: |
           # No need to update man pages on package install
@@ -267,77 +466,13 @@ jobs:
           sudo apt-get install -y postgresql-client-18
           echo /usr/lib/postgresql/18/bin >> $GITHUB_PATH
 
-      - run: go mod download
-        working-directory: ./flow
-
-      - name: Install Tilt
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
-          tilt version
-
-      - name: Prepare environment for Tilt
-        run: |
-          # Tilt reads .env at the project root; it is gitignored, so seed it
-          # from the checked-in template.
-          if [ ! -f .env ]; then
-            cp .env.example .env
-          fi
-          # The test launchers run `go test` on the host (Tilt local_resource),
-          # but .env points the DBs at host.docker.internal. Map that name to the
-          # loopback so the host can reach the docker-compose published ports.
-          echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
-
-      # Start Tilt.
-      - name: Start Tilt
-        run: |
-          set -euo pipefail
-          # `tilt up` serves the control API and runs until torn down, so launch
-          # it in the background and drive it via the CLI in later steps.
-          nohup tilt up --port "$TILT_PORT" --stream=true > "$RUNNER_TEMP/tilt-up.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/tilt.pid"
-
-          echo "Waiting for the Tilt API to come up..."
-          for i in $(seq 1 60); do
-            if tilt --port "$TILT_PORT" get uiresource >/dev/null 2>&1; then
-              echo "Tilt API is reachable."
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "::error::Tilt API did not become reachable."
-              cat "$RUNNER_TEMP/tilt-up.log" || true
-              exit 1
-            fi
-            sleep 2
-          done
-
-          echo "Waiting for the Tiltfile evaluation to complete..."
-          if ! tilt --port "$TILT_PORT" wait --for=condition=Ready "uiresource/(Tiltfile)" --timeout=300s; then
-            echo "::error::Tiltfile evaluation did not complete."
-            cat "$RUNNER_TEMP/tilt-up.log" || true
-            exit 1
-          fi
-
-      # Start the requested ancillary services and wait
-      # until they (and their provisioning steps) are confirmed up and running.
-      - name: Start requested ancillary services
+      # Wait until the requested ancillary services (and their provisioning
+      # steps) are confirmed up and running.
+      - name: Wait for ancillary services
         env:
           ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
         run: |
           set -euo pipefail
-          if [ -z "${ANCILLARY_SERVICES// /}" ]; then
-            echo "::error::No ancillary services specified."
-            exit 1
-          fi
-
-          echo "Enabling ancillary services: $ANCILLARY_SERVICES"
-          # enable accepts multiple resources at once...
-          tilt --port "$TILT_PORT" enable $ANCILLARY_SERVICES
-          # ...but enabling is not enough: each must be triggered to start.
-          for svc in $ANCILLARY_SERVICES; do
-            echo "Triggering $svc"
-            tilt --port "$TILT_PORT" trigger "$svc"
-          done
-
           wait_ready() {
             local res="$1"
             echo "Waiting for $res to be Ready..."
@@ -366,19 +501,22 @@ jobs:
           echo "All requested ancillary services are up and running."
 
       # Bring up the core PeerDB services, recovering any that fail to
-      # initialize on the first attempt. Core services (e.g. flow-api, peerdb)
+      # initialize on the first attempt. Core services (e.g. flow-api, flow-worker)
       # occasionally come up unhealthy on a cold start; when that happens we
       # reload the individual resource with `tilt trigger` and wait again, up to
       # CORE_SERVICE_RECOVERY_ATTEMPTS times before failing the run.
       - name: Bring up core PeerDB services (with recovery)
+        # Bound startup separately so stalled dependencies cannot consume the
+        # entire job budget, and leave time for diagnostics and artifact upload.
+        timeout-minutes: 5
         run: |
           set -uo pipefail
 
           # Main PeerDB services that must be healthy before tests run. proto-gen
           # feeds the image builds; flow-migrate applies the catalog schema;
           # catalog/flow-api/flow-worker/flow-snapshot-worker back the
-          # suites; peerdb and minio support peer setup and S3 staging.
-          MAIN_SERVICES="proto-gen catalog flow-migrate flow-api flow-worker flow-snapshot-worker peerdb minio"
+          # suites; minio supports S3 staging.
+          MAIN_SERVICES="proto-gen catalog catalog-ready flow-migrate temporal-ready flow-api flow-worker flow-snapshot-worker minio"
           # Per-attempt wait budget (generous, since flow images are built here).
           PER_ATTEMPT_TIMEOUT=600
 
@@ -438,17 +576,28 @@ jobs:
             return 1
           }
 
-          rc=0
           for res in $MAIN_SERVICES; do
-            wait_or_recover "$res" || rc=1
+            # All of these services are required. In particular, the API and
+            # workers cannot start after flow-migrate has failed.
+            if ! wait_or_recover "$res"; then
+              echo "::error::Required core service $res could not be recovered; stopping startup."
+              cat "$RUNNER_TEMP/tilt-startup.log" || true
+              exit 1
+            fi
           done
-
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::One or more core PeerDB services could not be recovered."
-            cat "$RUNNER_TEMP/tilt-up.log" || true
-            exit 1
-          fi
           echo "Core PeerDB services are up."
+
+      - name: Stop capturing Tilt startup logs
+        if: always()
+        run: touch "$RUNNER_TEMP/tilt-startup-complete"
+
+      - name: Upload Tilt startup log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tilt-startup-${{ steps.run-identity.outputs.suffix }}
+          path: ${{ runner.temp }}/tilt-startup.log
+          retention-days: 30
 
       - name: Install gotestsum
         run: go install gotest.tools/gotestsum@latest
@@ -457,28 +606,58 @@ jobs:
       # GCP service account, Snowflake, GCS, EventHubs).
       - name: setup gcp service account
         id: gcp-service-account
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
+        uses: jsdaniell/create-json@938ec496e0f6d88bccb05409cbc40a23a7697337 # v1.2.4
         with:
           name: "bq_service_account.json"
           json: ${{ secrets.GCP_GH_CI_PKEY }}
 
+      - name: Configure Cloud SQL IAM smoke test
+        env:
+          # instance connection names: the Cloud SQL connector resolves the instance, its IP and its server CA itself
+          FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_POSTGRES: "custom-program-353117:us-central1:db-integrations-testing-peerdb"
+          FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_POSTGRES: "github-ci@custom-program-353117.iam"
+          FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_MYSQL: "custom-program-353117:us-central1:db-integrations-testing-peerdb-mysql"
+          # MySQL IAM users are the service account email without @project.iam.gserviceaccount.com
+          FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_MYSQL: "github-ci"
+        run: |
+          credentials_file="${{ github.workspace }}/bq_service_account.json"
+          if ! jq -e '
+            .client_email == "github-ci@custom-program-353117.iam.gserviceaccount.com" and
+            (.auth_type // .type) == "service_account" and
+            ([.project_id, .private_key_id, .private_key, .token_uri] | all(type == "string" and length > 0))
+          ' "$credentials_file" >/dev/null; then
+            echo "::error::GCP_GH_CI_PKEY must contain complete service account credentials for github-ci."
+            exit 1
+          fi
+          umask 077
+          adc_file="$RUNNER_TEMP/cloudsql-github-ci-adc.json"
+          jq '. + {type: "service_account"}' "$credentials_file" > "$adc_file"
+
+          {
+            echo "FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_POSTGRES=$FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_POSTGRES"
+            echo "FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_POSTGRES=$FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_POSTGRES"
+            echo "FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_MYSQL=$FLOW_TESTS_CLOUDSQL_IAM_AUTH_HOST_MYSQL"
+            echo "FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_MYSQL=$FLOW_TESTS_CLOUDSQL_IAM_AUTH_USERNAME_MYSQL"
+            echo "GOOGLE_APPLICATION_CREDENTIALS=$adc_file"
+          } >> "$GITHUB_ENV"
+
       - name: setup snowflake credentials
         id: sf-credentials
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
+        uses: jsdaniell/create-json@938ec496e0f6d88bccb05409cbc40a23a7697337 # v1.2.4
         with:
           name: "snowflake_creds.json"
           json: ${{ secrets.SNOWFLAKE_GH_CI_PKEY }}
 
       - name: setup GCS credentials
         id: gcs-credentials
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
+        uses: jsdaniell/create-json@938ec496e0f6d88bccb05409cbc40a23a7697337 # v1.2.4
         with:
           name: "gcs_creds.json"
           json: ${{ secrets.GCS_CREDS }}
 
       - name: setup Eventhubs credentials
         id: eventhubs-credentials
-        uses: jsdaniell/create-json@b8e77fa01397ca39cc4a6198cc29a3be5481afef # v1.2.3
+        uses: jsdaniell/create-json@938ec496e0f6d88bccb05409cbc40a23a7697337 # v1.2.4
         with:
           name: "eh_creds.json"
           json: ${{ secrets.EH_CREDS }}
@@ -487,7 +666,7 @@ jobs:
       # role tests, assumed via OIDC. The tests read them as
       # FLOW_TESTS_RDS_IAM_AUTH_AWS_* / FLOW_TESTS_AWS_*
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         id: setup-aws
         with:
           audience: sts.amazonaws.com
@@ -517,6 +696,10 @@ jobs:
         working-directory: ./flow
         env:
           PKG_TEST_PACKAGES: ${{ inputs.pkg_test_packages }}
+          # e2eshared.RunSuite marks every subtest parallel, and go test's
+          # -parallel defaults to GOMAXPROCS (the core count). The tests mostly
+          # wait on the databases, so don't let the runner size cap them.
+          TEST_PARALLEL: '64'
           TEST_ENV: ${{ inputs.test_env }}
           TEST_BQ_CREDS: ${{ github.workspace }}/bq_service_account.json
           TEST_SF_CREDS: ${{ github.workspace }}/snowflake_creds.json
@@ -601,7 +784,7 @@ jobs:
             echo "$label selection: ${#pkgs[@]} packages, $(printf '%s\n' "${names[@]}" | sort -u | wc -l) tests"
             for package in "${pkgs[@]}"; do printf '%s package: %s\n' "$label" "$package"; done
             gotestsum --format standard-quiet --no-color --junitfile "$junitfile" -- \
-              -tags tilt "$@" -p 32 "${pkgs[@]}" -run "$regex" -timeout "$timeout" \
+              -tags tilt "$@" -p 32 -parallel "$TEST_PARALLEL" "${pkgs[@]}" -run "$regex" -timeout "$timeout" \
               -args -test.gocoverdir="$coverdir"
           }
 
@@ -662,7 +845,7 @@ jobs:
 
       - name: Upload logs and test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tilt-flow-logs-${{ steps.run-identity.outputs.suffix }}
           path: |

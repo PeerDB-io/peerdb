@@ -1,15 +1,79 @@
 package connpostgres
 
 import (
+	"log/slog"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/log"
 
+	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/otel_metrics"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
+
+// TestWrapNonObjectJSONResolvesDomains checks that a domain over json/jsonb wraps like its base type, as
+// the decoder resolves it to that type, while other columns and domains never wrap.
+func TestWrapNonObjectJSONResolvesDomains(t *testing.T) {
+	t.Parallel()
+
+	const jsonbDomainOID, textDomainOID uint32 = 70001, 70002
+	customTypes := map[uint32]pkg_pg.CustomDataType{
+		jsonbDomainOID: {Name: "jdoc", BaseOID: pgtype.JSONBOID},
+		textDomainOID:  {Name: "tdoc", BaseOID: pgtype.TextOID},
+	}
+	flags := []string{shared.Flag_ClickHouseJSONSupported}
+	version := shared.InternalVersion_Latest
+
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONBOID, "j", customTypes, flags, version, true, nil))
+	require.True(t, shouldWrapJSONColumn(jsonbDomainOID, "j", customTypes, flags, version, true, nil))
+	require.False(t, shouldWrapJSONColumn(textDomainOID, "t", customTypes, flags, version, true, nil))
+	require.False(t, shouldWrapJSONColumn(pgtype.TextOID, "t", customTypes, flags, version, true, nil))
+	require.False(t, shouldWrapJSONColumn(jsonbDomainOID, "j", nil, flags, version, true, nil))
+}
+
+// TestShouldWrapNonObjectJSONArrays checks when json[]/jsonb[] elements wrap: for an Array override, or by default.
+func TestShouldWrapNonObjectJSONArrays(t *testing.T) {
+	t.Parallel()
+
+	flags := []string{shared.Flag_ClickHouseJSONSupported}
+	latest := shared.InternalVersion_Latest
+	beforeWrap := shared.InternalVersion_WrapJSONArrayElements - 1
+	beforeDefault := shared.InternalVersion_JSONArrayAsArrayJSON - 1
+	arrayOverride := []*protos.ColumnSetting{{SourceName: "j", DestinationType: "Array(JSON)"}}
+	nullableArrayOverride := []*protos.ColumnSetting{{SourceName: "j", DestinationType: "Array(Nullable(JSON))"}}
+	stringOverride := []*protos.ColumnSetting{{SourceName: "j", DestinationType: "String"}}
+
+	// explicit destination types
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONArrayOID, "j", nil, flags, latest, true, arrayOverride))
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, latest, false, arrayOverride))
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, latest, false, nullableArrayOverride))
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, beforeDefault, false, arrayOverride))
+	require.False(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, beforeWrap, true, arrayOverride))
+	require.False(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, latest, true, stringOverride))
+	require.False(t, shouldWrapJSONColumn(pgtype.TextArrayOID, "j", nil, flags, latest, true, arrayOverride))
+
+	// the default mapping
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONArrayOID, "j", nil, flags, latest, true, nil))
+	require.True(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, latest, true, nil))
+	require.False(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, latest, false, nil))
+	require.False(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, flags, beforeDefault, true, nil))
+	require.False(t, shouldWrapJSONColumn(pgtype.JSONBArrayOID, "j", nil, nil, latest, true, nil))
+	require.False(t, shouldWrapJSONColumn(pgtype.TextArrayOID, "j", nil, flags, latest, true, nil))
+
+	// a domain over jsonb[] wraps like jsonb[]: CDC sees the domain OID, the snapshot sees the base type's
+	const jsonbArrayDomainOID uint32 = 70003
+	domains := map[uint32]pkg_pg.CustomDataType{jsonbArrayDomainOID: {Name: "jdocs", BaseOID: pgtype.JSONBArrayOID}}
+	require.True(t, shouldWrapJSONColumn(jsonbArrayDomainOID, "j", domains, flags, latest, true, arrayOverride))
+	require.True(t, shouldWrapJSONColumn(jsonbArrayDomainOID, "j", domains, flags, latest, true, nil))
+	require.False(t, shouldWrapJSONColumn(jsonbArrayDomainOID, "j", domains, flags, latest, true, stringOverride))
+	require.False(t, shouldWrapJSONColumn(jsonbArrayDomainOID, "j", domains, flags, beforeDefault, true, nil))
+}
 
 func newTestCDCSource(t *testing.T) *PostgresCDCSource {
 	t.Helper()
@@ -44,10 +108,11 @@ func TestDefaultExprFromPostgresMissingValue(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name  string
-		value string
-		qkind types.QValueKind
-		want  string
+		name              string
+		value             string
+		qkind             types.QValueKind
+		want              string
+		wrapNonObjectJSON bool
 	}{
 		{name: "int", value: "5", qkind: types.QValueKindInt32, want: "5"},
 		{name: "int negative", value: "-1", qkind: types.QValueKindInt32, want: "-1"},
@@ -83,6 +148,36 @@ func TestDefaultExprFromPostgresMissingValue(t *testing.T) {
 			want: "'00000000-0000-0000-0000-000000000001'",
 		},
 		{name: "jsonb", value: `{"a": 1}`, qkind: types.QValueKindJSONB, want: `'{"a": 1}'`},
+		{name: "jsonb scalar", value: `"dark"`, qkind: types.QValueKindJSONB, want: `'"dark"'`},
+		// native JSON on: non-objects are wrapped, objects are not
+		{
+			name: "jsonb object wrapped", value: `{"a": 1}`, qkind: types.QValueKindJSONB,
+			wrapNonObjectJSON: true, want: `'{"a": 1}'`,
+		},
+		{
+			name: "jsonb scalar wrapped", value: `"dark"`, qkind: types.QValueKindJSONB,
+			wrapNonObjectJSON: true, want: `'{"_value":"dark"}'`,
+		},
+		{
+			name: "json array wrapped", value: `[1, 2]`, qkind: types.QValueKindJSON,
+			wrapNonObjectJSON: true, want: `'{"_value":[1, 2]}'`,
+		},
+		{
+			name: "text not wrapped", value: `"dark"`, qkind: types.QValueKindString,
+			wrapNonObjectJSON: true, want: `'"dark"'`,
+		},
+		// json arrays: only an Array(JSON) column takes a default, with each element wrapped
+		{
+			name: "jsonb array wrapped", value: `[{"a": 1}, "dark", 2, null, [1]]`, qkind: types.QValueKindArrayJSONB,
+			wrapNonObjectJSON: true,
+			want:              `JSONExtract('[{"a": 1},{"_value":"dark"},{"_value":2},{"_value":null},{"_value":[1]}]', 'Array(JSON)')`,
+		},
+		{
+			name: "json empty array wrapped", value: `[]`, qkind: types.QValueKindArrayJSON,
+			wrapNonObjectJSON: true, want: `JSONExtract('[]', 'Array(JSON)')`,
+		},
+		{name: "jsonb array as string column", value: `[{"a": 1}]`, qkind: types.QValueKindArrayJSONB},
+		{name: "jsonb array malformed", value: `{"a": 1}`, qkind: types.QValueKindArrayJSONB, wrapNonObjectJSON: true},
 		{
 			name: "hstore canonicalized", value: `{"z": "<&>", "a": null}`,
 			qkind: types.QValueKindHStore, want: `'{"a":null,"z":"\\u003c\\u0026\\u003e"}'`,
@@ -120,9 +215,36 @@ func TestDefaultExprFromPostgresMissingValue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			literal, ok := defaultExprFromPostgresMissingValue(tc.value, tc.qkind)
+			literal, ok := defaultExprFromPostgresMissingValue(tc.value, tc.qkind, tc.wrapNonObjectJSON, false, nil)
 			require.Equal(t, tc.want != "", ok)
 			require.Equal(t, tc.want, literal)
 		})
 	}
+}
+
+func TestProcessUpdateMessageKeepsUnchangedToastOnKeyChange(t *testing.T) {
+	t.Parallel()
+	p := &PostgresCDCSource{
+		PostgresConnector:     &PostgresConnector{logger: log.NewStructuredLogger(slog.Default())},
+		srcTableIDNameMapping: map[uint32]string{1: "s.t"},
+		tableNameMapping:      map[string]model.SourceTableMapping{"s.t": {Name: "d.t"}},
+		relationMessageMapping: model.RelationMessageMapping{1: {RelationID: 1, Columns: []*pglogrepl.RelationMessageColumn{
+			{Name: "id", DataType: 23, Flags: 1}, {Name: "big", DataType: 25},
+		}}},
+	}
+	update := func(oldType uint8, old *pglogrepl.TupleDataColumn) *model.UpdateRecord[model.PgItems] {
+		rec, err := processUpdateMessage(p, 0, &pglogrepl.UpdateMessage{
+			RelationID: 1, OldTupleType: oldType,
+			OldTuple: &pglogrepl.TupleData{Columns: []*pglogrepl.TupleDataColumn{{DataType: 't', Data: []byte("1")}, old}},
+			NewTuple: &pglogrepl.TupleData{Columns: []*pglogrepl.TupleDataColumn{{DataType: 't', Data: []byte("2")}, {DataType: 'u'}}},
+		}, pgProcessor{}, nil, map[string]struct{}{})
+		require.NoError(t, err)
+		return rec.(*model.UpdateRecord[model.PgItems])
+	}
+	k := update(pglogrepl.UpdateMessageTupleTypeKey, &pglogrepl.TupleDataColumn{DataType: 'n'})
+	require.Contains(t, k.UnchangedToastColumns, "big")
+	require.NotContains(t, k.NewItems.ColToVal, "big")
+	o := update(pglogrepl.UpdateMessageTupleTypeOld, &pglogrepl.TupleDataColumn{DataType: 't', Data: []byte("x")})
+	require.NotContains(t, o.UnchangedToastColumns, "big")
+	require.Equal(t, []byte("x"), o.NewItems.ColToVal["big"])
 }

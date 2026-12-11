@@ -24,6 +24,8 @@ import (
 	"golang.org/x/text/encoding"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/model"
+	"github.com/PeerDB-io/peerdb/flow/model/qvalue"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
@@ -267,7 +269,20 @@ func processVector(data []byte) []float32 {
 	return floats
 }
 
-func QValueFromMysqlFieldValue(qkind types.QValueKind, mytype byte, fv mysql.FieldValue) (types.QValue, error) {
+// shouldWrapNonObjectJSON reports whether the values of a JSON column are wrapped for the destination.
+// Other columns never wrap, so the gate is only consulted for that type.
+func shouldWrapNonObjectJSON(
+	name string, kind types.QValueKind, flags []string, version uint32, nativeJSONEnabled bool, columns []*protos.ColumnSetting,
+) bool {
+	if kind != types.QValueKindJSON {
+		return false
+	}
+	return qvalue.ShouldWrapNonObjectJSON(flags, version, nativeJSONEnabled, model.ExplicitDestinationType(columns, name))
+}
+
+func QValueFromMysqlFieldValue(
+	qkind types.QValueKind, mytype byte, fv mysql.FieldValue, wrapNonObjectJSON bool,
+) (types.QValue, error) {
 	switch fv.Type {
 	case mysql.FieldValueTypeNull:
 		return types.QValueNull(qkind), nil
@@ -350,8 +365,19 @@ func QValueFromMysqlFieldValue(qkind types.QValueKind, mytype byte, fv mysql.Fie
 		case types.QValueKindBytes:
 			return types.QValueBytes{Val: slices.Clone(v)}, nil
 		case types.QValueKindJSON:
-			// keep snapshot and cdc json representation consistent
-			return types.QValueJSON{Val: compactMySQLJSON(v)}, nil
+			var doc string
+			if mytype == mysql.MYSQL_TYPE_JSON {
+				// MySQL prints its JSON type with spaces while the binlog decodes it compact; compact
+				// here so snapshot and cdc agree
+				doc = compactMySQLJSON(v)
+			} else {
+				// a MariaDB JSON column is a LONGTEXT on the wire and both paths carry the text as written
+				doc = string(v)
+			}
+			if wrapNonObjectJSON {
+				doc = qvalue.WrapNonObjectJSON(doc)
+			}
+			return types.QValueJSON{Val: doc}, nil
 		case types.QValueKindUUID:
 			// snapshot reads via the text protocol, so MariaDB sends the canonical string
 			u, err := uuid.Parse(unsafeString)
@@ -436,7 +462,8 @@ func binaryColumnLength(mytype byte, meta uint16) int {
 func QValueFromMysqlRowEvent(
 	ev *replication.TableMapEvent, idx int,
 	enums []string, sets []string,
-	qkind types.QValueKind, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
+	qkind types.QValueKind, typmod int32, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
+	wrapNonObjectJSON bool,
 ) (types.QValue, error) {
 	mytype := ev.ColumnType[idx]
 
@@ -562,7 +589,13 @@ func QValueFromMysqlRowEvent(
 		}
 		return types.QValueFloat64{Val: val}, nil
 	case decimal.Decimal:
-		return types.QValueNumeric{Val: val}, nil
+		// Every stored column has a typmod (a DOUBLE gets (22,0)) and type changes aren't propagated, so only trust it
+		// for numeric columns. Schemas stored before MySQL recorded numeric precision have TypeModifier 0.
+		if qkind != types.QValueKindNumeric || typmod <= 0 {
+			return types.QValueNumeric{Val: val}, nil
+		}
+		precision, scale := common.ParseNumericTypmod(typmod)
+		return types.QValueNumeric{Val: val, Precision: precision, Scale: scale}, nil
 	case int:
 		// YEAR: https://dev.mysql.com/doc/refman/8.4/en/year.html
 		return types.QValueInt16{Val: int16(val)}, nil
@@ -589,8 +622,22 @@ func QValueFromMysqlRowEvent(
 			}
 			return types.QValueEnum{Val: s}, nil
 		case types.QValueKindJSON:
-			// MySQL always stores JSON internally as utf8mb4, so it never needs transcoding.
-			return types.QValueJSON{Val: string(val)}, nil
+			var doc string
+			if mytype == mysql.MYSQL_TYPE_JSON {
+				// MySQL always stores JSON internally as utf8mb4, so it never needs transcoding.
+				doc = string(val)
+			} else {
+				// a MariaDB JSON column is a LONGTEXT on the wire, in the column's own charset
+				decoded, err := decodeMySQLBytes(enc, val)
+				if err != nil {
+					return nil, err
+				}
+				doc = decoded
+			}
+			if wrapNonObjectJSON {
+				doc = qvalue.WrapNonObjectJSON(doc)
+			}
+			return types.QValueJSON{Val: doc}, nil
 		case types.QValueKindGeometry:
 			// Handle geometry data as binary (WKB format)
 			return processGeometryData(val)
@@ -616,6 +663,9 @@ func QValueFromMysqlRowEvent(
 			}
 			return types.QValueEnum{Val: s}, nil
 		case types.QValueKindJSON:
+			if wrapNonObjectJSON {
+				val = qvalue.WrapNonObjectJSON(val)
+			}
 			return types.QValueJSON{Val: val}, nil
 		case types.QValueKindArrayFloat32:
 			b := shared.UnsafeFastStringToReadOnlyBytes(val)
@@ -686,6 +736,10 @@ func QValueFromMysqlRowEvent(
 			}
 			tm, err := time.Parse("2006-01-02 15:04:05.999999", strings.ReplaceAll(val, "-00", "-01"))
 			if err != nil {
+				// A DATE value here means the source column changed from a datetime type to DATE.
+				if mytype == mysql.MYSQL_TYPE_DATE || mytype == mysql.MYSQL_TYPE_NEWDATE {
+					return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+				}
 				return nil, err
 			}
 			return types.QValueTimestamp{Val: tm.UTC()}, nil
@@ -768,6 +822,12 @@ func QValueFromMysqlRowEvent(
 		}
 	}
 
+	return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+}
+
+func newIncompatibleColumnTypeError(
+	ev *replication.TableMapEvent, idx int, mytype byte, val any, qkind types.QValueKind, logger log.Logger,
+) error {
 	schemaName := string(ev.Schema)
 	tableName := string(ev.Table)
 	columnName := "__peerdb_unknown_" + strconv.Itoa(idx)
@@ -779,5 +839,5 @@ func QValueFromMysqlRowEvent(
 	err := exceptions.NewMySQLIncompatibleColumnTypeError(
 		fmt.Sprintf("%s.%s", schemaName, tableName), columnName, mytype, fmt.Sprintf("%T", val), qkindStr)
 	logger.Warn(err.Error())
-	return nil, err
+	return err
 }

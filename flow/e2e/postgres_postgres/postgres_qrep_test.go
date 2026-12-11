@@ -465,7 +465,8 @@ func (s PeerFlowE2ETestSuitePG) TestQRepPause() {
 	e2e.EnvWaitFor(s.t, env, time.Minute, "unpausing", func() bool {
 		response, err := env.Query(s.t.Context(), shared.QRepFlowStateQuery)
 		if err != nil {
-			s.t.Fatal(err)
+			s.t.Log(err)
+			return false
 		}
 		var state *protos.QRepFlowState
 		if err := response.Get(&state); err != nil {
@@ -529,7 +530,8 @@ func (s PeerFlowE2ETestSuitePG) TestXminPause() {
 	e2e.EnvWaitFor(s.t, env, time.Minute, "unpausing", func() bool {
 		response, err := env.Query(s.t.Context(), shared.QRepFlowStateQuery)
 		if err != nil {
-			s.t.Fatal(err)
+			s.t.Log(err)
+			return false
 		}
 		var state *protos.QRepFlowState
 		if err := response.Get(&state); err != nil {

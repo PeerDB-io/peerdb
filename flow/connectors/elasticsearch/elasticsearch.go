@@ -100,7 +100,7 @@ func (esc *ElasticsearchConnector) CreateRawTable(ctx context.Context,
 
 // we handle schema changes by not handling them since no mapping is being enforced right now
 func (esc *ElasticsearchConnector) ReplayTableSchemaDeltas(ctx context.Context, env map[string]string,
-	flowJobName string, _ []*protos.TableMapping, schemaDeltas []*protos.TableSchemaDelta, _ []string,
+	flowJobName string, _ []*protos.TableMapping, schemaDeltas []*protos.TableSchemaDelta, _ []string, _ uint32, _ protos.DBType,
 ) error {
 	return nil
 }
@@ -109,10 +109,12 @@ func recordItemsProcessor(items model.RecordItems) ([]byte, error) {
 	qRecordJsonMap := make(map[string]any)
 
 	for key, val := range items.ColToVal {
-		if r, ok := val.(types.QValueJSON); ok { // JSON is stored as a string, fix that
-			qRecordJsonMap[key] = json.RawMessage(
-				shared.UnsafeFastStringToReadOnlyBytes(r.Val))
-		} else {
+		switch r := val.(type) { // JSON is stored as a string, fix that
+		case types.QValueJSON:
+			qRecordJsonMap[key] = json.RawMessage(shared.UnsafeFastStringToReadOnlyBytes(r.Val))
+		case types.QValueArrayJSON:
+			qRecordJsonMap[key] = json.RawMessage(shared.UnsafeFastStringToReadOnlyBytes(r.Val))
+		default:
 			qRecordJsonMap[key] = val.Value()
 		}
 	}
@@ -296,7 +298,7 @@ func (esc *ElasticsearchConnector) SyncRecords(ctx context.Context,
 	}
 
 	lastCheckpoint := req.Records.GetLastCheckpoint()
-	if err := esc.FinishBatch(ctx, req.FlowJobName, req.SyncBatchID, lastCheckpoint); err != nil {
+	if err := esc.FinishBatch(ctx, req.FlowJobName, req.SyncBatchID, lastCheckpoint, req.Records.SchemaDeltas); err != nil {
 		return nil, err
 	}
 

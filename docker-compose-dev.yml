@@ -4,7 +4,6 @@ name: peerdb-quickstart-dev
 # Overridable using environment variables for flexibility when using multiple tilt environments
 x-ports:
   - &peerdb-catalog-port      ${PEERDB_CATALOG_PORT:-9901}:5432
-  - &peerdb-nexus-port        ${PEERDB_NEXUS_PORT:-9900}:9900
   - &peerdb-switchboard-port  ${PEERDB_SWITCHBOARD_PORT:-5732}:5732
   - &peerdb-ui-port           ${PEERBD_UI_PORT:-3030}:3000
   - &temporal-port            ${TEMPORAL_PORT:-7233}:7233
@@ -73,7 +72,7 @@ x-flow-worker-env: &flow-worker-env
 services:
   catalog:
     container_name: catalog
-    image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     command: -c config_file=/etc/postgresql.conf
     ports:
       - *peerdb-catalog-port
@@ -144,7 +143,7 @@ services:
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_CORS_ORIGINS=http://localhost:3030
       - TEMPORAL_CSRF_COOKIE_INSECURE=true
-    image: temporalio/ui:2.54.1@sha256:ff0943fe532b8e33c46cd28b29e81e0ce0b6f55b9ee50a38ef1b437cc4de3fa5
+    image: temporalio/ui:2.58.1@sha256:ac3c13eddb4547d830991bb5eee93a5d97140134522b7297fdb2be1fe25ef925
     ports:
       - *temporal-ui-port
 
@@ -235,29 +234,6 @@ services:
         condition: service_completed_successfully
       temporal-admin-tools:
         condition: service_healthy
-
-  peerdb:
-    container_name: peerdb-server
-    stop_signal: SIGINT
-    image: peerdb
-    build:
-      context: .
-      dockerfile: stacks/peerdb-server.Dockerfile
-      args:
-        BUILD_MODE: "debug"
-        CARGO_FLAGS: "--no-default-features --features mysql"
-    environment:
-      <<: *catalog-config
-      PEERDB_PASSWORD: peerdb
-      PEERDB_FLOW_SERVER_ADDRESS: grpc://flow_api:8112
-      PEERDB_MIGRATIONS_DISABLED: true
-      RUST_LOG: info
-      RUST_BACKTRACE: 1
-    ports:
-      - *peerdb-nexus-port
-    depends_on:
-      flow-migrate:
-        condition: service_completed_successfully
 
   peerdb-ui:
     container_name: peerdb-ui

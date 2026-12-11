@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/robfig/cron/v3"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.temporal.io/sdk/log"
@@ -19,7 +20,6 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/otel_metrics"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
-	"github.com/PeerDB-io/peerdb/flow/shared/concurrency"
 )
 
 // syncFlowQueryCDC replaces pullAndSync/normalizeLoop for the query-based CDC
@@ -42,7 +42,7 @@ func (a *FlowableActivity) syncFlowQueryCDC(
 	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(logger, a.CatalogPool)
 
 	var totalRecordsSynced atomic.Int64
-	shutdown := common.HeartbeatRoutine(ctx, func() string {
+	shutdown := common.HeartbeatRoutineEvery(ctx, syncFlowHeartbeatInterval, func() string {
 		return fmt.Sprintf("query-based CDC: %d tables, totalRecordsSynced:%d",
 			len(options.TableMappings), totalRecordsSynced.Load())
 	})
@@ -60,6 +60,11 @@ func (a *FlowableActivity) syncFlowQueryCDC(
 	queryCDCSafetyLag, queryCDCMaxQueryWindow, err := queryCDCPollDurations(ctx, config)
 	if err != nil {
 		return err
+	}
+
+	syncSchedule, err := queryCDCSyncSchedule(config)
+	if err != nil {
+		return a.Alerter.LogFlowError(ctx, flowName, err)
 	}
 
 	pullSyncParallelism, err := queryCDCPullSyncParallelism(ctx, config)
@@ -90,9 +95,14 @@ func (a *FlowableActivity) syncFlowQueryCDC(
 		return a.Alerter.LogFlowError(ctx, flowName, err)
 	}
 	// Same approximation pullAndSyncCore uses: normBufferHours worth of
-	// idleTimeout-cadence polls, at least 2 so a table's own sync can run
+	// poll-cadence polls, at least 2 so a table's own sync can run
 	// ahead of its own normalize by a couple of batches under steady state.
-	normBufferSize := normBufferHours * 3600 / int64(idleTimeout.Seconds())
+	pollCadence := idleTimeout
+	if syncSchedule != nil {
+		firstFire := syncSchedule.Next(time.Now())
+		pollCadence = syncSchedule.Next(firstFire).Sub(firstFire)
+	}
+	normBufferSize := normBufferHours * 3600 / int64(pollCadence.Seconds())
 	normBufferSize = max(normBufferSize, 2)
 
 	sourceTables := make([]string, 0, len(options.TableMappings))
@@ -109,19 +119,28 @@ func (a *FlowableActivity) syncFlowQueryCDC(
 		return err
 	}
 
-	group, groupCtx := errgroup.WithContext(ctx)
-	for _, tableMapping := range options.TableMappings {
-		normRequests := concurrency.NewLastChan()
-		normResponses := concurrency.NewLastChan()
+	// Load all saved batch IDs before starting any workers. If a read fails,
+	// we can return without leaving workers running for earlier tables.
+	progressByTable := make([]*syncNormalizeProgress, len(options.TableMappings))
+	for i, tableMapping := range options.TableMappings {
+		state, err := pgMetadata.GetQueryCDCReplicationState(ctx, flowName, tableMapping.SourceTableIdentifier)
+		if err != nil {
+			return a.Alerter.LogFlowError(ctx, flowName, err)
+		}
+		progressByTable[i] = newSyncNormalizeProgress(state.SyncedBatchID, state.NormalizedBatchID)
+	}
 
+	group, groupCtx := errgroup.WithContext(ctx)
+	for i, tableMapping := range options.TableMappings {
+		progress := progressByTable[i]
 		group.Go(func() error {
 			return a.queryCDCNormalizeLoop(groupCtx, config, tableMapping, tableNameSchemaMapping,
-				normSem, normRequests, normResponses)
+				normSem, progress)
 		})
 		group.Go(func() error {
 			return a.queryCDCPullSyncLoop(groupCtx, config, srcConn, pgMetadata, tableMapping, tableNameSchemaMapping,
-				channelBufferSize, idleTimeout, queryCDCSafetyLag, queryCDCMaxQueryWindow, normBufferSize,
-				pullSyncSem, &totalRecordsSynced, normRequests, normResponses)
+				channelBufferSize, idleTimeout, syncSchedule, queryCDCSafetyLag, queryCDCMaxQueryWindow, normBufferSize,
+				pullSyncSem, &totalRecordsSynced, progress)
 		})
 	}
 
@@ -165,6 +184,20 @@ func queryCDCPullSyncParallelism(ctx context.Context, config *protos.FlowConnect
 	return pullSyncParallelism, nil
 }
 
+// queryCDCSyncSchedule returns the cron schedule polls should follow, or nil
+// when the mirror polls on a fixed sync interval instead.
+func queryCDCSyncSchedule(config *protos.FlowConnectionConfigsCore) (cron.Schedule, error) {
+	expr := config.GetBigqueryCdcConfig().GetQueryCdc().GetSyncCron()
+	if expr == "" {
+		return nil, nil
+	}
+	schedule, err := common.ParseSyncCron(expr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid query-based CDC sync cron %q: %w", expr, err)
+	}
+	return schedule, nil
+}
+
 func queryCDCPollDurations(
 	ctx context.Context,
 	config *protos.FlowConnectionConfigsCore,
@@ -203,12 +236,20 @@ func queryCDCPollWindow(
 	return end, end.After(checkpoint)
 }
 
+// queryCDCCatchingUp reports whether a successful poll advanced the checkpoint
+// but left it behind the safe end that was in effect when the poll started
+func queryCDCCatchingUp(start, end, nextCursor, safeEnd time.Time) bool {
+	return end.Before(safeEnd) && nextCursor.After(start) && nextCursor.Before(safeEnd)
+}
+
 // queryCDCPollWait mirrors bigquery/cdc.go's checkpoint.nextPollWait,
 // generalized to the activity level: a table is due once syncInterval has
-// passed since its last successful poll started. LastSyncedAt distinguishes a
+// passed since its last successful poll started, or, when a cron schedule is
+// set, once the schedule has fired since then. LastSyncedAt distinguishes a
 // completed attempt from a newer failed or interrupted one, which is due now.
 func queryCDCPollWait(
-	lastAttemptAt time.Time, lastSyncedAt time.Time, now time.Time, syncInterval time.Duration,
+	lastAttemptAt time.Time, lastSyncedAt time.Time, now time.Time,
+	syncInterval time.Duration, schedule cron.Schedule,
 ) time.Duration {
 	if lastAttemptAt.IsZero() || lastSyncedAt.IsZero() {
 		return 0
@@ -221,6 +262,11 @@ func queryCDCPollWait(
 	// success case, lastAttemptAt <= lastSyncedAt
 	// so the next poll is at lastAttemptAt + syncInterval
 	nextPollAt := lastAttemptAt.Add(syncInterval)
+	if schedule != nil {
+		// the first fire after the last attempt started: fires missed since then
+		// coalesce into a single immediate poll
+		nextPollAt = schedule.Next(lastAttemptAt)
+	}
 	if !nextPollAt.After(now) {
 		return 0
 	}
@@ -297,13 +343,13 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 	tableNameSchemaMapping map[string]*protos.TableSchema,
 	channelBufferSize int,
 	syncInterval time.Duration,
+	syncSchedule cron.Schedule,
 	queryCDCSafetyLag time.Duration,
 	queryCDCMaxQueryWindow time.Duration,
 	normBufferSize int64,
 	pullSyncSem chan struct{},
 	totalRecordsSynced *atomic.Int64,
-	normRequests *concurrency.LastChan,
-	normResponses *concurrency.LastChan,
+	progress *syncNormalizeProgress,
 ) error {
 	flowName := config.FlowJobName
 	sourceTable := tableMapping.SourceTableIdentifier
@@ -311,34 +357,37 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 	sourceTableMapping := model.NewSourceTableMapping(destTable, tableMapping.Exclude)
 	logger := log.With(internal.LoggerFromCtx(ctx), slog.String("table", sourceTable))
 
+	// A cron schedule has no fixed interval to cap the retry backoff with.
+	retryCadence := syncInterval
+	if syncSchedule != nil {
+		retryCadence = queryCDCRetryMaxWait
+	}
+
 	wasLagging := false
 	var retryWait time.Duration
+	// Set when the last poll advanced the checkpoint but it still trails the safe
+	// end (e.g. queryCDCMaxQueryWindow cut the poll short). Under a cron schedule,
+	// waiting for the next fire would leave the checkpoint lagging for good, so
+	// keep polling until caught up.
+	catchingUp := false
 	for ctx.Err() == nil {
-		// captured before the state read so a concurrent normalize commit can't land in the
-		// gap between reading a stale state and waiting, which would wait on a channel that
-		// already fired (or never will) and stall this table's replication forever
-		normWaitCh := normResponses.Wait()
+		if progress.SyncedBatchID()-progress.NormalizedBatchID() >= normBufferSize {
+			logger.Warn("query-based CDC table waiting on its own normalize backpressure",
+				slog.Int64("syncedBatchID", progress.SyncedBatchID()),
+				slog.Int64("normalizedBatchID", progress.NormalizedBatchID()), slog.Int64("normBufferSize", normBufferSize))
+		}
+		if err := progress.WaitForNormalizeCatchup(ctx, normBufferSize); err != nil {
+			return err
+		}
 		state, err := pgMetadata.GetQueryCDCReplicationState(ctx, flowName, sourceTable)
 		if err != nil {
 			return a.Alerter.LogFlowError(ctx, flowName, err)
 		}
 
-		if state.SyncedBatchID-state.NormalizedBatchID >= normBufferSize {
-			logger.Warn("query-based CDC table waiting on its own normalize backpressure",
-				slog.Int64("syncedBatchID", state.SyncedBatchID),
-				slog.Int64("normalizedBatchID", state.NormalizedBatchID), slog.Int64("normBufferSize", normBufferSize))
-			select {
-			case <-normWaitCh:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			continue
-		}
-
 		if wait := queryCDCPollWait(
-			state.LastAttemptAt, state.LastSyncedAt, time.Now(), syncInterval,
-		); wait > 0 {
-			logger.Info("[cdc] waiting before next poll", slog.Duration("wait", wait))
+			state.LastAttemptAt, state.LastSyncedAt, time.Now(), syncInterval, syncSchedule,
+		); wait > 0 && !catchingUp {
+			logger.Info("[cdc] waiting before next poll", slog.String("wait", wait.String()))
 			if err := waitOrDone(ctx, wait); err != nil {
 				return err
 			}
@@ -350,6 +399,9 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 		var pullResult model.PullTableRecordsResult
 		var rowCounts *model.RecordTypeCounts
 		pollSkipped := false
+		// start, requested end and safe end of this poll, compared with the cursor the
+		// connector returns: it may advance past the requested end when nothing was found there
+		var pollStart, pollEnd, pollSafeEnd time.Time
 		var safetyLagWait time.Duration
 		pollErr, fatalErr := func() (error, error) {
 			// bounded parallelism: only pull+sync for up to parallelism tables at once
@@ -377,6 +429,8 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 				safetyLagWait = start.Sub(safeEnd)
 				return nil, nil
 			}
+
+			pollStart, pollEnd, pollSafeEnd = start, end, safeEnd
 
 			logger.Info("[cdc] starting poll")
 			if err := pgMetadata.RecordQueryCDCAttempt(ctx, flowName, sourceTable, time.Now()); err != nil {
@@ -408,7 +462,9 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 			hasRecords := !stream.WaitAndCheckEmpty()
 			if hasRecords {
 				pollGroup.Go(func() error {
-					dstConn, dstClose, syncErr := connectors.GetByNameAs[connectors.QueryCDCSyncConnector](
+					// staging doesn't need the destination server, so a destination
+					// outage doesn't abort the source pull
+					dstConn, dstClose, syncErr := connectors.GetQueryCDCStagingByName(
 						pollCtx, config.Env, a.CatalogPool, config.DestinationName)
 					if syncErr != nil {
 						return fmt.Errorf("failed to get destination connector: %w", syncErr)
@@ -423,8 +479,6 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 						TableSchema:       tableNameSchemaMapping[destTable],
 						Records:           stream.GetRecords(),
 						Version:           config.Version,
-						Flags:             config.Flags,
-						SchemaDeltas:      stream.SchemaDeltas,
 						BatchID:           nextBatchID,
 						SoftDeleteColName: config.SoftDeleteColName,
 					})
@@ -444,7 +498,7 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 			return a.Alerter.LogFlowError(ctx, flowName, fatalErr)
 		}
 		if pollSkipped {
-			logger.Info("[cdc] waiting for checkpoint to clear safety lag", slog.Duration("wait", safetyLagWait))
+			logger.Info("[cdc] waiting for checkpoint to clear safety lag", slog.String("wait", safetyLagWait.String()))
 			if err := waitOrDone(ctx, safetyLagWait); err != nil {
 				return err
 			}
@@ -461,8 +515,8 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 					sourceTable, pollErr))
 				wasLagging = true
 			}
-			retryWait = queryCDCRetryWait(retryWait, syncInterval)
-			logger.Info("[cdc] waiting before retrying failed poll", slog.Duration("wait", retryWait))
+			retryWait = queryCDCRetryWait(retryWait, retryCadence)
+			logger.Info("[cdc] waiting before retrying failed poll", slog.String("wait", retryWait.String()))
 			if err := waitOrDone(ctx, retryWait); err != nil {
 				return err
 			}
@@ -470,12 +524,11 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 		}
 		wasLagging = false
 		retryWait = 0
-
-		if len(stream.SchemaDeltas) > 0 {
-			if err := a.applySchemaDeltas(ctx, config, stream.SchemaDeltas); err != nil {
-				return a.Alerter.LogFlowError(ctx, flowName, err)
-			}
+		nextCursor, err := model.DecodeQueryCDCCursor(pullResult.NextCursor)
+		if err != nil {
+			return a.Alerter.LogFlowError(ctx, flowName, err)
 		}
+		catchingUp = syncSchedule != nil && queryCDCCatchingUp(pollStart, pollEnd, nextCursor, pollSafeEnd)
 
 		var numSynced int64
 		if rowCounts != nil {
@@ -494,7 +547,7 @@ func (a *FlowableActivity) queryCDCPullSyncLoop(
 		if numSynced > 0 {
 			totalRecordsSynced.Add(numSynced)
 			a.recordSyncMetrics(ctx, destTable, rowCounts, pullResult.BytesProcessed, newBatchID)
-			normRequests.Update(newBatchID)
+			progress.RecordSyncedBatch(newBatchID)
 		}
 	}
 	return ctx.Err()
@@ -548,79 +601,26 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 	tableMapping *protos.TableMapping,
 	tableNameSchemaMapping map[string]*protos.TableSchema,
 	normSem chan struct{},
-	normRequests *concurrency.LastChan,
-	normResponses *concurrency.LastChan,
+	progress *syncNormalizeProgress,
 ) error {
 	flowName := config.FlowJobName
 	sourceTable := tableMapping.SourceTableIdentifier
 	destTable := tableMapping.DestinationTableIdentifier
 	logger := log.With(internal.LoggerFromCtx(ctx), slog.String("table", sourceTable))
 	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(logger, a.CatalogPool)
-	metricsOptions := metric.WithAttributeSet(attribute.NewSet(
-		attribute.String(otel_metrics.DestinationTableNameKey, destTable),
-	))
-
-	state, err := pgMetadata.GetQueryCDCReplicationState(ctx, flowName, sourceTable)
-	if err != nil {
-		return a.Alerter.LogFlowError(ctx, flowName, err)
-	}
-	normResponses.Update(state.NormalizedBatchID)
-	if state.SyncedBatchID > state.NormalizedBatchID {
-		// Resume any batches synced but not normalized before a prior activity attempt stopped.
-		normRequests.Update(state.SyncedBatchID)
-	}
 
 	wasLagging := false
 	retryInterval := time.Minute
 	for {
-		reqBatchID := normRequests.Load()
-		lastNormalized := normResponses.Load()
-		if reqBatchID <= lastNormalized {
-			logger.Info("[cdc] waiting for next normalize request", slog.Int64("lastNormalizedBatchID", lastNormalized))
-			ch := normRequests.Wait()
-			if ch == nil {
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-ch:
-				continue
-			}
+		targetBatchID, err := progress.WaitForUnnormalizedBatch(ctx)
+		if err != nil {
+			return err
 		}
+		lastNormalized := progress.NormalizedBatchID()
 
-		// bounded parallelism: only normalize into the destination for up to
-		// normParallelism tables at once.
 		startBatchID := lastNormalized + 1
-		normCounts, normErr, fatalErr := func() (*model.RecordTypeCounts, error, error) {
-			release, err := acquire(ctx, normSem, logger, "normalize")
-			if err != nil {
-				return nil, err, nil
-			}
-			defer release()
-
-			dstConn, dstClose, err := connectors.GetByNameAs[connectors.QueryCDCSyncConnector](ctx, config.Env,
-				a.CatalogPool, config.DestinationName)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to get destination connector: %w", err)
-			}
-			defer dstClose(ctx)
-
-			logger.Info("[cdc] starting normalize",
-				slog.Int64("startBatchID", startBatchID), slog.Int64("endBatchID", reqBatchID))
-			normCounts, err := dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
-				Env:               config.Env,
-				FlowJobName:       flowName,
-				TableMapping:      tableMapping,
-				TableSchema:       tableNameSchemaMapping[destTable],
-				Version:           config.Version,
-				Flags:             config.Flags,
-				StartBatchID:      startBatchID,
-				EndBatchID:        reqBatchID,
-				SoftDeleteColName: config.SoftDeleteColName,
-			})
-			return normCounts, err, nil
-		}()
+		normCounts, normErr, fatalErr := a.normalizeQueryCDCBatches(
+			ctx, logger, config, tableMapping, tableNameSchemaMapping, normSem, startBatchID, targetBatchID)
 		if fatalErr != nil {
 			return a.Alerter.LogFlowError(ctx, flowName, fatalErr)
 		}
@@ -645,16 +645,130 @@ func (a *FlowableActivity) queryCDCNormalizeLoop(
 		wasLagging = false
 		retryInterval = time.Minute
 
-		if err := pgMetadata.RecordQueryCDCNormalize(ctx, flowName, sourceTable, reqBatchID, normCounts, time.Now()); err != nil {
+		if err := pgMetadata.RecordQueryCDCNormalize(ctx, flowName, sourceTable, targetBatchID, normCounts, time.Now()); err != nil {
 			return a.Alerter.LogFlowError(ctx, flowName, err)
 		}
-		normResponses.Update(reqBatchID)
-		a.OtelManager.Metrics.LastNormalizedBatchIdGauge.Record(ctx, reqBatchID, metricsOptions)
-		numReplicated := normCounts.InsertCount.Load() + normCounts.UpdateCount.Load() + normCounts.DeleteCount.Load()
-		if numReplicated > 0 {
-			a.Alerter.LogFlowInfo(ctx, flowName,
-				fmt.Sprintf("replicated %d rows to destination for table %s", numReplicated, destTable))
-		}
-		logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", reqBatchID))
+		progress.RecordNormalizedBatch(targetBatchID)
+		a.reportQueryCDCNormalized(ctx, logger, flowName, destTable, targetBatchID, normCounts)
 	}
+}
+
+// normalizeQueryCDCBatches inserts one table's staged batches startBatchID..endBatchID into its
+// destination table. The first error is a failed normalize the caller may retry; the second means
+// the destination connector could not be created.
+func (a *FlowableActivity) normalizeQueryCDCBatches(
+	ctx context.Context,
+	logger log.Logger,
+	config *protos.FlowConnectionConfigsCore,
+	tableMapping *protos.TableMapping,
+	tableNameSchemaMapping map[string]*protos.TableSchema,
+	normalizationSemaphore chan struct{},
+	startBatchID int64,
+	endBatchID int64,
+) (*model.RecordTypeCounts, error, error) {
+	// bounded parallelism: only normalize into the destination for up to
+	// normParallelism tables at once.
+	release, err := acquire(ctx, normalizationSemaphore, logger, "normalize")
+	if err != nil {
+		return nil, err, nil
+	}
+	defer release()
+
+	dstConn, dstClose, err := connectors.GetByNameAs[connectors.QueryCDCNormalizeConnector](ctx, config.Env,
+		a.CatalogPool, config.DestinationName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get destination connector: %w", err)
+	}
+	defer dstClose(ctx)
+
+	logger.Info("[cdc] starting normalize",
+		slog.Int64("startBatchID", startBatchID), slog.Int64("endBatchID", endBatchID))
+	normCounts, err := dstConn.NormalizeQueryCDC(ctx, &model.NormalizeQueryCDCRequest{
+		Env:               config.Env,
+		FlowJobName:       config.FlowJobName,
+		TableMapping:      tableMapping,
+		TableSchema:       tableNameSchemaMapping[tableMapping.DestinationTableIdentifier],
+		Version:           config.Version,
+		Flags:             config.Flags,
+		StartBatchID:      startBatchID,
+		EndBatchID:        endBatchID,
+		SoftDeleteColName: config.SoftDeleteColName,
+	})
+	return normCounts, err, nil
+}
+
+// reportQueryCDCNormalized records the metric and logs for a table whose batches up through
+// normalizedBatchID were just normalized.
+func (a *FlowableActivity) reportQueryCDCNormalized(
+	ctx context.Context,
+	logger log.Logger,
+	flowName string,
+	destTable string,
+	normalizedBatchID int64,
+	normCounts *model.RecordTypeCounts,
+) {
+	a.OtelManager.Metrics.LastNormalizedBatchIdGauge.Record(ctx, normalizedBatchID, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String(otel_metrics.DestinationTableNameKey, destTable),
+	)))
+	numReplicated := normCounts.InsertCount.Load() + normCounts.UpdateCount.Load() + normCounts.DeleteCount.Load()
+	if numReplicated > 0 {
+		a.Alerter.LogFlowInfo(ctx, flowName,
+			fmt.Sprintf("replicated %d rows to destination for table %s", numReplicated, destTable))
+	}
+	logger.Info("[cdc] normalize done", slog.Int64("normalizedBatchID", normalizedBatchID))
+}
+
+// drainQueryCDC is DrainActivity for the query-based CDC path, where every table keeps its own
+// synced and normalized batch IDs. It normalizes each table's pending batches, with the same
+// parallelism limit as queryCDCNormalizeLoop. It runs only after SyncFlow has stopped, so the
+// tables' synced batch IDs are stable.
+func (a *FlowableActivity) drainQueryCDC(ctx context.Context, config *protos.FlowConnectionConfigsCore) error {
+	flowName := config.FlowJobName
+	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(internal.LoggerFromCtx(ctx), a.CatalogPool)
+
+	normParallelism, err := internal.PeerDBQueryCDCNormalizeParallelism(ctx, config.Env)
+	if err != nil {
+		return fmt.Errorf("failed to get CDC table normalize parallelism: %w", err)
+	}
+	var normSemaphore chan struct{}
+	if normParallelism > 0 {
+		normSemaphore = make(chan struct{}, normParallelism)
+	}
+
+	tableNameSchemaMapping, err := a.getTableNameSchemaMapping(ctx, flowName)
+	if err != nil {
+		return fmt.Errorf("failed to get table name schema mapping: %w", err)
+	}
+
+	pendingByTable, err := pgMetadata.GetQueryCDCPendingBatches(ctx, flowName)
+	if err != nil {
+		return err
+	}
+
+	group, groupCtx := errgroup.WithContext(ctx)
+	for _, tableMapping := range config.TableMappings {
+		sourceTable := tableMapping.SourceTableIdentifier
+		pending, ok := pendingByTable[sourceTable]
+		if !ok {
+			continue
+		}
+		group.Go(func() error {
+			logger := log.With(internal.LoggerFromCtx(groupCtx), slog.String("table", sourceTable))
+			endBatchID := pending.EndBatchID
+			normCounts, normErr, fatalErr := a.normalizeQueryCDCBatches(
+				groupCtx, logger, config, tableMapping, tableNameSchemaMapping, normSemaphore, pending.StartBatchID, endBatchID)
+			if fatalErr != nil {
+				return fatalErr
+			}
+			if normErr != nil {
+				return fmt.Errorf("failed to drain table %s: %w", sourceTable, normErr)
+			}
+			if err := pgMetadata.RecordQueryCDCNormalize(groupCtx, flowName, sourceTable, endBatchID, normCounts, time.Now()); err != nil {
+				return err
+			}
+			a.reportQueryCDCNormalized(groupCtx, logger, flowName, tableMapping.DestinationTableIdentifier, endBatchID, normCounts)
+			return nil
+		})
+	}
+	return group.Wait()
 }

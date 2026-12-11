@@ -45,6 +45,20 @@ const (
 	// inserting into ClickHouse. Otherwise inference is indeterministic depending on initial
 	// input data, and can silently corrupts out-of-range values (e,g, pre-1970 date becomes 1970-01-01).
 	InternalVersion_AlwaysUseDateTime64Inference
+	// Postgres/MySQL: wrap non-object JSON values (scalars, arrays, JSON null) as {"_value": ...} when
+	// PEERDB_CLICKHOUSE_ENABLE_JSON is on, since ClickHouse JSON only accepts objects at the top level
+	InternalVersion_WrapNonObjectJSON
+	// Postgres: the elements of json[]/jsonb[] values going into a ClickHouse Array(JSON) or Array(Nullable(JSON))
+	// column (an explicit destination type) are wrapped like json values, as the JSON type only takes objects
+	InternalVersion_WrapJSONArrayElements
+	// MariaDB: type a LONGTEXT column that carries a json_valid check as JSON, which is how MariaDB
+	// stores a column declared JSON; older mirrors keep typing it as a string
+	InternalVersion_MariaDBJSONColumns
+	// Postgres: json[]/jsonb[] land in Array(JSON) instead of String with PEERDB_CLICKHOUSE_ENABLE_JSON
+	InternalVersion_JSONArrayAsArrayJSON
+	// Postgres to Postgres (PG type system): TRUNCATE on the source truncates the destination tables;
+	// older mirrors ignore it, as before
+	InternalVersion_PostgresTruncate
 
 	TotalNumberOfInternalVersions
 	InternalVersion_Latest = TotalNumberOfInternalVersions - 1
@@ -67,6 +81,7 @@ const (
 
 	// Queries
 	CDCFlowStateQuery  = "q-cdc-flow-state"
+	CDCFlowConfigQuery = "q-cdc-flow-config"
 	QRepFlowStateQuery = "q-qrep-flow-state"
 )
 
@@ -104,4 +119,7 @@ func Val[T any](p *T) T {
 // Flag constants for flow config Flags mapping
 const (
 	Flag_ClickHouseTime64Enabled = "clickhouse_time64_enabled"
+	// the destination is a ClickHouse that has the native JSON type (>= 25.3), so JSON columns can land in it,
+	// through PEERDB_CLICKHOUSE_ENABLE_JSON or an explicit JSON destination type; decided once at mirror creation
+	Flag_ClickHouseJSONSupported = "clickhouse_json_supported"
 )

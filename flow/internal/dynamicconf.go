@@ -140,7 +140,7 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 	{
 		Name:             "PEERDB_AVRO_NULLABLE_LAX",
 		Description:      "Make all columns nullable in initial load Avro schema (disables strict nullable checking)",
-		DefaultValue:     "false",
+		DefaultValue:     "true",
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
 		TargetForSetting: protos.DynconfTarget_ALL,
@@ -337,6 +337,15 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
+		Name: "PEERDB_GROUP_NORMALIZE_RAW_INSERT_PARALLELISM",
+		Description: "Number of staged batch files loaded into the ClickHouse raw table by a single INSERT during normalize. " +
+			"Each file is read by its own stream, so values above 1 parallelize reading and decoding Avro",
+		DefaultValue:     "1",
+		ValueType:        protos.DynconfValueType_INT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
+	},
+	{
 		Name: "PEERDB_CLICKHOUSE_PARALLEL_VIEW_PROCESSING",
 		Description: "Enables parallel_view_processing setting on clickhouse, pushing to attached materialized views " +
 			"concurrently during inserts",
@@ -373,8 +382,11 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
-		Name:             "PEERDB_CLICKHOUSE_ENABLE_JSON",
-		Description:      "Map JSON datatype from source to JSON in ClickHouse instead of String",
+		Name: "PEERDB_CLICKHOUSE_ENABLE_JSON",
+		Description: "Map JSON datatype from source to JSON in ClickHouse instead of String. Postgres/MySQL values that " +
+			"are not objects (scalars, arrays) are wrapped as {\"_value\": ...}, since ClickHouse JSON only accepts " +
+			"objects at the top level; a JSON null lands as {} because ClickHouse JSON drops null paths. Postgres " +
+			"json[]/jsonb[] become Array(JSON), Array(Nullable(JSON)) with PEERDB_NULLABLE, with elements wrapped the same way",
 		DefaultValue:     "false",
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
@@ -446,6 +458,14 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
+		Name:             "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS",
+		Description:      "Fail the initial load when no partition completed for this many hours, 0 disables the check",
+		DefaultValue:     "72",
+		ValueType:        protos.DynconfValueType_UINT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
 		Name:             "PEERDB_SKIP_SNAPSHOT_EXPORT",
 		Description:      "This avoids initial load failing due to connectivity drops, but risks data consistency unless precautions are taken",
 		DefaultValue:     "false",
@@ -461,6 +481,16 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
 		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
+		Name: "PEERDB_POSTGRES_SOURCE_SCHEMA_FROM_INHERITANCE_CHILD",
+		Description: "Experimental. Effective only with PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN and " +
+			"PEERDB_POSTGRES_CDC_HANDLE_INHERITANCE_FOR_NON_PARTITIONED_TABLES enabled, rows of " +
+			"inheritance child tables propagate their own table's schema instead of the root table's. ",
+		DefaultValue:     "false",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
+		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
 		Name:             "PEERDB_ORIGIN_METADATA_AS_DESTINATION_COLUMN",
@@ -588,10 +618,28 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_ALL,
 	},
 	{
+		Name: "PEERDB_MONGODB_SAMPLED_OBJECTID_PARTITIONING",
+		Description: "Controls whether MongoDB ObjectID _id snapshot partitions use sampled boundaries instead of " +
+			"an even split of the min-max _id range",
+		DefaultValue:     "true",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
 		Name: "PEERDB_POSTGRES_RAW_BATCH_CLEANUP_THRESHOLD",
 		Description: "Number of normalized batches to retain in raw table. After normalize, batches older " +
 			"than normalize_batch_id minus this value are deleted. 0 disables cleanup",
 		DefaultValue:     "0",
+		ValueType:        protos.DynconfValueType_INT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_POSTGRES,
+	},
+	{
+		Name: "PEERDB_POSTGRES_NORMALIZE_PARALLELISM",
+		Description: "How many destination tables of a CDC batch are normalized at once, each on its own connection. " +
+			"Above 1, tables commit separately and the batch counts as normalized once all have. 1 applies a batch in one transaction",
+		DefaultValue:     "1",
 		ValueType:        protos.DynconfValueType_INT,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
 		TargetForSetting: protos.DynconfTarget_POSTGRES,
@@ -605,12 +653,31 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_ALL,
 	},
 	{
+		Name: "PEERDB_MONGODB_CLIENT_SIDE_UPDATE_LOOKUP",
+		Description: "If true, PeerDB fetches update documents in bounded parallel batches outside the change stream. " +
+			"The exception is if the collections already have changeStreamPreAndPostImages enabled, then it will use the " +
+			"post-image supplied in the change stream event, only missing documents are queried.",
+		DefaultValue:     "false",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_AFTER_RESUME,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
+		Name: "PEERDB_MONGODB_LOG_COMMANDS",
+		Description: "Log metadata for each MongoDB command sent during CDC, for debugging in production. " +
+			"This setting increases log volume significantly and can overload the logging pipeline. Disable it when debugging is complete.",
+		DefaultValue:     "false",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_AFTER_RESUME,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
 		Name: "PEERDB_POSTGRES_FAST_PROCESS_JSON_COLUMNS",
 		Description: "Process JSON/JSONB columns by iterating on JSON tokens instead of a full " +
 			"unmarshal/marshal roundtrip. Faster as it avoids wasted CPU cycles on a full JSON " +
 			"marshal/unmarshal, and it still converts out-of-float64-range numbers to strings like the " +
 			"classic path.",
-		DefaultValue:     "false",
+		DefaultValue:     "true",
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
 		TargetForSetting: protos.DynconfTarget_ALL,
@@ -951,6 +1018,10 @@ func PeerDBClickHouseParallelViewProcessing(ctx context.Context, env map[string]
 	return dynamicConfBool(ctx, env, "PEERDB_CLICKHOUSE_PARALLEL_VIEW_PROCESSING")
 }
 
+func PeerDBGroupNormalizeRawInsertParallelism(ctx context.Context, env map[string]string) (int64, error) {
+	return dynamicConfSigned[int64](ctx, env, "PEERDB_GROUP_NORMALIZE_RAW_INSERT_PARALLELISM")
+}
+
 func PeerDBClickHouseParallelNormalize(ctx context.Context, env map[string]string) (int, error) {
 	return dynamicConfSigned[int](ctx, env, "PEERDB_CLICKHOUSE_PARALLEL_NORMALIZE")
 }
@@ -1056,12 +1127,28 @@ func PeerDBClickHouseInitialLoadAllowNonEmptyTables(ctx context.Context, env map
 	return dynamicConfBool(ctx, env, "PEERDB_CLICKHOUSE_INITIAL_LOAD_ALLOW_NON_EMPTY_TABLES")
 }
 
+func PeerDBSnapshotNoProgressTimeoutHours(ctx context.Context, env map[string]string) (uint32, error) {
+	return dynamicConfUnsigned[uint32](ctx, env, "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS")
+}
+
 func PeerDBSkipSnapshotExport(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_SKIP_SNAPSHOT_EXPORT")
 }
 
 func PeerDBSourceSchemaAsDestinationColumn(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN")
+}
+
+func PeerDBPostgresSourceSchemaFromInheritanceChild(ctx context.Context, env map[string]string) (bool, error) {
+	for _, required := range []func(context.Context, map[string]string) (bool, error){
+		PeerDBSourceSchemaAsDestinationColumn,
+		PeerDBPostgresCDCHandleInheritanceForNonPartitionedTables,
+	} {
+		if enabled, err := required(ctx, env); err != nil || !enabled {
+			return false, err
+		}
+	}
+	return dynamicConfBool(ctx, env, "PEERDB_POSTGRES_SOURCE_SCHEMA_FROM_INHERITANCE_CHILD")
 }
 
 func PeerDBOriginMetaAsDestinationColumn(ctx context.Context, env map[string]string) (bool, error) {
@@ -1114,12 +1201,28 @@ func PeerDBMongoDBExcludedOperationTypes(ctx context.Context, env map[string]str
 	return ops, nil
 }
 
+func PeerDBMongoDBSampledObjectIDPartitioning(ctx context.Context, env map[string]string) (bool, error) {
+	return dynamicConfBool(ctx, env, "PEERDB_MONGODB_SAMPLED_OBJECTID_PARTITIONING")
+}
+
 func PeerDBPostgresRawBatchCleanupThreshold(ctx context.Context, env map[string]string) (int64, error) {
 	return dynamicConfSigned[int64](ctx, env, "PEERDB_POSTGRES_RAW_BATCH_CLEANUP_THRESHOLD")
 }
 
+func PeerDBPostgresNormalizeParallelism(ctx context.Context, env map[string]string) (int, error) {
+	return dynamicConfSigned[int](ctx, env, "PEERDB_POSTGRES_NORMALIZE_PARALLELISM")
+}
+
 func PeerDBMongoDBNumParallelDecodeThreads(ctx context.Context, env map[string]string) (int64, error) {
 	return dynamicConfSigned[int64](ctx, env, "PEERDB_MONGODB_NUM_PARALLEL_DECODE_THREADS")
+}
+
+func PeerDBMongoDBClientSideUpdateLookup(ctx context.Context, env map[string]string) (bool, error) {
+	return dynamicConfBool(ctx, env, "PEERDB_MONGODB_CLIENT_SIDE_UPDATE_LOOKUP")
+}
+
+func PeerDBMongoDBLogCommands(ctx context.Context, env map[string]string) (bool, error) {
+	return dynamicConfBool(ctx, env, "PEERDB_MONGODB_LOG_COMMANDS")
 }
 
 func PeerDBPostgresFastProcessJsonColumns(ctx context.Context, env map[string]string) (bool, error) {

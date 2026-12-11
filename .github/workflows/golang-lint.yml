@@ -20,11 +20,12 @@ jobs:
         uses: ./.github/actions/genprotos
 
       - name: install lib-geos
-        run: |
-          sudo apt-get install libgeos-dev
+        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1
+        with:
+          packages: libgeos-dev
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.4'
           cache: false
       # flow/pkg's Ruleguard config imports flow/generated/protos, so lint needs
       # both modules in a workspace. e2e_cleanup is linted under it too.
@@ -33,18 +34,18 @@ jobs:
       - name: golangci-lint flow
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.13.2
+          version: v2.15.0
           working-directory: ./flow
           args: --timeout=10m
       - name: golangci-lint flow/pkg
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.13.2
+          version: v2.15.0
           working-directory: ./flow/pkg
           args: --config=../.golangci.yml --timeout=10m
       - name: golangci-lint e2e_cleanup
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.13.2
+          version: v2.15.0
           working-directory: ./e2e_cleanup
           args: --timeout=10m

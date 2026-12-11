@@ -3,6 +3,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,8 @@ import (
 	tp "github.com/Shopify/toxiproxy/v2/client"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
 	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
@@ -126,6 +130,67 @@ func SetupPostgres(t *testing.T, suffix string) (*PostgresSource, error) {
 	}
 
 	return &PostgresSource{PostgresConnector: connector}, nil
+}
+
+// SetupPostgresTestContainerSource starts an isolated Postgres for tests that need server settings
+// the shared source can't have, and registers a peer for it. CI and Tilt pass POSTGRES_IMAGE so it
+// runs the same version as the shared source.
+func SetupPostgresTestContainerSource(t *testing.T, suffix string, serverArgs ...string) (*PostgresSource, *protos.Peer) {
+	t.Helper()
+	image := os.Getenv("POSTGRES_IMAGE")
+	require.NotEmpty(t, image, "POSTGRES_IMAGE must be set")
+
+	// These throwaway servers run alongside every other container on the machine, so keep their
+	// resource usage low. serverArgs come last, so a test can override any of these.
+	cmd := append([]string{
+		"postgres",
+		"-c", "shared_buffers=16MB",
+		"-c", "max_connections=30",
+		"-c", "fsync=off",
+		"-c", "autovacuum=off",
+	}, serverArgs...)
+
+	config := internal.GetAncillaryPostgresConfigFromEnv()
+	ctr, err := testcontainers.GenericContainer(t.Context(), testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: image,
+			Env: map[string]string{
+				"POSTGRES_USER":     config.User,
+				"POSTGRES_PASSWORD": config.Password,
+				"POSTGRES_DB":       config.Database,
+			},
+			Cmd:          cmd,
+			ExposedPorts: []string{"5432/tcp"},
+			// the entrypoint starts a temporary server for initdb before the real one
+			WaitingFor: wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(3 * time.Minute),
+		},
+		Started: true,
+	})
+	testcontainers.CleanupContainer(t, ctr, testcontainers.StopTimeout(30*time.Second))
+	require.NoError(t, err)
+	mappedPort, err := ctr.MappedPort(t.Context(), "5432/tcp")
+	require.NoError(t, err)
+	port, err := strconv.ParseUint(mappedPort.Port(), 10, 32)
+	require.NoError(t, err)
+
+	// keep the env host: host.docker.internal reaches the published port from both the test
+	// process and the flow containers
+	config.Port = uint32(port)
+	config.RequireTls = false
+	config.RootCa = nil
+
+	connector, err := connpostgres.NewPostgresConnector(t.Context(), nil, config)
+	require.NoError(t, err)
+	require.NoError(t, setupPostgresSchema(t, connector.Conn(), suffix))
+
+	peer := &protos.Peer{
+		Name:   "pg_tc_" + suffix,
+		Type:   protos.DBType_POSTGRES,
+		Config: &protos.Peer_PostgresConfig{PostgresConfig: config},
+	}
+	CreatePeer(t, peer)
+	return &PostgresSource{PostgresConnector: connector}, peer
 }
 
 func (s *PostgresSource) Connector() connectors.Connector {

@@ -91,12 +91,8 @@ func NewBigQueryConnector(ctx context.Context, config *protos.BigqueryConfig) (*
 		},
 	}
 	var creds *auth.Credentials
-	if credentialConfig.credentialType == credentials.ExternalAccount {
-		creds, err = credentials.NewCredentialsFromJSON(
-			credentials.ExternalAccount,
-			credentialConfig.credentialsJSON,
-			detectOptions,
-		)
+	if credentialConfig.authCredentials != nil {
+		creds = credentialConfig.authCredentials
 	} else {
 		// Keep the legacy service-account-key path unchanged.
 		detectOptions.CredentialsJSON = credentialConfig.credentialsJSON //nolint:staticcheck // Preserve legacy service-account-key behavior.
@@ -272,6 +268,7 @@ func (c *BigQueryConnector) ReplayTableSchemaDeltas(
 	_ []*protos.TableMapping,
 	schemaDeltas []*protos.TableSchemaDelta,
 	_ []string,
+	_ uint32, _ protos.DBType,
 ) error {
 	for _, schemaDelta := range schemaDeltas {
 		if schemaDelta == nil || len(schemaDelta.AddedColumns) == 0 {
@@ -682,6 +679,7 @@ func (c *BigQueryConnector) SetupNormalizedTable(
 	config *protos.SetupNormalizedTableBatchInput,
 	tableIdentifier string,
 	tableSchema *protos.TableSchema,
+	_ protos.DBType,
 ) (bool, error) {
 	datasetTablesSet := tx.(map[datasetTable]struct{})
 

@@ -118,6 +118,13 @@ func (r RecordItems) toMap(opts ToJSONOptions) (map[string]any, error) {
 			} else {
 				jsonStruct[col] = v.Val
 			}
+		case types.QValueArrayJSON:
+			// the same oversize guard as QValueJSON, with the placeholder arrays had when they were QValueJSON
+			if opts.ClearValuesOverBytes > 0 && len(v.Val) > opts.ClearValuesOverBytes {
+				jsonStruct[col] = "{}"
+			} else {
+				jsonStruct[col] = v.Val
+			}
 		case types.QValueHStore:
 			hstoreVal := v.Val
 
@@ -159,6 +166,12 @@ func (r RecordItems) toMap(opts ToJSONOptions) (map[string]any, error) {
 				formattedTimeArr = append(formattedTimeArr, types.FormatExtendedTimeDuration(val))
 			}
 			jsonStruct[col] = formattedTimeArr
+		case types.QValueBytes:
+			if v.Val == nil && opts.NilBytesAsEmpty {
+				jsonStruct[col] = []byte{}
+			} else {
+				jsonStruct[col] = v.Val
+			}
 		case types.QValueNumeric:
 			jsonStruct[col] = v.Val.String()
 		case types.QValueArrayNumeric:

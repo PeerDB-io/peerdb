@@ -23,6 +23,7 @@ import (
 	e2e "github.com/PeerDB-io/peerdb/flow/e2e"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/clickhouse"
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	"github.com/PeerDB-io/peerdb/flow/shared"
@@ -1782,6 +1783,47 @@ func (s MySQLClickHouseSuite) Test_MySQL_Numbers() {
 	e2e.RequireEnvCanceled(s.T(), env)
 }
 
+func (s MySQLClickHouseSuite) Test_MySQL_Decimal_Over_38_Integer_Digits() {
+	srcTableName := "test_decimal_wide"
+	srcFullName := e2e.AttachSchema(s, srcTableName)
+	quotedSrcFullName := "\"" + strings.ReplaceAll(srcFullName, ".", "\".\"") + "\""
+	dstTableName := "test_decimal_wide_dst"
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`CREATE TABLE IF NOT EXISTS %s (id SERIAL PRIMARY KEY, d40 decimal(40, 0), d65 decimal(65, 20))`, quotedSrcFullName)))
+
+	insertQuery := fmt.Sprintf(`INSERT INTO %s(d40,d65)VALUES
+		(99999999999999999999999999999999999999,123456789012345678901234567890123456789.12345678901234567890),
+		(100000000000000000000000000000000000000,-123456789012345678901234567890123456789.12345678901234567890),
+		(-340282366920938463463374607431768211455,999999999999999999999999999999999999999999999.99999999999999999999)`,
+		quotedSrcFullName)
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insertQuery))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:      e2e.AddSuffix(s, srcTableName),
+		TableNameMapping: map[string]string{srcFullName: dstTableName},
+		Destination:      s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+
+	tc := e2e.NewTemporalClient(s.T())
+	env := e2e.ExecutePeerflow(s.T(), tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.T(), env, flowConnConfig)
+
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on initial", srcTableName, dstTableName, "id,d40,d65")
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insertQuery))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc insert", srcTableName, dstTableName, "id,d40,d65")
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`UPDATE %s SET d40=340282366920938463463374607431768211455 WHERE id=1`, quotedSrcFullName)))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc update", srcTableName, dstTableName, "id,d40,d65")
+
+	env.Cancel(s.T().Context())
+	e2e.RequireEnvCanceled(s.T(), env)
+}
+
 func (s MySQLClickHouseSuite) Test_MySQL_Geometric_Types() {
 	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
 		s.T().Skip("only applies to mysql")
@@ -2538,6 +2580,97 @@ func (s MySQLClickHouseSuite) Test_MySQL_DateCoercion() {
 	e2e.RequireEnvCanceled(s.T(), env)
 }
 
+// Test_MySQL_DatetimeToDate_Error covers a column changed from DATETIME to DATE mid-CDC. Once the sync restarts,
+// the column's type comes from the catalog, still timestamp, so a date-only value is an incompatible column type.
+func (s MySQLClickHouseSuite) Test_MySQL_DatetimeToDate_Error() {
+	if s.IsCluster() {
+		s.T().Skip("source-side type change coverage does not need to run against ClickHouse cluster")
+	}
+	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
+		s.T().Skip("only applies to mysql")
+	}
+
+	srcTableName := "test_datetime_to_date"
+	srcFullName := e2e.AttachSchema(s, srcTableName)
+	dstTableName := "test_datetime_to_date_dst"
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`CREATE TABLE %s (id INT PRIMARY KEY, d DATETIME NOT NULL)`, srcFullName,
+	)))
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (1, '2012-04-15 10:00:00')`, srcFullName,
+	)))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:      e2e.AddSuffix(s, srcTableName),
+		TableNameMapping: map[string]string{srcFullName: dstTableName},
+		Destination:      s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+
+	tc := e2e.NewTemporalClient(s.T())
+	env := e2e.ExecutePeerflow(s.T(), tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.T(), env, flowConnConfig)
+
+	catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(s.T().Context())
+	require.NoError(s.T(), err)
+
+	e2e.EnvWaitForCount(env, s, "waiting on initial snapshot", dstTableName, "id,d", 1)
+	// Seeing the snapshot row does not prove the CDC activity has started, so replicate one row first.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (2, '2012-04-16 10:00:00')`, srcFullName,
+	)))
+	e2e.EnvWaitForCount(env, s, "waiting for CDC to replicate a row", dstTableName, "id,d", 2)
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`ALTER TABLE %s MODIFY COLUMN d DATE NOT NULL`, srcFullName,
+	)))
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`INSERT INTO %s (id, d) VALUES (3, '2012-04-17')`, srcFullName,
+	)))
+	// Without column names in the binlog (no binlog_row_metadata, e.g. MySQL 5.7) the column name is unknown.
+	errorLogged := func() bool {
+		count, err := e2e.GetLogCount(s.T().Context(), catalogPool, flowConnConfig.FlowJobName, "error",
+			"Incompatible type for column % in table %"+srcTableName)
+		if err != nil {
+			s.T().Log("Error querying flow_errors:", err)
+			return false
+		}
+		return count > 0
+	}
+
+	// Servers that send column names keep the new type in memory until the sync restarts, so the row syncs;
+	// the others fail on it right away.
+	failedBeforeRestart := false
+	e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for the row after the type change or its error", func() bool {
+		if errorLogged() {
+			failedBeforeRestart = true
+			return true
+		}
+		rows, err := s.GetRows(dstTableName, "id,d")
+		return err == nil && len(rows.Records) == 3
+	})
+
+	if !failedBeforeRestart {
+		e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.PauseSignal)
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "pausing", func() bool {
+			return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_PAUSED
+		})
+		e2e.SignalWorkflow(s.T().Context(), env, model.FlowSignal, model.NoopSignal)
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "resuming", func() bool {
+			return env.GetFlowStatus(s.T()) == protos.FlowStatus_STATUS_RUNNING
+		})
+		require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+			`INSERT INTO %s (id, d) VALUES (4, '2012-04-18')`, srcFullName,
+		)))
+		e2e.EnvWaitFor(s.T(), env, 3*time.Minute, "waiting for incompatible column type error", errorLogged)
+	}
+
+	env.Cancel(s.T().Context())
+	e2e.RequireEnvCanceled(s.T(), env)
+}
+
 // Test_MySQL_DateTime_ClickHouse_Range verifies that MySQL DATE/DATETIME values outside
 // ClickHouse's supported DateTime64/Date32 range ([1900, 2299]) are clamped to the nearest
 // boundary.
@@ -3082,10 +3215,52 @@ func (s MySQLClickHouseSuite) Test_MySQL_String_Partition_Key_Arbitrary_Parallel
 	e2e.RequireEnvCanceled(s.T(), env)
 }
 
-// Test_MySQL_String_Partition_Key_Special_Chars_Parallel_Snapshot guards against
-// silent endpoint data loss when a watermark value contains a backslash, which
-// the session sql_mode (NO_BACKSLASH_ESCAPES) treats as literal but mysql.Escape
-// would wrongly escape it (\ -> \\), potentially sorting below the real max value
+// Test_MySQL_Generated_Column_Escapes_Parallel_Snapshot snapshots a generated column containing a quote.
+func (s MySQLClickHouseSuite) Test_MySQL_Generated_Column_Escapes_Parallel_Snapshot() {
+	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
+		s.T().Skip("only applies to mysql")
+	}
+
+	srcTable := "test_gcol_escapes"
+	srcFullName := e2e.AttachSchema(s, srcTable)
+	dstTable := "test_gcol_escapes_dst"
+
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(), fmt.Sprintf(
+		`CREATE TABLE %s (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL,
+			name_quote VARCHAR(200) AS (concat(lower(name), '\'s')))`,
+		srcFullName)))
+	// hex literals keep the inserted values independent of escaping
+	names := []string{`O'Brien`, `C:\tmp\x`, `plain`, `a\'b`}
+	values := make([]string, len(names))
+	for i, name := range names {
+		values[i] = fmt.Sprintf("(%d, X'%s')", i+1, hex.EncodeToString([]byte(name)))
+	}
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
+		fmt.Sprintf("INSERT INTO %s (id, name) VALUES %s", srcFullName, strings.Join(values, ","))))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:   e2e.AddSuffix(s, "gcol_escapes"),
+		TableMappings: e2e.TableMappings(s, srcTable, dstTable),
+		Destination:   s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+	// more than one partition so the min/max partitioning query runs against the table
+	flowConnConfig.SnapshotNumPartitionsOverride = 2
+
+	tc := e2e.NewTemporalClient(s.T())
+	env := e2e.ExecutePeerflow(s.T(), tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(s.T(), env, flowConnConfig)
+
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on initial", srcTable, dstTable, "id,name,name_quote")
+
+	env.Cancel(s.T().Context())
+	e2e.RequireEnvCanceled(s.T(), env)
+}
+
+// Test_MySQL_String_Partition_Key_Special_Chars_Parallel_Snapshot checks that a max key containing a backslash
+// is not dropped. If the boundary literal is escaped for the wrong sql_mode, `key_99\max` is read back as
+// `key_99\\max`, which sorts below the real max, so the last partition silently misses that row.
 func (s MySQLClickHouseSuite) Test_MySQL_String_Partition_Key_Special_Chars_Parallel_Snapshot() {
 	if _, ok := s.Source().(*e2e.MySqlSource); !ok {
 		s.T().Skip("only applies to mysql")
@@ -3105,7 +3280,7 @@ func (s MySQLClickHouseSuite) Test_MySQL_String_Partition_Key_Special_Chars_Para
 	for i := range numRows - 1 {
 		keys[i] = fmt.Sprintf("key_%02d", i)
 	}
-	// wrongly escaped, `key_99\\max` sorts before `key_99\max` under binary collation:
+	// a raw string, so this is one literal backslash (0x5C); under binary collation the wrongly escaped form sorts first:
 	// key_99\max bytes:  6B 65 79 5F 39 39 5C 6D 61 78
 	// key_99\\max bytes: 6B 65 79 5F 39 39 5C 5C 6D 61 78
 	keys[numRows-1] = `key_99\max`

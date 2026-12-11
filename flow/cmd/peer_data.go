@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 
+	"github.com/PeerDB-io/peerdb/flow/alerting"
 	"github.com/PeerDB-io/peerdb/flow/connectors"
 	connclickhouse "github.com/PeerDB-io/peerdb/flow/connectors/clickhouse"
 	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
@@ -34,6 +35,18 @@ func redactProto(message proto.Message) {
 		}
 		return true
 	})
+}
+
+// newPeerConnectorApiError tags connector creation failures caused by an unreachable source,
+// so callers can tell them apart from PeerDB faults. Errors raised before the connector is built
+// (e.g. loading the peer from catalog) are not PeerCreateError and stay untagged.
+func newPeerConnectorApiError(ctx context.Context, err error) *apiError {
+	if _, ok := errors.AsType[*exceptions.PeerCreateError](err); ok {
+		if errClass, _ := alerting.GetErrorClass(ctx, err); errClass == alerting.ErrorNotifyConnectivity {
+			return NewFailedPreconditionApiError(err, NewSourceConnectionFailedErrorInfo())
+		}
+	}
+	return NewFailedPreconditionApiError(err)
 }
 
 func wrapErrorAsFailedPrecondition[T any](value T, err error) (T, APIError) {
@@ -116,7 +129,6 @@ func (h *FlowRequestHandler) ListPeers(
 	}
 	rows, err := h.pool.Query(ctx, query)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to query for peers", slog.Any("error", err))
 		return nil, NewInternalApiError(fmt.Errorf("failed to query for peers: %w", err))
 	}
 	peers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*protos.PeerListItem, error) {
@@ -124,7 +136,6 @@ func (h *FlowRequestHandler) ListPeers(
 		return &peer, row.Scan(&peer.Name, &peer.Type)
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to collect peers", slog.Any("error", err))
 		return nil, NewInternalApiError(fmt.Errorf("failed to collect peers: %w", err))
 	}
 
@@ -229,31 +240,58 @@ func (h *FlowRequestHandler) GetSlotInfo(
 	ctx context.Context,
 	req *protos.PostgresPeerActivityInfoRequest,
 ) (*protos.PeerSlotResponse, APIError) {
+	var slotName string
+	if req.FlowJobName != "" {
+		var apiErr APIError
+		slotName, apiErr = h.getSlotNameForFlow(ctx, req.FlowJobName, req.PeerName)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+	}
+
 	pgConn, pgClose, err := connectors.GetByNameAs[*connpostgres.PostgresConnector](ctx, nil, h.pool, req.PeerName)
 	if err != nil {
-		slog.ErrorContext(ctx, "Failed to create postgres connector", slog.Any("error", err))
 		return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to get postgres connector: %w", err))
 	}
 	defer pgClose(ctx)
 
+	// peerdb_managed_only filters the peer-wide listing only: a flow's own slot is looked up by name
+	managedOnly := req.FlowJobName == "" && req.PeerdbManagedOnly
 	var customSlotNames []string
-	if req.PeerdbManagedOnly {
+	if managedOnly {
 		customSlotNames, err = h.getCustomSlotNamesForPeer(ctx, req.PeerName)
 		if err != nil {
 			slog.WarnContext(ctx, "Failed to resolve custom slot names, proceeding without filter", slog.Any("error", err))
-			req.PeerdbManagedOnly = false
+			managedOnly = false
 		}
 	}
 
-	slotInfo, err := pgConn.GetSlotInfo(ctx, "", req.PeerdbManagedOnly, customSlotNames)
+	slotInfo, err := pgConn.GetSlotInfo(ctx, slotName, managedOnly, customSlotNames)
 	if err != nil {
-		slog.ErrorContext(ctx, "Failed to get slot info", slog.Any("error", err))
 		return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to get slot info: %w", err))
 	}
 
 	return &protos.PeerSlotResponse{
 		SlotData: slotInfo,
 	}, nil
+}
+
+// getSlotNameForFlow returns the name of the replication slot that the flow uses on the given peer.
+// It must not return an empty name without an error: PostgresConnector.GetSlotInfo returns every slot
+// in the database when its slotName argument is empty.
+func (h *FlowRequestHandler) getSlotNameForFlow(ctx context.Context, flowJobName string, peerName string) (string, APIError) {
+	config, err := internal.FetchConfigFromDB(ctx, h.pool, flowJobName)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", NewNotFoundApiError(fmt.Errorf("flow %s not found", flowJobName))
+		}
+		return "", NewInternalApiError(fmt.Errorf("failed to get config of flow %s: %w", flowJobName, err))
+	}
+	// another Postgres cluster can hold a different slot with the same name, so only the flow's own source peer may be queried
+	if config.SourceName != peerName {
+		return "", NewInvalidArgumentApiError(fmt.Errorf("flow %s does not use peer %s as its source", flowJobName, peerName))
+	}
+	return connpostgres.GetSlotName(config.FlowJobName, config.ReplicationSlotName), nil
 }
 
 func (h *FlowRequestHandler) getCustomSlotNamesForPeer(ctx context.Context, peerName string) ([]string, error) {
@@ -330,7 +368,7 @@ func (h *FlowRequestHandler) GetStatInfo(
 ) (*protos.PeerStatResponse, APIError) {
 	peerConn, peerClose, err := connectors.GetByNameAs[connectors.StatActivityConnector](ctx, nil, h.pool, req.PeerName)
 	if err != nil {
-		return nil, NewFailedPreconditionApiError(fmt.Errorf("failed to get stat activity connector: %w", err))
+		return nil, newPeerConnectorApiError(ctx, fmt.Errorf("failed to get stat activity connector: %w", err))
 	}
 	defer peerClose(ctx)
 

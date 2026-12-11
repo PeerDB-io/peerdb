@@ -48,7 +48,16 @@ func jsonFieldExpressionConverter(
 		return sourceFieldIdentifier, nil
 	}
 
-	if !qvalue.ShouldUseNativeJSONType(ctx, config.config.Env, config.connector.chVersion) {
+	// an explicit destination type decides for its column, as the DDL and the normalize query do
+	castToJSON := qvalue.ShouldUseNativeJSONType(ctx, config.config.Env, config.connector.chVersion)
+	for _, column := range config.config.GetColumns() {
+		if column.SourceName == field.Name && column.DestinationType != "" {
+			dstType := qvalue.ConvertJSONTypeToUppercase(column.DestinationType)
+			castToJSON = dstType == "JSON" || dstType == "Nullable(JSON)"
+			break
+		}
+	}
+	if !castToJSON {
 		return sourceFieldIdentifier, nil
 	}
 
@@ -103,7 +112,7 @@ func arrayTimeFieldExpressionConverter(
 
 // arrayJSONFieldExpressionConverter parses arrays of JSON going into an array column.
 func arrayJSONFieldExpressionConverter(
-	_ context.Context,
+	ctx context.Context,
 	config *insertFromTableFunctionConfig,
 	sourceFieldIdentifier string,
 	field types.QField,
@@ -111,12 +120,21 @@ func arrayJSONFieldExpressionConverter(
 	if field.Type != types.QValueKindArrayJSON && field.Type != types.QValueKindArrayJSONB {
 		return sourceFieldIdentifier, nil
 	}
-	for _, column := range config.config.GetColumns() {
-		if column.SourceName == field.Name && strings.HasPrefix(column.DestinationType, "Array(") {
-			// a null array is staged as a null string, the empty array once parsed
-			return fmt.Sprintf("JSONExtract(ifNull(%s, ''), %s)",
-				sourceFieldIdentifier, peerdb_clickhouse.QuoteLiteral(column.DestinationType)), nil
+	colSetting := findColumnSetting(field.Name, config.config.GetColumns())
+	dstType := qvalue.ConvertJSONTypeToUppercase(colSetting.GetDestinationType())
+	if dstType == "" && qvalue.ShouldUseArrayJSONType(
+		ctx, config.config.Env, config.connector.chVersion, config.config.Version, config.config.SourceType,
+	) {
+		// the same type table creation picked, whose nullable setting comes from the same env
+		nullable, err := internal.PeerDBNullable(ctx, config.config.Env)
+		if err != nil {
+			return "", err
 		}
+		dstType = qvalue.ClickHouseArrayJSONType(nullable || colSetting.GetNullableEnabled())
+	}
+	if strings.HasPrefix(dstType, "Array(") {
+		// a null array is staged as a null string, the empty array once parsed
+		return extractJSONArray("ifNull("+sourceFieldIdentifier+", '')", dstType), nil
 	}
 	return sourceFieldIdentifier, nil
 }
@@ -143,6 +161,7 @@ func buildInsertFromTableFunctionQuery(
 	if err != nil {
 		return "", err
 	}
+	sourceSchemaColExists := false
 
 	selectedColumnNames := make([]string, 0, len(config.schema.Fields))
 	insertedColumnNames := make([]string, 0, len(config.schema.Fields))
@@ -154,6 +173,9 @@ func buildInsertFromTableFunctionQuery(
 		excluded := slices.Contains(config.excludedColumns, colName)
 		if excluded {
 			continue
+		}
+		if !sourceSchemaColExists && colName == sourceSchemaColName {
+			sourceSchemaColExists = true
 		}
 
 		sourceFieldName := colName
@@ -175,12 +197,13 @@ func buildInsertFromTableFunctionQuery(
 			sourceFieldName = convertedExpr
 		}
 
+		dstColName := resolveDestinationColumnName(colName, config.config.GetColumns())
 		selectedColumnNames = append(selectedColumnNames, sourceFieldName)
-		insertedColumnNames = append(insertedColumnNames, peerdb_clickhouse.QuoteIdentifier(colName))
+		insertedColumnNames = append(insertedColumnNames, peerdb_clickhouse.QuoteIdentifier(dstColName))
 	}
 
 	// Add source schema column if needed
-	if sourceSchemaAsDestinationColumn {
+	if sourceSchemaAsDestinationColumn && !sourceSchemaColExists {
 		qualifiedTable, err := common.ParseTableIdentifier(config.config.WatermarkTable)
 		if err != nil {
 			return "", err

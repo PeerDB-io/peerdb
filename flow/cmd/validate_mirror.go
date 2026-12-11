@@ -5,14 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"slices"
 
+	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	chvalidate "github.com/PeerDB-io/peerdb/flow/pkg/clickhouse"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/proto_conversions"
 	"github.com/PeerDB-io/peerdb/flow/shared"
@@ -46,29 +50,27 @@ func (h *FlowRequestHandler) ValidateCDCMirror(
 		}
 	}
 	flowConnectionConfigsCore := proto_conversions.FlowConnectionConfigsToCore(req.ConnectionConfigs)
-	return h.validateCDCMirrorImpl(ctx, flowConnectionConfigsCore, false)
+	return h.validateCDCMirrorImpl(ctx, flowConnectionConfigsCore, false, !flowConnectionConfigsCore.Resync)
 }
 
 func (h *FlowRequestHandler) validateCDCMirrorImpl(
-	ctx context.Context, connectionConfigs *protos.FlowConnectionConfigsCore, idempotent bool,
+	ctx context.Context, connectionConfigs *protos.FlowConnectionConfigsCore, idempotent bool, validateTableSettings bool,
 ) (*protos.ValidateCDCMirrorResponse, APIError) {
 	ctx = context.WithValue(ctx, shared.FlowNameKey, connectionConfigs.FlowJobName)
 	underMaintenance, err := internal.PeerDBMaintenanceModeEnabled(ctx, nil)
 	if err != nil {
-		slog.ErrorContext(ctx, "unable to check maintenance mode", slog.Any("error", err))
 		return nil, NewInternalApiError(fmt.Errorf("unable to load dynamic config: %w", err))
 	}
 
 	if underMaintenance {
 		slog.WarnContext(ctx, "Validate request denied due to maintenance", "flowName", connectionConfigs.FlowJobName)
-		return nil, NewUnavailableApiError(ErrUnderMaintenance)
+		return nil, NewUnderMaintenanceApiError()
 	}
 
 	// Skip mirror existence check when idempotent (for managed creates)
 	if !idempotent && !connectionConfigs.Resync {
 		mirrorExists, existCheckErr := h.checkIfMirrorNameExists(ctx, connectionConfigs.FlowJobName)
 		if existCheckErr != nil {
-			slog.ErrorContext(ctx, "/validatecdc failed to check if mirror name exists", slog.Any("error", existCheckErr))
 			return nil, NewInternalApiError(fmt.Errorf("failed to check if mirror name exists: %w", existCheckErr))
 		}
 
@@ -88,7 +90,6 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 	}
 
 	if connectionConfigs == nil {
-		slog.ErrorContext(ctx, "/validatecdc connection configs is nil")
 		return nil, NewInvalidArgumentApiError(fmt.Errorf("connection configs is nil"))
 	}
 
@@ -97,7 +98,20 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 			fmt.Errorf("invalid config: initial_snapshot_only is true but do_initial_snapshot is false"))
 	}
 
+	if cronExpr := connectionConfigs.GetBigqueryCdcConfig().GetQueryCdc().GetSyncCron(); cronExpr != "" {
+		if _, err := common.ParseSyncCron(cronExpr); err != nil {
+			return nil, NewInvalidArgumentApiError(fmt.Errorf("invalid sync_cron %q: %w", cronExpr, err),
+				NewMirrorErrorInfo(map[string]string{
+					common.ErrorMetadataOffendingField: "sync_cron",
+				}))
+		}
+	}
+
 	if apiErr := h.checkTableMappings(ctx, connectionConfigs); apiErr != nil {
+		return nil, apiErr
+	}
+
+	if apiErr := h.checkBigQueryCDCDestination(ctx, connectionConfigs); apiErr != nil {
 		return nil, apiErr
 	}
 
@@ -161,8 +175,14 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 	}
 	defer dstClose(ctx)
 
+	if tableValidationConn, ok := dstConn.(connectors.DestinationTableValidationConnector); ok {
+		if err := tableValidationConn.ValidateDestinationTables(ctx, connectionConfigs.TableMappings); err != nil {
+			return nil, NewInvalidArgumentApiError(err)
+		}
+	}
+
 	var tableSchemaMap map[string]*protos.TableSchema
-	if !connectionConfigs.Resync {
+	if validateTableSettings {
 		var getTableSchemaError error
 		tableSchemaMap, getTableSchemaError = srcConn.GetTableSchema(ctx, connectionConfigs.Env, connectionConfigs.Version,
 			connectionConfigs.System, connectionConfigs.TableMappings)
@@ -176,6 +196,28 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 	}
 
 	return &protos.ValidateCDCMirrorResponse{}, nil
+}
+
+// checkBigQueryCDCDestination rejects BigQuery CDC mirrors whose destination is not ClickHouse:
+// BigQuery has no streaming PullRecords, so only the query CDC sync path (ClickHouse) can consume it.
+// Snapshot-only mirrors never reach the CDC path and are unaffected (do_initial_snapshot=false with
+// initial_snapshot_only=true is already rejected earlier in validateCDCMirrorImpl).
+func (h *FlowRequestHandler) checkBigQueryCDCDestination(
+	ctx context.Context, cfg *protos.FlowConnectionConfigsCore,
+) APIError {
+	if cfg.GetBigqueryCdcConfig() == nil || cfg.InitialSnapshotOnly {
+		return nil
+	}
+
+	dstType, err := connectors.LoadPeerType(ctx, h.pool, cfg.DestinationName)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("failed to load destination peer %s: %w", cfg.DestinationName, err))
+	}
+	if dstType != protos.DBType_CLICKHOUSE {
+		return NewInvalidArgumentApiError(
+			fmt.Errorf("BigQuery CDC requires a ClickHouse destination, but %s is %s", cfg.DestinationName, dstType))
+	}
+	return nil
 }
 
 // checkQRepTableConfig validates the per-table settings of a standalone QRep mirror, which replicates a
@@ -203,8 +245,88 @@ func (h *FlowRequestHandler) checkTableMappings(
 		); apiErr != nil {
 			return apiErr
 		}
+		if tm.MongoConfig != nil && peer.GetMongoConfig() == nil {
+			return NewInvalidArgumentApiError(
+				fmt.Errorf("table %s declares MongoDB settings but source peer %s is not MongoDB",
+					tm.SourceTableIdentifier, peer.Name))
+		}
 	}
 
+	return nil
+}
+
+// checkAdditionalTables validates the tables being added to a mirror, given as cfg's table mappings.
+func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) APIError {
+	if apiErr := h.checkTableMappings(ctx, cfg); apiErr != nil {
+		return apiErr
+	}
+	dstConn, dstClose, err := connectors.GetByNameAs[connectors.DestinationTableValidationConnector](
+		ctx, cfg.Env, h.pool, cfg.DestinationName,
+	)
+	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return nil
+		}
+		return NewFailedPreconditionApiError(fmt.Errorf("failed to create destination connector: %w", err))
+	}
+	defer dstClose(ctx)
+	if err := dstConn.ValidateDestinationTables(ctx, cfg.TableMappings); err != nil {
+		return NewInvalidArgumentApiError(err)
+	}
+	return nil
+}
+
+// Temporal's default payload size limit, less a small buffer
+const maxPayloadBytes = 2*1024*1024 - 1024
+
+// checkCDCFlowPayloadSizeForTableAddition rejects a table addition when CDCFlowWorkflow's
+// next run input would exceed Temporal's 2MB payload size limit
+func (h *FlowRequestHandler) checkCDCFlowPayloadSizeForTableAddition(
+	ctx context.Context, workflowID string, update *protos.CDCFlowConfigUpdate,
+) APIError {
+	cfg, err := h.getCDCWorkflowCfg(ctx, workflowID)
+	if err != nil {
+		return NewInternalApiError(err)
+	}
+	state, err := h.getCDCWorkflowState(ctx, workflowID)
+	if err != nil {
+		return NewInternalApiError(err)
+	}
+
+	// process added tables
+	state.SyncFlowOptions.TableMappings = append(state.SyncFlowOptions.TableMappings, update.AdditionalTables...)
+	if len(state.SyncFlowOptions.SrcTableIdNameMapping) > 0 {
+		id := uint32(math.MaxUint32)
+		for _, table := range update.AdditionalTables {
+			state.SyncFlowOptions.SrcTableIdNameMapping[id] = table.SourceTableIdentifier
+			id--
+		}
+	}
+
+	// process removed tables
+	if len(update.RemovedTables) > 0 {
+		removedTablesMap := make(map[string]struct{}, len(update.RemovedTables))
+		for _, table := range update.RemovedTables {
+			removedTablesMap[table.SourceTableIdentifier] = struct{}{}
+		}
+		state.SyncFlowOptions.TableMappings = slices.DeleteFunc(state.SyncFlowOptions.TableMappings, func(table *protos.TableMapping) bool {
+			_, removed := removedTablesMap[table.SourceTableIdentifier]
+			return removed
+		})
+		maps.DeleteFunc(state.SyncFlowOptions.SrcTableIdNameMapping, func(_ uint32, source string) bool {
+			_, removed := removedTablesMap[source]
+			return removed
+		})
+	}
+
+	payloads, err := converter.GetDefaultDataConverter().ToPayloads(cfg, state)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("failed to encode workflow input: %w", err))
+	}
+	if proto.Size(payloads) > maxPayloadBytes {
+		return NewInvalidArgumentApiError(fmt.Errorf(
+			"payload limit exceeded; please create a new mirror for the added tables"))
+	}
 	return nil
 }
 
@@ -230,8 +352,11 @@ func checkSourceTableConfig(
 		return nil
 	}
 	for _, col := range columns {
-		if !structured.ColumnTypeRegex.MatchString(col.DestinationType) {
-			return NewInvalidArgumentApiError(fmt.Errorf("invalid custom column type %s", col.DestinationType))
+		if col.DestinationType == "" {
+			continue
+		}
+		if err := chvalidate.ValidateColumnType(col.DestinationType); err != nil {
+			return NewInvalidArgumentApiError(fmt.Errorf("table %s: column %s: %w", tableIdentifier, col.SourceName, err))
 		}
 	}
 	return nil
