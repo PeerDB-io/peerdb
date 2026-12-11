@@ -963,11 +963,14 @@ func (s Generic) Test_Inheritance_Table_With_Dynamic_Setting() {
 func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 	t := s.T()
 
-	pgSource, ok := s.Source().(*PostgresSource)
-	if !ok {
+	if _, ok := s.Source().(*PostgresSource); !ok {
 		t.Skip("test only applies to postgres")
 	}
-	conn := pgSource.PostgresConnector
+	// A slot created with pg_create_logical_replication_slot while other tests run DDL on the same database
+	// can hit a Postgres snapshot builder race that leaves it unable to decode ("could not map filenumber ...
+	// to relation OID"). Slots PeerDB creates with CREATE_REPLICATION_SLOT build a full snapshot and don't hit it.
+	source, sourcePeer := SetupPostgresTestContainerSource(t, s.Suffix(), "-c", "wal_level=logical")
+	conn := source.PostgresConnector
 
 	srcTable := "test_custom_slot_cdc"
 	dstTable := "test_custom_slot_cdc_dst"
@@ -976,7 +979,7 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 	customPubName := "112_custom_pub_" + strings.ToLower(common.RandomString(8))
 
 	// Create table and insert initial data
-	require.NoError(t, s.Source().Exec(t.Context(), fmt.Sprintf(`
+	require.NoError(t, source.Exec(t.Context(), fmt.Sprintf(`
         CREATE TABLE IF NOT EXISTS %[1]s (
             id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
@@ -988,7 +991,7 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 
 	// Insert initial data before creating slot
 	for i := range 5 {
-		require.NoError(t, s.Source().Exec(t.Context(),
+		require.NoError(t, source.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s(name, value) VALUES ('initial_%d', %d)`,
 				srcSchemaTable, i, i)))
 	}
@@ -1002,17 +1005,11 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 
 	// Insert more data after creating slot
 	for i := range 5 {
-		require.NoError(t, s.Source().Exec(t.Context(),
+		require.NoError(t, source.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s(name, value) VALUES ('initial_%d', %d)`,
 				srcSchemaTable, i*10, i*10)))
 	}
 	t.Logf("Inserted 5 initial rows after creating replication slot")
-
-	// Ensure slot is cleaned up after test
-	t.Cleanup(func() {
-		_, _ = conn.Conn().Exec(t.Context(),
-			fmt.Sprintf(`SELECT pg_drop_replication_slot('%s')`, customSlotName))
-	})
 
 	connectionGen := FlowConnectionGenerationConfig{
 		FlowJobName:   AddSuffix(s, "test_custom_slot_cdc"),
@@ -1020,6 +1017,7 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 		Destination:   s.Peer().Name,
 	}
 	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.SourceName = sourcePeer.Name
 	flowConnConfig.DoInitialSnapshot = false // CDC only mode
 	flowConnConfig.ReplicationSlotName = customSlotName
 	flowConnConfig.PublicationName = customPubName
@@ -1031,7 +1029,7 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 
 	// Insert data after CDC starts - only these should be replicated
 	for i := range 10 {
-		EnvNoError(t, env, s.Source().Exec(t.Context(),
+		EnvNoError(t, env, source.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s(name, value) VALUES ('%s', %d)`,
 				srcSchemaTable, fmt.Sprintf("cdc_test_%d", i), i*100)))
 	}
