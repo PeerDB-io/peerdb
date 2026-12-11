@@ -969,7 +969,7 @@ func (s Generic) Test_Custom_Replication_Slot_Starting_With_Numbers_CDC_Only() {
 	// A slot created with pg_create_logical_replication_slot while other tests run DDL on the same database
 	// can hit a Postgres snapshot builder race that leaves it unable to decode ("could not map filenumber ...
 	// to relation OID"). Slots PeerDB creates with CREATE_REPLICATION_SLOT build a full snapshot and don't hit it.
-	source, sourcePeer := SetupPostgresTestContainerSource(t, s.Suffix())
+	source, sourcePeer := SetupPostgresTestContainerSource(t, s.Suffix(), "-c", "wal_level=logical")
 	conn := source.PostgresConnector
 
 	srcTable := "test_custom_slot_cdc"
