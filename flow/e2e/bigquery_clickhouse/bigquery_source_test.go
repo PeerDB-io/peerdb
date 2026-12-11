@@ -1102,6 +1102,88 @@ func (s BigQueryClickhouseSuite) Test_Types() {
 	env.Cancel(ctx)
 }
 
+func (s BigQueryClickhouseSuite) Test_Out_Of_Range_Dates() {
+	t := s.T()
+	ctx := t.Context()
+
+	source := s.Source().(*bigQuerySource)
+	srcTable := e2e.AddSuffix(s, "test_date_range")
+	dstTable := srcTable + "_dst"
+
+	table := source.client.DatasetInProject(source.config.ProjectId, source.config.DatasetId).Table(srcTable)
+	require.NoError(t, table.Create(ctx, &bigquery.TableMetadata{
+		Schema: bigquery.Schema{
+			{Name: "id", Type: bigquery.IntegerFieldType, Required: true},
+			{Name: "date_col", Type: bigquery.DateFieldType, Required: true},
+			{Name: "array_date", Type: bigquery.DateFieldType, Repeated: true},
+		},
+		TableConstraints: &bigquery.TableConstraints{
+			PrimaryKey: &bigquery.PrimaryKey{Columns: []string{"id"}},
+		},
+	}))
+	defer func() {
+		if err := table.Delete(ctx); err != nil {
+			t.Logf("Warning: failed to delete test table %s: %v", srcTable, err)
+		}
+	}()
+
+	type TestRow struct {
+		ArrayDate []civil.Date `bigquery:"array_date"`
+		DateCol   civil.Date   `bigquery:"date_col"`
+		ID        int64        `bigquery:"id"`
+	}
+	minDate := civil.Date{Year: 1, Month: 1, Day: 1}
+	maxDate := civil.Date{Year: 9999, Month: 12, Day: 31}
+	inRange := civil.Date{Year: 2024, Month: 1, Day: 15}
+	require.NoError(t, table.Inserter().Put(ctx, []TestRow{
+		{ID: 1, DateCol: maxDate, ArrayDate: []civil.Date{minDate, inRange, maxDate}},
+		{ID: 2, DateCol: minDate, ArrayDate: []civil.Date{}},
+		{ID: 3, DateCol: inRange, ArrayDate: []civil.Date{inRange}},
+	}))
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName: e2e.AddSuffix(s, srcTable),
+		TableMappings: []*protos.TableMapping{
+			{
+				SourceTableIdentifier:      fmt.Sprintf("%s.%s", source.config.DatasetId, srcTable),
+				DestinationTableIdentifier: s.DestinationTable(dstTable),
+			},
+		},
+		Destination: s.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	flowConnConfig.DoInitialSnapshot = true
+	flowConnConfig.InitialSnapshotOnly = true
+	flowConnConfig.SnapshotStagingPath = bigQueryTestStagingPath(s, srcTable)
+
+	tc := e2e.NewTemporalClient(t)
+	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
+	e2e.EnvWaitForCount(env, s, "out of range dates replicated", dstTable, "id", 3)
+
+	// Older ClickHouse versions saturate to Date32's 1900-01-01..2299-12-31, newer ones store the value as is,
+	// so the expected value is what toDate32 yields on the same server.
+	rows, err := s.GetRows(dstTable, "id,toString(date_col),arrayStringConcat(arrayMap(x -> toString(x), array_date), ','),"+
+		"toString(toDate32('0001-01-01')),toString(toDate32('9999-12-31'))")
+	require.NoError(t, err)
+	require.Len(t, rows.Records, 3)
+	chMin := rows.Records[0][3].Value().(string)
+	chMax := rows.Records[0][4].Value().(string)
+	require.Contains(t, []string{"1900-01-01", "0001-01-01"}, chMin)
+	require.Contains(t, []string{"2299-12-31", "9999-12-31"}, chMax)
+
+	actual := make([][]any, 0, len(rows.Records))
+	for _, record := range rows.Records {
+		actual = append(actual, []any{record[0].Value(), record[1].Value(), record[2].Value()})
+	}
+	require.Equal(t, [][]any{
+		{int64(1), chMax, chMin + ",2024-01-15," + chMax},
+		{int64(2), chMin, ""},
+		{int64(3), "2024-01-15", "2024-01-15"},
+	}, actual)
+
+	env.Cancel(ctx)
+}
+
 func (s BigQueryClickhouseSuite) Test_JSON_Support() {
 	t := s.T()
 	ctx := t.Context()

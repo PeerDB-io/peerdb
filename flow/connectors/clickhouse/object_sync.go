@@ -330,8 +330,11 @@ func (c *ClickHouseConnector) insertFromURLBatch(
 		chSettings.Add(chinternal.SettingInputFormatTryInferDatetimes, "1")
 		chSettings.Add(chinternal.SettingInputFormatTryInferDatetimesOnlyDatetime64, "1")
 	}
+	// BigQuery dates span 0001-01-01..9999-12-31. Older ClickHouse versions limit Date32 to 1900-01-01..2299-12-31
+	// and the Parquet reader throws on anything outside; saturate clamps to that range, as PeerDB does elsewhere.
+	chSettings.Add(chinternal.SettingDateTimeOverflowBehavior, "saturate")
 
-	query, err := buildInsertFromTableFunctionQuery(ctx, insertConfig, urlTableFunction, nil)
+	query, err := buildInsertFromTableFunctionQuery(ctx, insertConfig, urlTableFunction, chSettings)
 	if err != nil {
 		return 0, fmt.Errorf("failed to build insert query: %w", err)
 	}
