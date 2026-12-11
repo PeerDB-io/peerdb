@@ -140,7 +140,7 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 	{
 		Name:             "PEERDB_AVRO_NULLABLE_LAX",
 		Description:      "Make all columns nullable in initial load Avro schema (disables strict nullable checking)",
-		DefaultValue:     "false",
+		DefaultValue:     "true",
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
 		TargetForSetting: protos.DynconfTarget_ALL,
@@ -458,6 +458,14 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_CLICKHOUSE,
 	},
 	{
+		Name:             "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS",
+		Description:      "Fail the initial load when no partition completed for this many hours, 0 disables the check",
+		DefaultValue:     "72",
+		ValueType:        protos.DynconfValueType_UINT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_ALL,
+	},
+	{
 		Name:             "PEERDB_SKIP_SNAPSHOT_EXPORT",
 		Description:      "This avoids initial load failing due to connectivity drops, but risks data consistency unless precautions are taken",
 		DefaultValue:     "false",
@@ -623,6 +631,15 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		Description: "Number of normalized batches to retain in raw table. After normalize, batches older " +
 			"than normalize_batch_id minus this value are deleted. 0 disables cleanup",
 		DefaultValue:     "0",
+		ValueType:        protos.DynconfValueType_INT,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
+		TargetForSetting: protos.DynconfTarget_POSTGRES,
+	},
+	{
+		Name: "PEERDB_POSTGRES_NORMALIZE_PARALLELISM",
+		Description: "How many destination tables of a CDC batch are normalized at once, each on its own connection. " +
+			"Above 1, tables commit separately and the batch counts as normalized once all have. 1 applies a batch in one transaction",
+		DefaultValue:     "1",
 		ValueType:        protos.DynconfValueType_INT,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
 		TargetForSetting: protos.DynconfTarget_POSTGRES,
@@ -1110,6 +1127,10 @@ func PeerDBClickHouseInitialLoadAllowNonEmptyTables(ctx context.Context, env map
 	return dynamicConfBool(ctx, env, "PEERDB_CLICKHOUSE_INITIAL_LOAD_ALLOW_NON_EMPTY_TABLES")
 }
 
+func PeerDBSnapshotNoProgressTimeoutHours(ctx context.Context, env map[string]string) (uint32, error) {
+	return dynamicConfUnsigned[uint32](ctx, env, "PEERDB_SNAPSHOT_NO_PROGRESS_TIMEOUT_HOURS")
+}
+
 func PeerDBSkipSnapshotExport(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_SKIP_SNAPSHOT_EXPORT")
 }
@@ -1186,6 +1207,10 @@ func PeerDBMongoDBSampledObjectIDPartitioning(ctx context.Context, env map[strin
 
 func PeerDBPostgresRawBatchCleanupThreshold(ctx context.Context, env map[string]string) (int64, error) {
 	return dynamicConfSigned[int64](ctx, env, "PEERDB_POSTGRES_RAW_BATCH_CLEANUP_THRESHOLD")
+}
+
+func PeerDBPostgresNormalizeParallelism(ctx context.Context, env map[string]string) (int, error) {
+	return dynamicConfSigned[int](ctx, env, "PEERDB_POSTGRES_NORMALIZE_PARALLELISM")
 }
 
 func PeerDBMongoDBNumParallelDecodeThreads(ctx context.Context, env map[string]string) (int64, error) {

@@ -1,6 +1,7 @@
 package connpostgres
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -20,6 +21,10 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/shared/concurrency"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
+
+// CopyFrom reads into a 65536 byte buffer after a 5 byte message header, so this size
+// makes each flushed chunk fill exactly one CopyData message.
+const pgCopyBufferSize = 65536 - 5
 
 type PgCopyShared struct {
 	schemaLatch *concurrency.Latch[[]string]
@@ -105,11 +110,16 @@ func (p PgCopyWriter) ExecuteQueryWithTx(
 
 	copyQuery := fmt.Sprintf("COPY (%s) TO STDOUT", query)
 	qe.logger.Info("[pg_query_executor] executing copy", slog.String("query", copyQuery))
-	ct, err := qe.conn.PgConn().CopyTo(ctx, p.PipeWriter, copyQuery)
+	// CopyTo writes once per row; without buffering every row becomes its own pipe read and destination write.
+	buffered := bufio.NewWriterSize(p.PipeWriter, pgCopyBufferSize)
+	ct, err := qe.conn.PgConn().CopyTo(ctx, buffered, copyQuery)
 	if err != nil {
 		qe.logger.Info("[pg_query_executor] failed to copy",
 			slog.String("copyQuery", copyQuery), slog.Any("error", err))
 		return 0, 0, fmt.Errorf("[pg_query_executor] failed to copy: %w", err)
+	}
+	if err := buffered.Flush(); err != nil {
+		return 0, 0, fmt.Errorf("[pg_query_executor] failed to flush copy data: %w", err)
 	}
 
 	qe.logger.Info("Committing transaction")

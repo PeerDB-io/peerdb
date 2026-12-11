@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -17,11 +18,15 @@ const (
 	ErrorInfoReasonSourceTableMissing     = "SOURCE_TABLE_MISSING"
 	ErrorInfoReasonTablesNotInPublication = "TABLES_NOT_IN_PUBLICATION"
 	ErrorInfoReasonSourceValidationFailed = "SOURCE_VALIDATION_FAILED"
+	ErrorInfoReasonSourceConnectionFailed = "SOURCE_CONNECTION_FAILED"
+	ErrorInfoReasonUnderMaintenance       = "UNDER_MAINTENANCE"
 
 	ErrorMetadataOffendingField = "offendingField"
 	ErrorMetadataPublication    = "publication"
 	ErrorMetadataTableCount     = "tableCount"
 )
+
+var ErrUnderMaintenance = errors.New("PeerDB is under maintenance. Please retry in a few minutes")
 
 type SourceTablesMissingError struct {
 	Tables []QualifiedTable

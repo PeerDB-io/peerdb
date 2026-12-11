@@ -10,6 +10,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	chinternal "github.com/PeerDB-io/peerdb/flow/internal/clickhouse"
 	"github.com/PeerDB-io/peerdb/flow/model"
+	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -30,10 +31,14 @@ func typedCDCTableSchema(
 	for _, column := range tableSchema.Columns {
 		dstColName := resolveDestinationColumnName(column.Name, tableMapping.GetColumns())
 		sourceColumnByDest[dstColName] = column.Name
+		// the Avro decimal precision/scale must match the Decimal(P, S) the destination table was created with
+		precision, scale := common.ParseNumericTypmod(column.TypeModifier)
 		businessFields = append(businessFields, types.QField{
-			Name:     dstColName,
-			Type:     types.QValueKind(column.Type),
-			Nullable: column.Nullable,
+			Name:      dstColName,
+			Type:      types.QValueKind(column.Type),
+			Precision: precision,
+			Scale:     scale,
+			Nullable:  column.Nullable,
 		})
 	}
 	systemFields := []types.QField{

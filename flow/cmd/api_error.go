@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -56,6 +55,11 @@ func NewNotFoundApiError(err error, details ...protoadapt.MessageV1) *apiError {
 	return newAPIError(convertToStatus(codes.NotFound, err, details...))
 }
 
+// NewUnderMaintenanceApiError is the Unavailable error for requests denied while maintenance mode is on.
+func NewUnderMaintenanceApiError() *apiError {
+	return NewUnavailableApiError(common.ErrUnderMaintenance, NewUnderMaintenanceErrorInfo())
+}
+
 func (e *apiError) Error() string {
 	if e.status == nil {
 		return "unknown error"
@@ -89,24 +93,6 @@ func convertToStatus(code codes.Code, err error, details ...protoadapt.MessageV1
 	return richStatus
 }
 
-// AsAPIError converts an error to APIError if it's a gRPC status error,
-// otherwise wraps it as an Internal error
-func AsAPIError(err error) APIError {
-	if err == nil {
-		return nil
-	}
-
-	if apiErr, ok := err.(APIError); ok {
-		return apiErr
-	}
-
-	if s, ok := status.FromError(err); ok {
-		return newAPIError(s)
-	}
-
-	return NewInternalApiError(err)
-}
-
 func NewMirrorErrorInfo(metadata map[string]string) *rpc.ErrorInfo {
 	return &rpc.ErrorInfo{
 		Reason:   common.ErrorInfoReasonMirror,
@@ -126,6 +112,20 @@ func NewSourceTableMissingErrorInfo(tableCount int) *rpc.ErrorInfo {
 func NewSourceValidationFailedErrorInfo() *rpc.ErrorInfo {
 	return &rpc.ErrorInfo{
 		Reason: common.ErrorInfoReasonSourceValidationFailed,
+		Domain: common.ErrorInfoDomain,
+	}
+}
+
+func NewUnderMaintenanceErrorInfo() *rpc.ErrorInfo {
+	return &rpc.ErrorInfo{
+		Reason: common.ErrorInfoReasonUnderMaintenance,
+		Domain: common.ErrorInfoDomain,
+	}
+}
+
+func NewSourceConnectionFailedErrorInfo() *rpc.ErrorInfo {
+	return &rpc.ErrorInfo{
+		Reason: common.ErrorInfoReasonSourceConnectionFailed,
 		Domain: common.ErrorInfoDomain,
 	}
 }
@@ -189,5 +189,3 @@ func NewTablesNotInPublicationErrorDetails(
 		NewTablesNotInPublicationPreconditionFailure(publication, displayedTables),
 	}
 }
-
-var ErrUnderMaintenance = errors.New("PeerDB is under maintenance. Please retry in a few minutes")

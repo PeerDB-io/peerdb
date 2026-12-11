@@ -96,7 +96,15 @@ func syncRecordsCore[Items model.Items](
 
 	numRecords := int64(0)
 	tableNameRowsMapping := utils.InitialiseTableRowsMap(req.TableMappings)
+	// rows of a record that writes more than one, waiting for the next calls
+	var pendingRows [][]any
 	streamReadFunc := func() ([]any, error) {
+		if len(pendingRows) > 0 {
+			row := pendingRows[0]
+			pendingRows = pendingRows[1:]
+			numRecords += 1
+			return row, nil
+		}
 		for record := range req.Records.GetRecords() {
 			var row []any
 			switch typedRecord := record.(type) {
@@ -173,6 +181,16 @@ func syncRecordsCore[Items model.Items](
 
 			case *model.MessageRecord[Items]:
 				continue
+
+			case *model.TruncateRecord[Items]:
+				rows, err := truncateRows(req.Version, req.SyncBatchID, typedRecord)
+				if err != nil {
+					return nil, err
+				}
+				if len(rows) == 0 {
+					continue
+				}
+				row, pendingRows = rows[0], append(pendingRows, rows[1:]...)
 
 			default:
 				return nil, fmt.Errorf("unsupported record type for Postgres flow connector: %T", typedRecord)
@@ -308,6 +326,30 @@ func (c *PostgresConnector) NormalizeRecords(
 		alwaysIdentityColumns: alwaysIdentityColumns,
 	}
 
+	parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
+	if err != nil {
+		return model.NormalizeResponse{}, err
+	}
+	if parallelism < 1 {
+		return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
+	}
+	// c.conn applies tables too, so it counts toward the parallelism
+	workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
+	defer func() {
+		for _, conn := range workers {
+			conn.Close(ctx)
+		}
+	}()
+	for range cap(workers) {
+		conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+		if err != nil {
+			return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
+		}
+		workers = append(workers, conn)
+		// a worker idles while a batch has no table for it
+		setIdleSessionTimeout(ctx, conn, c.logger)
+	}
+
 	totalRowsAffected := 0
 	for batchID := normBatchID + 1; batchID <= req.SyncBatchID; batchID++ {
 		unchangedToastColumnsMap, err := c.getTableNametoUnchangedCols(ctx, req.FlowJobName, batchID)
@@ -316,12 +358,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		}
 		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
 
-		destinationTableNames, err := c.getDistinctTableNamesInBatch(
-			ctx, req.FlowJobName, batchID, req.TableNameSchemaMapping)
-		if err != nil {
-			return model.NormalizeResponse{}, err
-		}
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, destinationTableNames, &normalizeStmtGen)
+		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
@@ -410,80 +447,6 @@ func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables
 		return nil, fmt.Errorf("failed to scan identity columns of destination tables: %w", err)
 	}
 	return result, nil
-}
-
-type batchEntry struct {
-	tableName string
-	statement string
-}
-
-func (c *PostgresConnector) normalizeBatch(
-	ctx context.Context,
-	batchID int64,
-	req *model.NormalizeRecordsRequest,
-	destinationTableNames []string,
-	normalizeStmtGen *normalizeStmtGenerator,
-) (int, error) {
-	tx, err := c.conn.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("error starting transaction for normalizing records: %w", err)
-	}
-	defer shared.RollbackTx(tx, c.logger)
-
-	for _, tableName := range destinationTableNames {
-		if schema, ok := normalizeStmtGen.tableSchemaMapping[tableName]; ok && schema.System == protos.TypeSystem_PG {
-			if _, err := tx.Exec(ctx, setSessionReplicaRoleSQL); err != nil {
-				return 0, fmt.Errorf("failed to set session_replication_role to replica: %w", err)
-			}
-			break
-		}
-	}
-
-	batch := &pgx.Batch{}
-	var entries []batchEntry
-	for _, destinationTableName := range destinationTableNames {
-		normalizeStatements := normalizeStmtGen.generateNormalizeStatements(destinationTableName)
-		for _, stmt := range normalizeStatements {
-			batch.Queue(stmt, batchID, destinationTableName)
-			entries = append(entries, batchEntry{tableName: destinationTableName, statement: stmt})
-		}
-	}
-	batch.Queue(
-		fmt.Sprintf(updateMetadataForNormalizeRecordsSQL, c.metadataSchema, mirrorJobsTableIdentifier),
-		batchID, req.FlowJobName,
-	)
-
-	results := tx.SendBatch(ctx, batch)
-	defer results.Close()
-
-	totalRowsAffected := 0
-	for _, entry := range entries {
-		ct, err := results.Exec()
-		if err != nil {
-			c.logger.Error("error executing normalize statement",
-				slog.String("statement", entry.statement),
-				slog.Int64("batchID", batchID),
-				slog.String("destinationTableName", entry.tableName),
-				slog.Any("error", err),
-			)
-			return 0, fmt.Errorf("error executing normalize statement for table %s: %w", entry.tableName, err)
-		}
-		totalRowsAffected += int(ct.RowsAffected())
-	}
-
-	if _, err := results.Exec(); err != nil {
-		return 0, fmt.Errorf("failed to update metadata for NormalizeTables: %w", err)
-	}
-
-	if err := results.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close batch results: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("failed to commit normalize transaction: %w", err)
-	}
-
-	return totalRowsAffected, nil
 }
 
 // CreateRawTable creates a raw table, implementing the Connector interface.

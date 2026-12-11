@@ -385,9 +385,23 @@ func TestGenerateStatements_AlwaysIdentity(t *testing.T) {
 	require.Contains(t, normalizeSQL(fallback[0]), normalizeSQL(`("id","n","v") OVERRIDING SYSTEM VALUE SELECT`))
 	require.Contains(t, normalizeSQL(fallback[0]), normalizeSQL(`DO UPDATE SET "v"=EXCLUDED."v"`))
 	require.Contains(t, normalizeSQL(gen.generateFallbackStatements("public.id_only", idOnly)[0]),
-		normalizeSQL(`ON CONFLICT (id) DO NOTHING`))
+		normalizeSQL(`ON CONFLICT ("id") DO NOTHING`))
 
 	gen.alwaysIdentityColumns = nil
 	require.NotContains(t, gen.generateMergeStatement("public.test_table", schema, []string{""}), "OVERRIDING")
 	require.NotContains(t, gen.generateFallbackStatements("public.test_table", schema)[0], "OVERRIDING")
+}
+
+// TestGenerateFallbackStatements_MixedCaseKey quotes the primary key in ON CONFLICT, as an unquoted "Id"
+// would fold to id, which the table doesn't have.
+func TestGenerateFallbackStatements_MixedCaseKey(t *testing.T) {
+	schema := buildTableSchema([]*protos.FieldDescription{{Name: "Id", Type: "integer"}, {Name: "Val", Type: "text"}}, []string{"Id"})
+	gen := normalizeStmtGenerator{
+		rawTableName:       "_peerdb_raw_test",
+		tableSchemaMapping: map[string]*protos.TableSchema{"public.MixedCase": schema},
+		peerdbCols:         &protos.PeerDBColumns{},
+		metadataSchema:     "_peerdb_internal",
+	}
+	upsert := normalizeSQL(gen.generateFallbackStatements("public.MixedCase", schema)[0])
+	require.Contains(t, upsert, normalizeSQL(`ON CONFLICT ("Id") DO UPDATE SET`))
 }

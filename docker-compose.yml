@@ -34,7 +34,7 @@ x-flow-worker-env: &flow-worker-env
 services:
   catalog:
     container_name: catalog
-    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     command: -c config_file=/etc/postgresql.conf
     restart: unless-stopped
     ports:
@@ -108,14 +108,14 @@ services:
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_CORS_ORIGINS=http://localhost:3000
       - TEMPORAL_CSRF_COOKIE_INSECURE=true
-    image: temporalio/ui:2.58.0@sha256:d36185e811d0ce1720b8d3ca4d9ac4dac504b67181e9b5e3d3ca72b2294f3590
+    image: temporalio/ui:2.58.1@sha256:ac3c13eddb4547d830991bb5eee93a5d97140134522b7297fdb2be1fe25ef925
     ports:
       - 8085:8080
 
   # applies catalog schema migrations and exits
   flow-migrate:
     container_name: flow-migrate
-    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.18
     entrypoint: ["/home/peerdb/peer-flow", "migrate"]
     environment:
       <<: *catalog-config
@@ -125,7 +125,7 @@ services:
 
   flow-api:
     container_name: flow_api
-    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.18
     restart: unless-stopped
     ports:
       - 8112:8112
@@ -143,7 +143,7 @@ services:
 
   flow-snapshot-worker:
     container_name: flow-snapshot-worker
-    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-snapshot-worker:stable-v0.37.18
     restart: unless-stopped
     environment:
       <<: [*catalog-config, *flow-worker-env, *minio-config]
@@ -155,7 +155,7 @@ services:
 
   flow-worker:
     container_name: flow-worker
-    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.15
+    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.18
     restart: unless-stopped
     environment:
       <<: [*catalog-config, *flow-worker-env, *minio-config]
@@ -167,27 +167,9 @@ services:
       temporal-admin-tools:
         condition: service_healthy
 
-  peerdb:
-    container_name: peerdb-server
-    stop_signal: SIGINT
-    image: ghcr.io/peerdb-io/peerdb-server:stable-v0.37.15
-    restart: unless-stopped
-    environment:
-      <<: *catalog-config
-      PEERDB_PASSWORD:
-      PEERDB_FLOW_SERVER_ADDRESS: grpc://flow_api:8112
-      PEERDB_MIGRATIONS_DISABLED: true
-      RUST_LOG: info
-      RUST_BACKTRACE: 1
-    ports:
-      - 9900:9900
-    depends_on:
-      flow-migrate:
-        condition: service_completed_successfully
-
   peerdb-ui:
     container_name: peerdb-ui
-    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.15
+    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.18
     restart: unless-stopped
     ports:
       - 3000:3000

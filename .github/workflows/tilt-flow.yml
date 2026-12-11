@@ -40,6 +40,13 @@ on:
         type: string
         required: false
         default: ''
+      runner:
+        description: >-
+          GitHub-hosted runner label for the tilt job. flow.yml sets it per
+          source family.
+        type: string
+        required: false
+        default: ubuntu-latest-8-cores
       run_label:
         description: >-
           Short label identifying this run's version/flavor combination; used in
@@ -47,11 +54,33 @@ on:
         type: string
         required: false
         default: ''
-      go_build_cache_artifact:
+      go_build_cache_artifact_id:
         description: >-
-          Name of an artifact in this run holding prebuilt Go build cache
-          entries (flow.yml's go_build_cache job). Leave empty to compile
-          from setup-go's dependency cache alone.
+          ID of an unarchived artifact holding prebuilt Go build cache
+          entries as a zstd tarball (flow.yml's go_build_cache job). Leave
+          empty to compile from setup-go's dependency cache alone.
+        type: string
+        required: false
+        default: ''
+      go_build_cache_artifact_digest:
+        description: >-
+          SHA-256 digest of go_build_cache_artifact_id, as reported by
+          upload-artifact; the download is verified against it.
+        type: string
+        required: false
+        default: ''
+      flow_images_artifact_id:
+        description: >-
+          ID of an unarchived artifact holding the flow-api, flow-worker and
+          flow-snapshot-worker images as a zstd `docker save` tarball
+          (flow.yml's flow_images job). Leave empty to have Tilt build them.
+        type: string
+        required: false
+        default: ''
+      flow_images_artifact_digest:
+        description: >-
+          SHA-256 digest of flow_images_artifact_id, as reported by
+          upload-artifact; the download is verified against it.
         type: string
         required: false
         default: ''
@@ -156,6 +185,8 @@ permissions:
   # (RDS IAM auth tests).
   id-token: write
   contents: read
+  # actions: resolve the prebuilt Go build cache artifact's download URL.
+  actions: read
 
 concurrency:
   # Keyed per PR (falling back to the ref) and per input combination, so the
@@ -170,7 +201,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
-  # Tells the Tiltfile to skip services the tests don't use (nexus, UI).
+  # Tells the Tiltfile to skip services the tests don't use (UI).
   PEERDB_CI: "1"
   # All tilt CLI calls in this repo talk to the control API on this port (see tilt.sh).
   TILT_PORT: "10352"
@@ -215,7 +246,7 @@ env:
 
 jobs:
   tilt:
-    runs-on: ubuntu-latest-32-cores
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
       - uses: Kesin11/actions-timeline@460b1f8a750077029ad3589824d371b200e91dcf # v3.2.1
@@ -229,16 +260,6 @@ jobs:
           # checkout refuses fork code under pull_request_target unless opted in;
           # flow.yml's external-contributor environment gate is the human review.
           allow-unsafe-pr-checkout: true
-      # Samples CPU/memory/disk/network on the runner for the whole job and
-      # writes a report to the job summary; the post step runs even on failure.
-      # Must come after checkout: the collector keeps its data file in the
-      # workspace, which checkout wipes.
-      # Artifact name is keyed by run_label so flow.yml's matrix jobs don't collide.
-      - name: Runner telemetry
-        uses: tsviz/actions-runner-telemetry@c15eb88c652d9a26a572438a0d1b8c10af782e2e # v1.7.4
-        with:
-          upload-artifacts: true
-          artifact-name: runner-telemetry-${{ inputs.run_label || 'tilt' }}
 
       # Combination id for test-results ingestion steps
       - name: Compute run identity
@@ -251,75 +272,6 @@ jobs:
           suffix="$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '-' | tr -s '-' | sed 's/^-*//; s/-*$//')"
           echo "suffix=${suffix:-all}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: '1.27.3'
-          cache-dependency-path: |
-            flow/go.sum
-            flow/pkg/go.sum
-
-      # Layer the caller's prebuilt entries for this commit over setup-go's
-      # dependency cache. Best effort: without them the tests still compile,
-      # just from scratch.
-      - name: Download prebuilt Go build cache
-        if: inputs.go_build_cache_artifact != ''
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ inputs.go_build_cache_artifact }}
-          path: ${{ runner.temp }}/go-build-cache
-      - name: Unpack prebuilt Go build cache
-        if: inputs.go_build_cache_artifact != ''
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/go-build-cache/go-build-cache.tar.zst"
-          if [ ! -f "$archive" ]; then
-            echo "::warning::Prebuilt Go build cache not found; tests will compile from scratch."
-            exit 0
-          fi
-          gocache="$(go env GOCACHE)"
-          mkdir -p "$gocache"
-          tar -xf "$archive" --use-compress-program 'zstd -d -T0' -C "$gocache"
-          rm -rf "$RUNNER_TEMP/go-build-cache"
-
-      # Tilt's `proto-gen` resource runs ./generate-protos.sh (buf generate +
-      # go generate) on `tilt up`. The flow docker images and the host-run tests
-      # both consume the resulting flow/generated code, so buf must be on PATH.
-      - name: Install buf
-        uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1
-        with:
-          setup_only: true
-          github_token: ${{ github.token }}
-
-      - name: install lib-geos and pg_dump
-        run: |
-          # No need to update man pages on package install
-          sudo apt-get remove --purge man-db
-          # Add PGDG apt repo for latest PostgreSQL client packages
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update
-          # libgeos-dev: geometry support; retry: used by the test-results
-          # ingestion composite action's upload backoff.
-          sudo apt-get install -y libgeos-dev retry
-          # pg_dump must be >= the server major version; install v18 so it
-          # can dump PG 16, 17, and 18 (backward compatible).
-          sudo apt-get install -y postgresql-client-18
-          echo /usr/lib/postgresql/18/bin >> $GITHUB_PATH
-
-      - run: go mod download
-        working-directory: ./flow
-
-      - name: Install Tilt
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
-          tilt version
-
       - name: Prepare environment for Tilt
         run: |
           # Tilt reads .env at the project root; it is gitignored, so seed it
@@ -331,6 +283,75 @@ jobs:
           # but .env points the DBs at host.docker.internal. Map that name to the
           # loopback so the host can reach the docker-compose published ports.
           echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
+
+      # Optimization: Tilt pulls the service images one at a time. Pull them all in
+      # parallel in the background in advance, so they are on the runner when Tilt
+      # starts the services. If a pull here fails, Tilt pulls that image itself,
+      # and a pull still running here is joined, not repeated.
+      - name: Start pulling service images
+        continue-on-error: true
+        env:
+          ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
+        run: |
+          # Unset empty *_IMAGE pins, as the Tiltfile does, so compose uses ancillary.env.
+          for var in $(compgen -e); do
+            if [[ "$var" == *_IMAGE && -z "${!var}" ]]; then unset "$var"; fi
+          done
+          ./scripts/generate-test-environment.sh
+          images="$RUNNER_TEMP/service-images.txt"
+          {
+            docker compose -f docker-compose-dev.yml --env-file .env config --images \
+              catalog temporal temporal-admin-tools minio
+            docker compose -f ancillary-docker-compose.yml --env-file ancillary.env config --images \
+              $ANCILLARY_SERVICES
+          } > "$images"
+          nohup xargs -P 16 -n 1 docker pull --quiet < "$images" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: |
+            flow/go.sum
+            flow/pkg/go.sum
+
+      # Tilt's `proto-gen` resource runs ./generate-protos.sh (buf generate +
+      # go generate) on `tilt up`. The flow docker images and the host-run tests
+      # both consume the resulting flow/generated code, so buf must be on PATH.
+      - name: Install buf
+        uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1
+        with:
+          setup_only: true
+          github_token: ${{ github.token }}
+
+      - run: go mod download
+        working-directory: ./flow
+
+      - name: Install Tilt
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
+          tilt version
+
+      # Load the flow images built once by the caller, so Tilt runs them instead
+      # of compiling peer-flow in Docker on every runner. Must finish before
+      # Tilt starts, since Tilt brings the flow containers up right away. Best
+      # effort: on any failure Tilt builds the images itself.
+      - name: Load prebuilt flow images
+        if: inputs.flow_images_artifact_id != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.flow_images_artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.flow_images_artifact_digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/flow-images.tar.zst"
+          bash .github/scripts/fetch-artifact.sh "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive"
+          start=$SECONDS
+          zstd -d -T0 < "$archive" | docker load
+          rm -f "$archive"
+          echo "loaded in $((SECONDS - start))s"
+          # Read by the Tiltfile.
+          echo "PEERDB_CI_PREBUILT_FLOW_IMAGES=1" >> "$GITHUB_ENV"
 
       # Start Tilt.
       - name: Start Tilt
@@ -376,8 +397,8 @@ jobs:
             exit 1
           fi
 
-      # Start the requested ancillary services and wait
-      # until they (and their provisioning steps) are confirmed up and running.
+      # Start the requested ancillary services without waiting for them, so
+      # the host-side steps below overlap with Tilt bringing everything up.
       - name: Start requested ancillary services
         env:
           ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
@@ -397,6 +418,61 @@ jobs:
             tilt --port "$TILT_PORT" trigger "$svc"
           done
 
+      # Layer the caller's prebuilt entries for this commit over setup-go's
+      # dependency cache. Runs while Tilt brings the services up in the
+      # background. Best effort: without them the tests still compile,
+      # just from scratch. download-artifact fetches over a single stream, so
+      # fetch-artifact.sh resolves the artifact's blob URL and lets azcopy
+      # fetch it in parallel ranges instead.
+      - name: Fetch prebuilt Go build cache
+        if: inputs.go_build_cache_artifact_id != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.go_build_cache_artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.go_build_cache_artifact_digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/go-build-cache.tar.zst"
+          bash .github/scripts/fetch-artifact.sh "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive"
+          # Tilt's proto-gen runs `go run` on the same GOCACHE; let it finish first.
+          tilt --port "$TILT_PORT" wait --for=condition=Ready uiresource/proto-gen --timeout=300s
+          start=$SECONDS
+          gocache="$(go env GOCACHE)"
+          mkdir -p "$gocache"
+          zstd -d -T0 < "$archive" | tar -x -C "$gocache"
+          rm -f "$archive"
+          echo "unpacked in $((SECONDS - start))s"
+
+      # Only the host-run tests need these (Tilt's proto-gen and provisioning
+      # don't), so install them while Tilt starts up.
+      - name: install lib-geos and pg_dump
+        run: |
+          # No need to update man pages on package install
+          sudo apt-get remove --purge man-db
+          # Add PGDG apt repo for latest PostgreSQL client packages
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          # libgeos-dev: geometry support; retry: used by the test-results
+          # ingestion composite action's upload backoff.
+          sudo apt-get install -y libgeos-dev retry
+          # pg_dump must be >= the server major version; install v18 so it
+          # can dump PG 16, 17, and 18 (backward compatible).
+          sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> $GITHUB_PATH
+
+      # Wait until the requested ancillary services (and their provisioning
+      # steps) are confirmed up and running.
+      - name: Wait for ancillary services
+        env:
+          ANCILLARY_SERVICES: ${{ inputs.ancillary_services }}
+        run: |
+          set -euo pipefail
           wait_ready() {
             local res="$1"
             echo "Waiting for $res to be Ready..."
@@ -440,7 +516,7 @@ jobs:
           # feeds the image builds; flow-migrate applies the catalog schema;
           # catalog/flow-api/flow-worker/flow-snapshot-worker back the
           # suites; minio supports S3 staging.
-          MAIN_SERVICES="proto-gen catalog flow-migrate flow-api flow-worker flow-snapshot-worker minio"
+          MAIN_SERVICES="proto-gen catalog catalog-ready flow-migrate temporal-ready flow-api flow-worker flow-snapshot-worker minio"
           # Per-attempt wait budget (generous, since flow images are built here).
           PER_ATTEMPT_TIMEOUT=600
 
@@ -590,7 +666,7 @@ jobs:
       # role tests, assumed via OIDC. The tests read them as
       # FLOW_TESTS_RDS_IAM_AUTH_AWS_* / FLOW_TESTS_AWS_*
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         id: setup-aws
         with:
           audience: sts.amazonaws.com
@@ -620,6 +696,10 @@ jobs:
         working-directory: ./flow
         env:
           PKG_TEST_PACKAGES: ${{ inputs.pkg_test_packages }}
+          # e2eshared.RunSuite marks every subtest parallel, and go test's
+          # -parallel defaults to GOMAXPROCS (the core count). The tests mostly
+          # wait on the databases, so don't let the runner size cap them.
+          TEST_PARALLEL: '64'
           TEST_ENV: ${{ inputs.test_env }}
           TEST_BQ_CREDS: ${{ github.workspace }}/bq_service_account.json
           TEST_SF_CREDS: ${{ github.workspace }}/snowflake_creds.json
@@ -704,7 +784,7 @@ jobs:
             echo "$label selection: ${#pkgs[@]} packages, $(printf '%s\n' "${names[@]}" | sort -u | wc -l) tests"
             for package in "${pkgs[@]}"; do printf '%s package: %s\n' "$label" "$package"; done
             gotestsum --format standard-quiet --no-color --junitfile "$junitfile" -- \
-              -tags tilt "$@" -p 32 "${pkgs[@]}" -run "$regex" -timeout "$timeout" \
+              -tags tilt "$@" -p 32 -parallel "$TEST_PARALLEL" "${pkgs[@]}" -run "$regex" -timeout "$timeout" \
               -args -test.gocoverdir="$coverdir"
           }
 

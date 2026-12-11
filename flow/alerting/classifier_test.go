@@ -1282,6 +1282,13 @@ func TestTemporalKnownErrorsShouldBeCorrectlyClassified(t *testing.T) {
 				Code:   exceptions.ApplicationErrorTypeIrrecoverableExistingSlot.String(),
 			},
 		},
+		exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress: {
+			errorClass: ErrorNotifySnapshotNoProgress,
+			errInfo: ErrorInfo{
+				Source: ErrorSourceOther,
+				Code:   exceptions.ApplicationErrorTypeIrrecoverableSnapshotNoProgress.String(),
+			},
+		},
 	} {
 		t.Run(code.String(), func(t *testing.T) {
 			errorClass, errInfo := GetErrorClass(t.Context(), temporal.NewNonRetryableApplicationError(
@@ -1467,6 +1474,65 @@ func TestMongoFailedToParseWithoutResumeTokenStaysOther(t *testing.T) {
 		Source: ErrorSourceMongoDB,
 		Code:   "9",
 	}, errInfo, "Unexpected error info")
+}
+
+func TestMongoSocketIOErrorShouldBeRecoverable(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    29,
+		Message: "Socket IO error",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	assert.Equal(t, ErrorRetryRecoverable, errorClass, "Unexpected error class")
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "29",
+	}, errInfo, "Unexpected error info")
+}
+
+func TestMongoNonExistentPathWithoutSocketIOErrorStaysOther(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    29,
+		Name:    "NonExistentPath",
+		Message: "cannot use the part (a) of (a.b) to traverse the element",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	assert.Equal(t, ErrorOther, errorClass, "Unexpected error class")
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "29",
+	}, errInfo, "Unexpected error info")
+}
+
+func TestMongoMaxTimeMSExpiredWaitingForSnapshotShouldBeRecoverable(t *testing.T) {
+	// the driver wraps every MaxTimeMSExpired error with context.DeadlineExceeded
+	err := mongo.CommandError{
+		Code: 50,
+		Name: "MaxTimeMSExpired",
+		Message: "Error waiting for snapshot not less than { ts: Timestamp(1794773779, 657), t: -1 }, " +
+			"current relevant optime is { ts: Timestamp(1794773689, 892), t: 85 }. :: caused by :: operation exceeded time limit",
+		Wrapped: context.DeadlineExceeded,
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("client-side update lookup failed: %w", err))
+	require.Equal(t, ErrorRetryRecoverable, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "50",
+	}, errInfo)
+}
+
+func TestMongoMaxTimeMSExpiredOtherwiseStaysOther(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    50,
+		Name:    "MaxTimeMSExpired",
+		Message: "operation exceeded time limit",
+		Wrapped: context.DeadlineExceeded,
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorOther, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "50",
+	}, errInfo)
 }
 
 func TestMongoTooManyCursorsOpenedShouldNotifyUser(t *testing.T) {
@@ -1755,6 +1821,47 @@ func TestMySQLExecuteError(t *testing.T) {
 	}, errInfo)
 }
 
+func TestTLSRecordVersionMismatch(t *testing.T) {
+	t.Parallel()
+
+	recordErr := tls.RecordHeaderError{
+		Msg:          "received record with version 0 when expecting version 303",
+		RecordHeader: [5]byte{0x45, 0x00, 0x00, 0x00, 0x66},
+	}
+	recoverable := ErrorInfo{
+		Source: ErrorSourceNet,
+		Code:   "tls.RecordHeaderError",
+	}
+
+	// Postgres CDC source creation, as logged by the SyncFlow activity
+	cdcErr := fmt.Errorf("error checking publish_via_partition_root for publication %s: %w", "test_publication", recordErr)
+	errorClass, errInfo := GetErrorClass(t.Context(), cdcErr)
+	assert.Equal(t, ErrorRetryRecoverable, errorClass)
+	assert.Equal(t, recoverable, errInfo)
+
+	errorClass, errInfo = GetErrorClass(t.Context(), fmt.Errorf("failed in pull records when: %w", cdcErr))
+	assert.Equal(t, ErrorRetryRecoverable, errorClass)
+	assert.Equal(t, recoverable, errInfo)
+
+	// A tunnel already known to be bad keeps its SSH classification
+	errorClass, errInfo = GetErrorClass(t.Context(),
+		exceptions.NewSSHTunnelConnectionError(fmt.Errorf("ReceiveMessage failed: %w", recordErr)))
+	assert.Equal(t, ErrorNotifyConnectivity, errorClass)
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceSSH,
+		Code:   "TUNNEL_CONNECTION_LOST",
+	}, errInfo)
+
+	// Other record header errors are not covered
+	errorClass, errInfo = GetErrorClass(t.Context(),
+		fmt.Errorf("error getting major version: %w", tls.RecordHeaderError{Msg: "oversized record received with length 20527"}))
+	assert.Equal(t, ErrorOther, errorClass)
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceOther,
+		Code:   "UNKNOWN",
+	}, errInfo)
+}
+
 func TestClickHouseTooManyPartsWithTableName(t *testing.T) {
 	err := &clickhouse.Exception{
 		Code: int32(chproto.ErrTooManyParts),
@@ -1869,6 +1976,30 @@ func TestMySQLUnsupportedDDLShouldNotifyUser(t *testing.T) {
 		Code:   "UNSUPPORTED_SCHEMA_CHANGE",
 		AdditionalAttributes: map[AdditionalErrorAttributeKey]string{
 			ErrorAttributeKeyTable: "test_db.test_table",
+		},
+	}, errInfo)
+}
+
+func TestMySQLDateIntoTimestampShouldNotifyUnsupportedSchemaChange(t *testing.T) {
+	t.Parallel()
+
+	// before the converter wraps it, the date-only value surfaces as a bare parse error
+	bare := errors.New(
+		`[cdc] failed to pull records: parsing time "2012-04-15" as "2006-01-02 15:04:05.999999": cannot parse "" as "15"`)
+	errorClass, _ := GetErrorClass(t.Context(), bare)
+	assert.Equal(t, ErrorOther, errorClass)
+
+	err := exceptions.NewMySQLIncompatibleColumnTypeError(
+		"yamanai.squushy_overtide", "gamily", mysql.MYSQL_TYPE_DATE, "string", "timestamp")
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("[cdc] failed to pull records: %w", err))
+	assert.Equal(t, ErrorUnsupportedSchemaChange, errorClass)
+	assert.Equal(t, NotifyUser, errorClass.ErrorAction())
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceMySQL,
+		Code:   "UNSUPPORTED_SCHEMA_CHANGE",
+		AdditionalAttributes: map[AdditionalErrorAttributeKey]string{
+			ErrorAttributeKeyTable:  "yamanai.squushy_overtide",
+			ErrorAttributeKeyColumn: "gamily",
 		},
 	}, errInfo)
 }

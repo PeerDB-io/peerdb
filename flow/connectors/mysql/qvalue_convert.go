@@ -462,7 +462,7 @@ func binaryColumnLength(mytype byte, meta uint16) int {
 func QValueFromMysqlRowEvent(
 	ev *replication.TableMapEvent, idx int,
 	enums []string, sets []string,
-	qkind types.QValueKind, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
+	qkind types.QValueKind, typmod int32, val any, enc encoding.Encoding, logger log.Logger, coercionReported *bool,
 	wrapNonObjectJSON bool,
 ) (types.QValue, error) {
 	mytype := ev.ColumnType[idx]
@@ -589,7 +589,13 @@ func QValueFromMysqlRowEvent(
 		}
 		return types.QValueFloat64{Val: val}, nil
 	case decimal.Decimal:
-		return types.QValueNumeric{Val: val}, nil
+		// Every stored column has a typmod (a DOUBLE gets (22,0)) and type changes aren't propagated, so only trust it
+		// for numeric columns. Schemas stored before MySQL recorded numeric precision have TypeModifier 0.
+		if qkind != types.QValueKindNumeric || typmod <= 0 {
+			return types.QValueNumeric{Val: val}, nil
+		}
+		precision, scale := common.ParseNumericTypmod(typmod)
+		return types.QValueNumeric{Val: val, Precision: precision, Scale: scale}, nil
 	case int:
 		// YEAR: https://dev.mysql.com/doc/refman/8.4/en/year.html
 		return types.QValueInt16{Val: int16(val)}, nil
@@ -730,6 +736,10 @@ func QValueFromMysqlRowEvent(
 			}
 			tm, err := time.Parse("2006-01-02 15:04:05.999999", strings.ReplaceAll(val, "-00", "-01"))
 			if err != nil {
+				// A DATE value here means the source column changed from a datetime type to DATE.
+				if mytype == mysql.MYSQL_TYPE_DATE || mytype == mysql.MYSQL_TYPE_NEWDATE {
+					return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+				}
 				return nil, err
 			}
 			return types.QValueTimestamp{Val: tm.UTC()}, nil
@@ -812,6 +822,12 @@ func QValueFromMysqlRowEvent(
 		}
 	}
 
+	return nil, newIncompatibleColumnTypeError(ev, idx, mytype, val, qkind, logger)
+}
+
+func newIncompatibleColumnTypeError(
+	ev *replication.TableMapEvent, idx int, mytype byte, val any, qkind types.QValueKind, logger log.Logger,
+) error {
 	schemaName := string(ev.Schema)
 	tableName := string(ev.Table)
 	columnName := "__peerdb_unknown_" + strconv.Itoa(idx)
@@ -823,5 +839,5 @@ func QValueFromMysqlRowEvent(
 	err := exceptions.NewMySQLIncompatibleColumnTypeError(
 		fmt.Sprintf("%s.%s", schemaName, tableName), columnName, mytype, fmt.Sprintf("%T", val), qkindStr)
 	logger.Warn(err.Error())
-	return nil, err
+	return err
 }

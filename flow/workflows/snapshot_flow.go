@@ -345,15 +345,50 @@ func (s *SnapshotFlowExecution) cloneTablesWithSlot(
 	return nil
 }
 
+// failOnNoProgress checks every hour that the snapshot still completes partitions.
+// It returns a context that it cancels when the check fails, and a getter for the error of that check.
+func failOnNoProgress(ctx workflow.Context, config *protos.FlowConnectionConfigsCore) (workflow.Context, func() error) {
+	var noProgressErr error
+	ctx, cancel := workflow.WithCancel(ctx)
+	snapshotStart := workflow.Now(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		checkCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: time.Minute,
+		})
+		for workflow.Sleep(ctx, time.Hour) == nil {
+			if err := workflow.ExecuteActivity(
+				checkCtx, snapshot.FailSnapshotWithoutProgress, config.FlowJobName, config.Env, snapshotStart,
+			).Get(ctx, nil); err != nil {
+				if ctx.Err() == nil {
+					noProgressErr = err
+					cancel()
+				}
+				return
+			}
+		}
+	})
+	return ctx, func() error { return noProgressErr }
+}
+
 func SnapshotFlowWorkflow(
 	ctx workflow.Context,
 	config *protos.FlowConnectionConfigsCore,
-) error {
+) (err error) {
 	se := &SnapshotFlowExecution{
 		config: config,
 		logger: log.With(workflow.GetLogger(ctx),
 			slog.String(string(shared.FlowNameKey), config.FlowJobName),
 			slog.String("sourcePeer", config.SourceName)),
+	}
+
+	if config.DoInitialSnapshot && !config.Resync && !isTableAdditionChild(ctx) {
+		var noProgressErr func() error
+		ctx, noProgressErr = failOnNoProgress(ctx, config)
+		defer func() {
+			if checkErr := noProgressErr(); checkErr != nil {
+				err = checkErr
+			}
+		}()
 	}
 
 	numTablesInParallel := int(max(config.SnapshotNumTablesInParallel, 1))

@@ -27,7 +27,7 @@ We support different modes of streaming - log based (CDC), cursor based (timesta
 git clone git@github.com:PeerDB-io/peerdb.git
 cd peerdb
 
-# Run docker containers: postgres as catalog, temporal, PeerDB server, PeerDB flow API + workers, PeerDB UI
+# Run docker containers: postgres as catalog, temporal, PeerDB flow API + workers, PeerDB UI
 # Requires docker and docker-compose installed: https://docs.docker.com/engine/install/
 bash ./run-peerdb.sh
 # OR for local development, images will be built locally.
@@ -35,12 +35,9 @@ bash ./run-peerdb.sh
 # https://buf.build/docs/installation
 bash ./generate-protos.sh
 bash ./dev-peerdb.sh
-
-# connect to peerdb and query away (Use psql version >=14.0)
-psql "port=9900 host=localhost password=peerdb"
 ```
 
-<img src="images/peerdb-demo.gif" width="512" />
+Once the containers are up, open the PeerDB UI at <http://localhost:3000> (<http://localhost:3030> for `dev-peerdb.sh`) to create peers and mirrors.
 
 ### **IMPORTANT: Ensuring ClickHouse Access to MinIO**
 
@@ -78,18 +75,6 @@ PeerDB is now available natively in ClickHouse Cloud (Generally Available). Lear
 <a href="https://clickhouse.com/cloud/clickpipes/postgres-cdc-connector">
 <img src="images/in-clickpipes.png" width="512" />
 </a>
-
-#### **Postgres-compatible SQL interface to do ETL**
-
-The Postgres-compatible SQL interface for ETL is unique to PeerDB and enables you to operate in a language you are familiar with. You can do ETL the same way you work with your databases.
-
-You can use Postgres’ ecosystem to manage your ETL —
-
-1. Client tools like pgAdmin, psql to run SQL commands.
-2. BI tools like Grafana, Tableau to visually monitor syncs and transforms.
-3. Database migration and versioning tools like Flyway to manage your ETL.
-4. Any language (e.g., Python, Go, Node.js) and Scheduler (Airflow) for development.
-5. And many more.
 
 ## Status
 
@@ -148,6 +133,8 @@ Then you can just run:
 ```bash
 ./tilt.sh
 ```
+
+To use a Temporal that is already running instead of the bundled one, set `EXTERNAL_TEMPORAL_HOST_PORT` in your environment or `.env`, e.g. `EXTERNAL_TEMPORAL_HOST_PORT=host.docker.internal:7233`. Tilt then skips the `temporal`, `temporal-admin-tools` and `temporal-ui` containers and points the flow services at that address. The Temporal must have the `default` namespace and the `MirrorName` search attribute (`temporal operator search-attribute create --name MirrorName --type Text --namespace default`). Host-side e2e tests connect to `localhost:7233`, so they need the external Temporal at that address too.
 
 And follow the status of the services and access logs through the Tilt UI at http://localhost:10352/. [Dozzle](https://dozzle.dev/) is also included at http://localhost:8118/, providing real-time container resource utilization metrics (CPU, memory) and log streaming for all running Docker containers.
 

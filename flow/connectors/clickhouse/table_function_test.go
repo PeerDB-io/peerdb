@@ -10,8 +10,10 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	chinternal "github.com/PeerDB-io/peerdb/flow/internal/clickhouse"
+	"github.com/PeerDB-io/peerdb/flow/model"
 	peerdb_clickhouse "github.com/PeerDB-io/peerdb/flow/pkg/clickhouse"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/datatypes"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -324,4 +326,34 @@ func TestBuildInsertFromTableFunctionQuerySourceSchema(t *testing.T) {
 			require.Equal(t, tc.expected, query)
 		})
 	}
+}
+
+// TestTypedCDCTableSchemaNumericPrecision checks the query-based CDC Avro schema carries the
+// column's numeric precision/scale, since ClickHouse rejects an Avro decimal whose
+// precision/scale differ from the destination Decimal(P, S).
+func TestTypedCDCTableSchemaNumericPrecision(t *testing.T) {
+	tableSchema := &protos.TableSchema{
+		Columns: []*protos.FieldDescription{
+			{Name: "amount", Type: string(types.QValueKindNumeric), TypeModifier: datatypes.MakeNumericTypmod(38, 9)},
+			{Name: "unbounded", Type: string(types.QValueKindNumeric), TypeModifier: -1},
+		},
+	}
+	tableMapping := &protos.TableMapping{DestinationTableIdentifier: "t1"}
+
+	schema, _, _ := typedCDCTableSchema(tableSchema, tableMapping, defaultIsDeletedColName, versionColName)
+	require.Equal(t, int16(38), schema.Fields[0].Precision)
+	require.Equal(t, int16(9), schema.Fields[0].Scale)
+	require.Equal(t, int16(0), schema.Fields[1].Precision)
+	require.Equal(t, int16(0), schema.Fields[1].Scale)
+
+	avroSchema, err := model.GetAvroSchemaDefinition(t.Context(),
+		map[string]string{"PEERDB_CLICKHOUSE_UNBOUNDED_NUMERIC_AS_STRING": "false"}, "t1", schema, protos.DBType_CLICKHOUSE,
+		model.ConstructColumnNameAvroFieldMap(schema.Fields))
+	require.NoError(t, err)
+	require.JSONEq(t,
+		`{"type":"record","name":"ch_t1","fields":[`+
+			`{"name":"amount_0","type":{"type":"bytes","logicalType":"decimal","precision":38,"scale":9}},`+
+			`{"name":"unbounded_1","type":{"type":"bytes","logicalType":"decimal","precision":76,"scale":38}},`+
+			`{"name":"_peerdb_is_deleted_2","type":"long"},{"name":"_peerdb_version_3","type":"long"}]}`,
+		avroSchema.Schema.String())
 }
