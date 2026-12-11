@@ -1292,9 +1292,8 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 				return ErrorNotifyMVOrView, chErrorInfo
 			}
 			if isExecErr && execErr.JSONParse() {
-				// When PeerDB's own query converts to JSON, a rejected source value is a PeerDB bug
 				if execErr.JSONCast() {
-					return ErrorOther, chErrorInfo
+					return ErrorUnsupportedDatatype, chErrorInfo
 				}
 				return ErrorNotifyDestinationModified, chErrorInfo
 			}
