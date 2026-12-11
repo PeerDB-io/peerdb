@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/PeerDB-io/peerdb/flow/alerting"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/monitoring"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -344,6 +345,13 @@ func pullCore[Items model.Items](
 		return fmt.Errorf("failed to read PEERDB_CLICKHOUSE_ENABLE_JSON: %w", err)
 	}
 
+	if req.ReplicateDDL && !c.ddlCaptureChecked {
+		if err := ddl.CheckInstalledVersion(ctx, c.conn); err != nil {
+			return err
+		}
+		c.ddlCaptureChecked = true
+	}
+
 	cdc, err := c.NewPostgresCDCSource(ctx, &PostgresCDCConfig{
 		CatalogPool:                              catalogPool,
 		OtelManager:                              otelManager,
@@ -362,12 +370,12 @@ func pullCore[Items model.Items](
 		InternalVersion:                          req.InternalVersion,
 		Flags:                                    req.Flags,
 		NativeJSONEnabled:                        nativeJSONEnabled,
+		ReplicateDDL:                             req.ReplicateDDL,
 	})
 	if err != nil {
 		c.logger.Error("error creating cdc source", slog.Any("error", err))
 		return err
 	}
-
 	if err := PullCdcRecords(ctx, cdc, req, processor, &c.replLock); err != nil {
 		c.logger.Error("error pulling records", slog.Any("error", err))
 		return err
@@ -840,9 +848,28 @@ func (c *PostgresConnector) SetupReplication(
 	})
 	defer stopSlotCreateWarning()
 
+	// DDL capture must exist before the slot does, or DDL after the slot's starting point is lost.
+	srcTables := make([]string, 0, len(req.TableNameMapping))
+	for src := range req.TableNameMapping {
+		srcTables = append(srcTables, src)
+	}
+	if req.ReplicateDdl {
+		if err := ddl.CheckCapture(ctx, c.conn, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+
 	// Create the replication slot and publication
-	return c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
+	res, err := c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
 		req.DoInitialSnapshot, skipSnapshotExport, req.Env)
+	if err != nil || !req.ReplicateDdl {
+		return res, err
+	}
+	// the state replicated DDL starts from, on the stream right after the slot's starting point
+	if err := ddl.TrackTables(ctx, c.conn, srcTables); err != nil {
+		return model.SetupReplicationResult{}, err
+	}
+	return res, nil
 }
 
 func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string) error {
@@ -1125,7 +1152,10 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 		}
 	}
 
-	return nil
+	if !req.ReplicateDdl {
+		return nil
+	}
+	return ddl.TrackTables(ctx, c.conn, additionalSrcTables)
 }
 
 func (c *PostgresConnector) RemoveTablesFromPublication(ctx context.Context, req *protos.RemoveTablesFromPublicationInput) error {

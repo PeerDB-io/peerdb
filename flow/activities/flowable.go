@@ -2016,6 +2016,7 @@ func (a *FlowableActivity) AddTablesToPublication(ctx context.Context, cfg *prot
 		FlowJobName:      cfg.FlowJobName,
 		PublicationName:  cfg.PublicationName,
 		AdditionalTables: additionalTableMappings,
+		ReplicateDdl:     cfg.GetPostgresCdcConfig().GetReplicateDdl(),
 	}); err != nil {
 		return a.Alerter.LogFlowError(ctx, cfg.FlowJobName, err)
 	}

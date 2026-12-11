@@ -55,6 +55,7 @@ type PostgresConnector struct {
 	replLock               sync.Mutex
 	closeLock              sync.Mutex
 	pgVersion              shared.PGVersion
+	ddlCaptureChecked      bool
 	// the destination of the mirror this connector pulls CDC for, when it's a source
 	cdcDestinationType protos.DBType
 	cdcStoreEnabled    bool

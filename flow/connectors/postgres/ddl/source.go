@@ -182,6 +182,8 @@ type Decoded struct {
 	Payload []byte
 	// RelIDs are the source relids the message describes
 	RelIDs []uint32
+	// Tables are the relations the message describes, as the statement left them
+	Tables []TableChange
 }
 
 // Decode checks that this PeerDB can apply a captured message's payload. The source is trusted:
@@ -196,5 +198,5 @@ func Decode(payload []byte) (Decoded, error) {
 	for _, table := range msg.Tables {
 		relIDs = append(relIDs, uint32(table.OID))
 	}
-	return Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs}, nil
+	return Decoded{CommandTag: msg.Tag, Payload: payload, RelIDs: relIDs, Tables: msg.Tables}, nil
 }

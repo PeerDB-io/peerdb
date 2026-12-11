@@ -1,6 +1,8 @@
 package connpostgres
 
 import (
+	"encoding/binary"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/log"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/otel_metrics"
@@ -100,6 +103,100 @@ func TestProcessMessageInvalidMessage(t *testing.T) {
 	require.Nil(t, rec)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error parsing logical message (msgType=\"S\", walStart=0/1)")
+}
+
+// ddlPayload is a captured ALTER TABLE describing relids 10 and 20.
+var ddlPayload = fmt.Sprintf(`{"v": %d, "tag": "ALTER TABLE", "tables": [{"oid": "10"}, {"oid": "20"}]}`, ddl.Version)
+
+// ddlMessage encodes a transactional pgoutput 'M' message at LSN 0x10.
+func ddlMessage(prefix string, content []byte) []byte {
+	b := []byte{'M', 1}
+	b = binary.BigEndian.AppendUint64(b, 0x10)
+	b = append(b, prefix...)
+	b = append(b, 0)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(content)))
+	return append(b, content...)
+}
+
+func TestProcessDDLMessage(t *testing.T) {
+	process := func(p *PostgresCDCSource, data []byte) (model.Record[model.RecordItems], error) {
+		xld := pglogrepl.XLogData{WALStart: 0x10, ServerWALEnd: 0x20, WALData: data}
+		return processMessage(t.Context(), p, model.NewCDCStream[model.RecordItems](0), xld, xld.WALStart, 0,
+			qProcessor{}, map[string]struct{}{})
+	}
+
+	p := newTestCDCSource(t)
+	p.customTypeMapping = map[uint32]pkg_pg.CustomDataType{} // no connection to fetch it from
+	p.replicateDDL = true
+	p.srcTableIDNameMapping = map[uint32]string{10: "app.t1"}
+	rec, err := process(p, ddlMessage(ddl.MessagePrefix, []byte(ddlPayload)))
+	require.NoError(t, err)
+	ddlRec, ok := rec.(*model.DDLRecord[model.RecordItems])
+	require.True(t, ok, "got %T", rec)
+	require.JSONEq(t, ddlPayload, ddlRec.Payload)
+	require.Equal(t, int64(0x10), ddlRec.CheckpointID)
+	require.Equal(t, map[uint32]string{10: "app.t1"}, ddlRec.MirroredTables, "only mirrored relids are kept")
+
+	// a message this PeerDB cannot read stops the pull, rather than losing its DDL
+	_, err = process(p, ddlMessage(ddl.MessagePrefix, []byte(`garbage`)))
+	require.ErrorContains(t, err, "cannot read the DDL message at LSN 0/10: invalid DDL message")
+
+	// other prefixes, and mirrors that do not replicate DDL, get ordinary MessageRecords
+	rec, err = process(p, ddlMessage("other", []byte(ddlPayload)))
+	require.NoError(t, err)
+	require.IsType(t, &model.MessageRecord[model.RecordItems]{}, rec)
+	p.replicateDDL = false
+	rec, err = process(p, ddlMessage(ddl.MessagePrefix, []byte(ddlPayload)))
+	require.NoError(t, err)
+	require.IsType(t, &model.MessageRecord[model.RecordItems]{}, rec)
+}
+
+// Partitions and inheritance children a DDL message attaches, detaches, creates or drops are
+// remapped to, or no longer remapped to, their mirrored parent from the message on.
+func TestProcessDDLMessageFollowsHierarchy(t *testing.T) {
+	p := newTestCDCSource(t)
+	p.customTypeMapping = map[uint32]pkg_pg.CustomDataType{}
+	p.replicateDDL = true
+	// 10 is a mirrored partitioned table with partitions 11 and 12; 20 a mirrored table with an
+	// inheritance child 21; 30 a table that is not mirrored, with a partition 31
+	p.srcTableIDNameMapping = map[uint32]string{10: "App.Parent", 20: "App.Base"}
+	p.childToParentRelIDMapping = map[uint32]uint32{11: 10, 12: 10}
+	p.idToRelKindMap = map[uint32]byte{10: 'p'}
+	apply := func(tables string) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"v": %d, "tag": "ALTER TABLE", "tables": %s}`, ddl.Version, tables)
+		xld := pglogrepl.XLogData{WALStart: 0x10, ServerWALEnd: 0x20, WALData: ddlMessage(ddl.MessagePrefix, []byte(payload))}
+		_, err := processMessage(t.Context(), p, model.NewCDCStream[model.RecordItems](0), xld, xld.WALStart, 0,
+			qProcessor{}, map[string]struct{}{})
+		require.NoError(t, err)
+	}
+
+	// DETACH 11, ATTACH 13: the parent's children list
+	apply(`[{"oid": "10", "post": {"relkind": "p", "children": [{"oid": "12"}, {"oid": "13"}]}}]`)
+	require.Equal(t, map[uint32]uint32{12: 10, 13: 10}, p.childToParentRelIDMapping)
+	// CREATE TABLE ... PARTITION OF: the child's parents
+	apply(`[{"oid": "14", "post": {"relkind": "r", "partition_bound": "FOR VALUES IN (4)",
+		"parents": [{"oid": "10", "schema": "App", "name": "Parent"}]}}]`)
+	require.Equal(t, map[uint32]uint32{12: 10, 13: 10, 14: 10}, p.childToParentRelIDMapping)
+	// DROP TABLE of a partition
+	apply(`[{"oid": "12", "post": null}]`)
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, p.childToParentRelIDMapping)
+	// a partition of a table that is not mirrored stays as it is
+	apply(`[{"oid": "31", "post": {"relkind": "r", "partition_bound": "DEFAULT", "parents": [{"oid": "30"}]}},
+		{"oid": "30", "post": {"relkind": "p", "children": [{"oid": "31"}]}}]`)
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, p.childToParentRelIDMapping)
+
+	// inheritance children are remapped only when the mirror handles inheritance
+	inherit := `[{"oid": "21", "post": {"relkind": "r", "parents": [{"oid": "20", "schema": "App", "name": "Base"}]}}]`
+	apply(inherit)
+	require.NotContains(t, p.childToParentRelIDMapping, uint32(21))
+	p.handleInheritanceForNonPartitionedTables = true
+	apply(inherit)
+	require.Equal(t, uint32(20), p.childToParentRelIDMapping[21])
+	require.Equal(t, byte('r'), p.idToRelKindMap[20])
+	// NO INHERIT
+	apply(`[{"oid": "21", "post": {"relkind": "r", "parents": null}}]`)
+	require.Equal(t, map[uint32]uint32{13: 10, 14: 10}, p.childToParentRelIDMapping)
 }
 
 // TestDefaultExprFromPostgresMissingValue feeds in scalar values extracted from attmissingval; want
