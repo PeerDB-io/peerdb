@@ -176,6 +176,7 @@ func TestUpdateParents(t *testing.T) {
 		require.Equal(t, []string{
 			`CREATE TABLE IF NOT EXISTS "App"."P2" PARTITION OF "dst"."T1" FOR VALUES FROM (10) TO (20)`,
 			`ALTER TABLE "dst"."T1" ATTACH PARTITION "App"."P2" FOR VALUES FROM (10) TO (20)`,
+			`ALTER TABLE "App"."P2" OWNER TO "alice"`,
 		}, sqls(plan))
 		require.Empty(t, plan.Notices)
 		require.Equal(t, []ChildRef{p1, p2}, storedChildren(t, states))
