@@ -93,10 +93,15 @@ func (p *planner) notice(object string, page bool, format string, args ...any) {
 }
 
 // planRelation dispatches one relation of the message: mirrored tables and their descendants are
-// diffed, everything else (tables outside the mirror) is ignored.
+// diffed, views and materialized views are reproduced, everything else (tables outside the
+// mirror) is ignored.
 func (p *planner) planRelation(tc *TableChange) {
 	if target, ok := p.targets[tc.OID]; ok {
 		p.planMirroredTable(tc, target)
+		return
+	}
+	if tc.Post != nil && (tc.Post.Relkind == "v" || tc.Post.Relkind == "m") {
+		p.planView(tc)
 	}
 }
 
@@ -141,6 +146,13 @@ func (p *planner) planDroppedObjects() {
 	}
 	for i := len(p.msg.Dropped) - 1; i >= 0; i-- {
 		d := &p.msg.Dropped[i]
+		if d.ObjectType == "view" || d.ObjectType == "materialized view" {
+			p.droppedViews = append(p.droppedViews, Statement{
+				SQL:          "DROP " + strings.ToUpper(d.ObjectType) + " IF EXISTS " + d.Identity,
+				OnlyIfExists: &ObjectRef{Kind: KindRelation, Name: d.Identity},
+			})
+			continue
+		}
 		// internal and auto dependents (array and row types, owned sequences) go with their owner
 		if !d.Original && !d.Normal {
 			continue
