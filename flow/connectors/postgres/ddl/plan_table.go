@@ -1,6 +1,7 @@
 package ddl
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -105,14 +106,13 @@ func (p *planner) planMirroredTable(tc *TableChange, target Target) {
 }
 
 type tableDiff struct {
-	p       *planner
-	pre     *TableState
-	post    *TableState
-	dest    string
-	target  Target
-	added   []*Column
-	altered [][2]*Column // pre and post of the columns that stay
-	out     [numPhases][]Statement
+	p      *planner
+	pre    *TableState
+	post   *TableState
+	dest   string
+	target Target
+	added  []*Column
+	out    [numPhases][]Statement
 	// renamedColumns is set when a column was renamed: generation expressions that name the
 	// column then change text without changing meaning, and the destination's own rename
 	// already updated them.
@@ -162,6 +162,7 @@ func (d *tableDiff) diff() {
 	d.diffIndexes()
 	d.diffTriggers()
 	d.diffPolicies()
+	d.diffTableSettings()
 	d.diffChildren()
 }
 
@@ -242,7 +243,6 @@ func (d *tableDiff) diffColumns() {
 		}
 	}
 	d.renamedColumns = len(renames) > 0
-	d.altered = altered
 
 	// A rename or an added column can take the name of a column that is dropped in the same
 	// statement, and renames can swap names: drop those columns first, and rename through
@@ -287,6 +287,22 @@ func (d *tableDiff) diffColumns() {
 	for _, c := range d.added {
 		d.addColumn(c)
 	}
+	// comments go by the post names, which the renames above give the destination's columns
+	for _, ab := range altered {
+		if !eqPtr(ab[0].Comment, ab[1].Comment) {
+			d.commentColumn(ab[1].Name, ab[1].Comment)
+		}
+	}
+	for _, c := range d.added {
+		if c.Comment != nil {
+			d.commentColumn(c.Name, c.Comment)
+		}
+	}
+}
+
+func (d *tableDiff) commentColumn(name string, comment *string) {
+	d.guarded(phaseOther, d.colRef(name), nil,
+		fmt.Sprintf("COMMENT ON COLUMN %s.%s IS %s", d.dest, qi(name), qlOrNull(comment)))
 }
 
 func identityClause(identity string) string {
@@ -593,12 +609,23 @@ func (d *tableDiff) diffConstraints() {
 				d.alterGuarded(phaseCreate, d.conRef(b.Name), nil,
 					"ALTER CONSTRAINT "+qi(b.Name)+" "+deferrability(b))
 			}
+			if !eqPtr(a.Comment, b.Comment) {
+				d.commentConstraint(b.Name, b.Comment)
+			}
 		}
 	}
 	slices.SortStableFunc(creates, byConstraintRank)
 	for _, c := range creates {
 		d.alterGuarded(phaseCreate, nil, d.conRef(c.Name), "ADD CONSTRAINT "+qi(c.Name)+" "+c.Def)
+		if c.Comment != nil {
+			d.commentConstraint(c.Name, c.Comment)
+		}
 	}
+}
+
+func (d *tableDiff) commentConstraint(name string, comment *string) {
+	d.guarded(phaseOther, d.conRef(name), nil,
+		fmt.Sprintf("COMMENT ON CONSTRAINT %s ON %s IS %s", qi(name), d.dest, qlOrNull(comment)))
 }
 
 func deferrability(c *Constraint) string {
@@ -659,6 +686,9 @@ func (d *tableDiff) diffIndexes() {
 				d.guarded(phaseRename, d.idxRef(a.Name), d.idxRef(b.Name),
 					"ALTER INDEX "+d.qindex(a.Name)+" RENAME TO "+qi(b.Name))
 			}
+			if !eqPtr(a.Comment, b.Comment) {
+				d.commentIndex(b.Name, b.Comment)
+			}
 		}
 	}
 }
@@ -675,6 +705,13 @@ func (d *tableDiff) createIndex(x *Index) {
 	d.emit(phaseCreate, Statement{
 		SQL: "CREATE " + unique + "INDEX IF NOT EXISTS " + qi(x.Name) + " ON " + d.dest + " USING " + *x.Using,
 	})
+	if x.Comment != nil {
+		d.commentIndex(x.Name, x.Comment)
+	}
+}
+
+func (d *tableDiff) commentIndex(name string, comment *string) {
+	d.guarded(phaseOther, d.idxRef(name), nil, "COMMENT ON INDEX "+d.qindex(name)+" IS "+qlOrNull(comment))
 }
 
 // diffChildren reproduces partitions and inheritance children joining and leaving the table. The
