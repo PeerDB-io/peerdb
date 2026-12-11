@@ -109,3 +109,10 @@ path when changing one of them.
   When recovering from a missing destination column, do not silently stop replicating that column. Check whether
   it still exists in the source and whether the mirror configuration includes it. Apply the same care to types,
   nullability, and defaults, including their effect on existing rows.
+- Postgres → Postgres mirrors with `replicate_ddl` take a different path (`flow/connectors/postgres/ddl/README.md`).
+  - Normalize, not Sync, applies DDL, in the batch transaction between the rows around it.
+  - The schema normalize merges with comes from `peerdb_ddl_table_schemas`, not from the catalog.
+  - Pull emits no schema deltas.
+
+  When changing raw-table, normalize-statement or batch code, keep normalize's DDL segment filter and the
+  commit-point progress record consistent with it.
