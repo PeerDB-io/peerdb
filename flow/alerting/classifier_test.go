@@ -135,6 +135,27 @@ func TestUnwrappedPgErrorShouldKeepPostgresSource(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestDDLReplicationErrorWrappingPgErrorShouldKeepDDLCode(t *testing.T) {
+	t.Parallel()
+
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of table events"}
+	err := fmt.Errorf("normalize: %w",
+		exceptions.NewDDLReplicationError("public.events", `failed to apply "ALTER TABLE"`, pgErr, true))
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyDDLReplication, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourcePostgres, Code: "DDL_REPLICATION_BLOCKED"}, errInfo)
+
+	err = exceptions.NewDDLReplicationError("public.events", "table rewritten", pgErr, false)
+	errorClass, errInfo = GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyDDLReplication, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourcePostgres, Code: "DDL_REPLICATION_NOTICE"}, errInfo)
+
+	err = exceptions.NewDDLReplicationError("", "cannot read the DDL message at LSN 0/10", pgconn.ErrConnClosed, true)
+	errorClass, errInfo = GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyConnectivity, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourceNet, Code: "CONN_CLOSED"}, errInfo)
+}
+
 func TestQRepMissingWatermarkTableShouldBeSourceTableMissing(t *testing.T) {
 	t.Parallel()
 
