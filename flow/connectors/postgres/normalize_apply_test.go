@@ -3,6 +3,8 @@
 package connpostgres
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
@@ -865,4 +868,106 @@ func TestNormalizeRecordsTruncateLaterBatch(t *testing.T) {
 	})
 	require.NoError(t, err)
 	checkApplyCase(t, c, job, ac)
+}
+
+// TestNormalizeRecordsTruncateBetweenDDL truncates tables between two replicated DDL statements: each segment
+// truncates only for its own TRUNCATE rows, and drops only its own rows before them. The tables take the three
+// ways a table is applied: MERGE (Tr, which the second statement adds a column to), source order (Mv, whose key
+// moves) and MERGE with replay (Sw, whose unique code the truncated row held).
+//
+// The parallelism setting must not apply: merged on a worker connection, Tr's rows after ADD COLUMN would wait for
+// the lock the batch's uncommitted ALTER TABLE holds while the batch waits for them, until the timeout.
+func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	c := newApplyConnector(t)
+	job := "apply_" + strings.ToLower(common.RandomString(8))
+	_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job, ReplicateDdl: true})
+	require.NoError(t, err)
+	_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
+	require.NoError(t, err)
+	_, err = c.conn.Exec(ctx, fmt.Sprintf(`create schema %[1]s; create table %[1]s."Tr"(id int primary key, v text);
+		create table %[1]s."Mv"(id int primary key, v text); create table %[1]s."Sw"(id int primary key, code text unique)`, job))
+	require.NoError(t, err)
+
+	tr := applyCase{table: "Tr", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}}
+	mv := applyCase{table: "Mv", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "6:f 7:g"}
+	sw := applyCase{table: "Sw", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}}, expect: "2:x"}
+
+	for _, r := range []struct {
+		table       string
+		data, match string
+		seq, ts     int
+		typ         int
+	}{
+		{"Tr", `{"id":"1","v":"a"}`, `{}`, 0, 1, 0},
+		{"Mv", `{"id":"1","v":"a"}`, `{}`, 0, 2, 0},
+		{"Sw", `{"id":"1","code":"x"}`, `{}`, 0, 3, 0},
+		{"Tr", `{"id":"2","v":"b"}`, `{}`, 1, 10, 0},
+		{"Tr", `{}`, `{}`, 1, 11, truncateRecordType},
+		{"Mv", `{}`, `{}`, 1, 11, truncateRecordType},
+		{"Sw", `{}`, `{}`, 1, 11, truncateRecordType},
+		{"Tr", `{"id":"3","v":"c"}`, `{}`, 1, 12, 0},
+		{"Mv", `{"id":"5","v":"e"}`, `{}`, 1, 13, 0},
+		{"Mv", `{"id":"6","v":"f"}`, `{"id":"5","v":null}`, 1, 14, 1},
+		{"Sw", `{"id":"2","code":"x"}`, `{}`, 1, 15, 0},
+		{"Tr", `{"id":"4","v":"d","w":"z"}`, `{}`, 2, 20, 0},
+		{"Mv", `{"id":"7","v":"g"}`, `{}`, 2, 21, 0},
+	} {
+		_, err := c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.%s (_peerdb_uid, _peerdb_timestamp, _peerdb_destination_table_name,
+			_peerdb_data, _peerdb_record_type, _peerdb_match_data, _peerdb_batch_id, _peerdb_unchanged_toast_columns, %s)
+			values (gen_random_uuid(), $1, $2, $3, $4, $5, 1, '', $6)`, c.metadataSchema, getRawTableIdentifier(job), ddl.SeqColumn),
+			r.ts, job+"."+r.table, r.data, r.typ, r.match, r.seq)
+		require.NoError(t, err)
+	}
+
+	const trOID = 100
+	trState := func(cols ...ddl.Column) *ddl.TableState {
+		return &ddl.TableState{
+			OID: trOID, Schema: "src", Name: "Tr", QName: `src."Tr"`, Relkind: "r", Persistence: "p", ReplicaIdentity: "d",
+			Owner: "app", Columns: cols,
+			Indexes: []ddl.Index{{
+				OID: 101, Name: "Tr_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+				Def: `CREATE UNIQUE INDEX "Tr_pkey" ON src."Tr" USING btree (id)`,
+			}},
+		}
+	}
+	id := ddl.Column{Attnum: 1, Name: "id", Type: "integer", NotNull: true, IsLocal: true}
+	v := ddl.Column{Attnum: 2, Name: "v", Type: "text", IsLocal: true}
+	w := ddl.Column{Attnum: 3, Name: "w", Type: "text", IsLocal: true}
+	var pending []ddl.PendingDDL
+	for seq, msg := range []ddl.Message{
+		{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: trOID, Post: trState(id, v)}}},
+		{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Tr" ADD COLUMN w text`,
+			Tables: []ddl.TableChange{{OID: trOID, Post: trState(id, v, w)}},
+		},
+	} {
+		msg.Version = ddl.Version
+		payload, err := json.Marshal(msg)
+		require.NoError(t, err)
+		pending = append(pending, ddl.PendingDDL{
+			Seq: int32(seq), LSN: int64(seq + 1), Payload: string(payload), MirroredTables: map[uint32]string{trOID: "src.Tr"},
+		})
+	}
+	tx, err := c.conn.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, c.ddlApplier().StoreBatch(ctx, tx, job, 1, pending))
+	require.NoError(t, tx.Commit(ctx))
+
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{
+			job + ".Tr": applySchema(tr), job + ".Mv": applySchema(mv), job + ".Sw": applySchema(sw),
+		},
+		TableMappings: []*protos.TableMapping{{SourceTableIdentifier: "src.Tr", DestinationTableIdentifier: job + ".Tr"}},
+		Env:           map[string]string{"PEERDB_POSTGRES_NORMALIZE_PARALLELISM": "4"},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.DDLNotices)
+
+	tr.cols, tr.expect = append(tr.cols, [2]string{"w", "text"}), "3:c: 4:d:z"
+	for _, ac := range []applyCase{tr, mv, sw} {
+		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+	}
 }

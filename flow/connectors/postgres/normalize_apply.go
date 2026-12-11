@@ -177,7 +177,8 @@ type destinationTableIndexInfo struct {
 }
 
 /*
-batchTablesSQL lists the destination tables of batch $1. $2 has every mirror table:
+batchTablesSQL lists the destination tables of batch $1, or of its DDL segment $3 for mirrors that replicate DDL.
+$2 has every mirror table:
 {"<table>": {"q": "<quoted table name>", "k": ["<primary key column>", ...]}}.
 
 For each table it returns:
@@ -207,7 +208,7 @@ const batchTablesSQL = `WITH mirror_tables AS (
 			OR x._peerdb_record_type = 2 AND EXISTS(SELECT FROM unnest(m.keys) k WHERE x._peerdb_data->>k IS NULL)) AS key_moved,
 		bool_or(x._peerdb_record_type = 3) AS truncated
 	FROM %s.%s x LEFT JOIN mirror_tables m ON m.name = x._peerdb_destination_table_name
-	WHERE x._peerdb_batch_id = $1
+	WHERE x._peerdb_batch_id = $1%s
 	GROUP BY 1
 )
 SELECT b.name, coalesce(b.has_old_tuple AND b.key_moved, false) AS primary_key_moves, b.truncated,
@@ -243,7 +244,12 @@ func (c *PostgresConnector) readBatchTables(
 		return nil, err
 	}
 
-	rows, err := tx.Query(ctx, fmt.Sprintf(batchTablesSQL, c.metadataSchema, gen.rawTableName), batchID, string(mirrorTablesJSON))
+	args := []any{batchID, string(mirrorTablesJSON)}
+	if gen.ddlSegment != nil {
+		args = append(args, *gen.ddlSegment)
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(batchTablesSQL, c.metadataSchema, gen.rawTableName, gen.ddlSegmentFilter("x.", "$3")),
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("error while retrieving table names for normalization: %w", err)
 	}
@@ -297,11 +303,17 @@ func (c *PostgresConnector) planBatch(
 	var statements []batchStatement
 	replicaRole := batchStatement{sql: setSessionReplicaRoleSQL, failure: "failed to set session_replication_role to replica"}
 	if slices.ContainsFunc(tables, func(t batchTable) bool { return gen.tableSchemaMapping[t.name].System == protos.TypeSystem_PG }) {
-		statements = append(statements, replicaRole, batchStatement{
+		settings := batchStatement{
 			sql:     "SELECT set_config('" + normalizeBatchIDSetting + "', $1, true)",
 			args:    []any{strconv.FormatInt(batchID, 10)},
 			failure: "failed to set the normalize batch ID",
-		})
+		}
+		if gen.ddlSegment != nil {
+			settings.sql += ", set_config('" + normalizeDDLSegmentSetting + "', $2, true)"
+			settings.args = append(settings.args, strconv.Itoa(int(*gen.ddlSegment)))
+			settings.failure = "failed to set the normalize batch ID and DDL segment"
+		}
+		statements = append(statements, replicaRole, settings)
 	}
 
 	gen.dst = make(map[string]destinationTableIndexInfo, len(tables))
@@ -353,9 +365,13 @@ func tableStatements(batchID int64, t batchTable, gen *normalizeStmtGenerator) (
 	case isPgTypeSystem && t.hasSecondaryUniqueIndex:
 		return []batchStatement{{sql: gen.generateMergeOrReplayStatement(t.name), table: t.name}}, false
 	default:
+		args := []any{batchID, t.name}
+		if gen.ddlSegment != nil {
+			args = append(args, *gen.ddlSegment)
+		}
 		var statements []batchStatement
 		for _, sql := range gen.generateNormalizeStatements(t.name) {
-			statements = append(statements, batchStatement{sql: sql, args: []any{batchID, t.name}, table: t.name, countRows: true})
+			statements = append(statements, batchStatement{sql: sql, args: args, table: t.name, countRows: true})
 		}
 		return statements, true
 	}

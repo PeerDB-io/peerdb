@@ -25,11 +25,15 @@ func (n *normalizeStmtGenerator) generateOrderedStatement(dstTable string) strin
 // valid intermediate states (e.g. swapping two values); replaying the changes in order reaches the same final state.
 func (n *normalizeStmtGenerator) generateMergeOrReplayStatement(dstTable string) string {
 	statements := n.generateNormalizeStatements(dstTable)
+	segment := ""
+	if n.ddlSegment != nil {
+		segment = fmt.Sprintf(", current_setting('%s')::int", normalizeDDLSegmentSetting)
+	}
 	executes := make([]string, 0, len(statements))
 	for _, sql := range statements {
-		// the statements take the batch ID as $1 and the table as $2
-		executes = append(executes, fmt.Sprintf("EXECUTE %s USING current_setting('%s')::bigint, %s::text;",
-			utils.QuoteLiteral(sql), normalizeBatchIDSetting, utils.QuoteLiteral(dstTable)))
+		// the statements take the batch ID as $1, the table as $2 and the DDL segment as $3
+		executes = append(executes, fmt.Sprintf("EXECUTE %s USING current_setting('%s')::bigint, %s::text%s;",
+			utils.QuoteLiteral(sql), normalizeBatchIDSetting, utils.QuoteLiteral(dstTable), segment))
 	}
 	return doBlock(fmt.Sprintf(`#variable_conflict use_column
 BEGIN
@@ -169,12 +173,17 @@ func (n *normalizeStmtGenerator) orderedBlock(dstTable string) string {
 	// column, so a user column named like the variable (e.g. r) can't be mistaken for it.
 	// o reads _peerdb_data || _peerdb_match_data: the old value where the old tuple has one, else the new one.
 	// batch_id reads the setting once: a filter on current_setting() would call it for every raw row.
-	return fmt.Sprintf(`<<_peerdb_apply>> DECLARE r record; batch_id bigint := current_setting('%s')::bigint; BEGIN
+	segment := ""
+	if n.ddlSegment != nil {
+		segment = fmt.Sprintf(" ddl_segment int := current_setting('%s')::int;", normalizeDDLSegmentSetting)
+	}
+	return fmt.Sprintf(`<<_peerdb_apply>> DECLARE r record; batch_id bigint := current_setting('%s')::bigint;%s BEGIN
 FOR r IN SELECT %s FROM %s.%s x, jsonb_to_record(x._peerdb_data) n(%s),
 jsonb_to_record(x._peerdb_data || coalesce(x._peerdb_match_data, '{}')) o(%s)
 WHERE x._peerdb_batch_id = _peerdb_apply.batch_id AND x._peerdb_destination_table_name = %s%s ORDER BY x._peerdb_timestamp
-LOOP %s END LOOP; END`, normalizeBatchIDSetting, strings.Join(sel, ","),
+LOOP %s END LOOP; END`, normalizeBatchIDSetting, segment, strings.Join(sel, ","),
 		n.metadataSchema, n.rawTableName, strings.Join(newDefs, ","), strings.Join(oldDefs, ","),
-		utils.QuoteLiteral(dstTable), n.afterLastTruncate(dstTable, "x._peerdb_", "_peerdb_apply.batch_id", utils.QuoteLiteral(dstTable)),
+		utils.QuoteLiteral(dstTable),
+		n.rawRowsFilter(dstTable, "x.", "_peerdb_apply.batch_id", utils.QuoteLiteral(dstTable), "_peerdb_apply.ddl_segment"),
 		body)
 }

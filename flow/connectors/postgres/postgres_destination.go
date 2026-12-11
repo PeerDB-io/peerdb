@@ -348,7 +348,7 @@ func (c *PostgresConnector) NormalizeRecords(
 		return model.NormalizeResponse{}, err
 	}
 
-	alwaysIdentityColumns, err := c.getAlwaysIdentityColumns(ctx, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
+	alwaysIdentityColumns, err := getAlwaysIdentityColumns(ctx, c.conn, slices.Collect(maps.Keys(req.TableNameSchemaMapping)))
 	if err != nil {
 		return model.NormalizeResponse{}, err
 	}
@@ -366,56 +366,68 @@ func (c *PostgresConnector) NormalizeRecords(
 		alwaysIdentityColumns: alwaysIdentityColumns,
 	}
 
-	parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
-	if err != nil {
-		return model.NormalizeResponse{}, err
-	}
-	if parallelism < 1 {
-		return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
-	}
-	// c.conn applies tables too, so it counts toward the parallelism
-	workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
-	defer func() {
-		for _, conn := range workers {
-			conn.Close(ctx)
-		}
-	}()
-	for range cap(workers) {
-		conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
-		if err != nil {
-			return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
-		}
-		workers = append(workers, conn)
-		// a worker idles while a batch has no table for it
-		setIdleSessionTimeout(ctx, conn, c.logger)
-	}
-
-	totalRowsAffected := 0
-	for batchID := normBatchID + 1; batchID <= req.SyncBatchID; batchID++ {
-		unchangedToastColumnsMap, err := c.getTableNametoUnchangedCols(ctx, req.FlowJobName, batchID)
+	rows := 0
+	var notices []error
+	if req.ReplicateDDL {
+		// one transaction per batch applies the DDL between the rows around it, so it ignores
+		// PEERDB_POSTGRES_NORMALIZE_PARALLELISM: a table committed on its own would see the DDL out of order
+		res, err := c.normalizeRecordsWithDDL(ctx, req, normBatchID, &normalizeStmtGen)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
-		normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
-
-		rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
+		rows, notices = res.Rows, res.Notices
+	} else {
+		parallelism, err := internal.PeerDBPostgresNormalizeParallelism(ctx, req.Env)
 		if err != nil {
 			return model.NormalizeResponse{}, err
 		}
-		totalRowsAffected += rowsAffected
-		c.logger.Info("normalize: committed batch to destination",
-			slog.Int64("batchID", batchID),
-			slog.Int64("syncBatchID", req.SyncBatchID),
-			slog.Int("rowsAffected", rowsAffected),
-		)
+		if parallelism < 1 {
+			return model.NormalizeResponse{}, fmt.Errorf("PEERDB_POSTGRES_NORMALIZE_PARALLELISM must be at least 1, got %d", parallelism)
+		}
+		// c.conn applies tables too, so it counts toward the parallelism
+		workers := make([]*pgx.Conn, 0, max(min(parallelism, len(req.TableNameSchemaMapping))-1, 0))
+		defer func() {
+			for _, conn := range workers {
+				conn.Close(ctx)
+			}
+		}()
+		for range cap(workers) {
+			conn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
+			if err != nil {
+				return model.NormalizeResponse{}, fmt.Errorf("failed to connect for concurrent normalize: %w", err)
+			}
+			workers = append(workers, conn)
+			// a worker idles while a batch has no table for it
+			setIdleSessionTimeout(ctx, conn, c.logger)
+		}
+
+		for batchID := normBatchID + 1; batchID <= req.SyncBatchID; batchID++ {
+			unchangedToastColumnsMap, err := c.getTableNametoUnchangedCols(ctx, req.FlowJobName, batchID)
+			if err != nil {
+				return model.NormalizeResponse{}, err
+			}
+			normalizeStmtGen.unchangedToastColumnsMap = unchangedToastColumnsMap
+
+			rowsAffected, err := c.normalizeBatch(ctx, batchID, req, &normalizeStmtGen, workers)
+			if err != nil {
+				return model.NormalizeResponse{}, err
+			}
+			rows += rowsAffected
+			c.logger.Info("normalize: committed batch to destination",
+				slog.Int64("batchID", batchID),
+				slog.Int64("syncBatchID", req.SyncBatchID),
+				slog.Int("rowsAffected", rowsAffected),
+			)
+		}
 	}
-	c.logger.Info(fmt.Sprintf("normalized %d records", totalRowsAffected))
+	c.logger.Info("normalized records", slog.Int("rows", rows))
 
 	c.cleanupOldRawBatches(ctx, req.Env, rawTableIdentifier, req.SyncBatchID)
 
 	return model.NormalizeResponse{
 		StartBatchID: normBatchID + 1,
 		EndBatchID:   req.SyncBatchID,
+		DDLNotices:   notices,
 	}, nil
 }
 
@@ -459,7 +471,11 @@ func (c *PostgresConnector) cleanupOldRawBatches(
 // getAlwaysIdentityColumns returns, per destination table, the GENERATED ALWAYS AS IDENTITY columns
 // (e.g. recreated by pg_dump from the source), which normalize must insert with OVERRIDING SYSTEM VALUE
 // and must not update.
-func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables []string) (map[string][]string, error) {
+func getAlwaysIdentityColumns(
+	ctx context.Context, conn interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	}, tables []string,
+) (map[string][]string, error) {
 	quotedTables := make([]string, 0, len(tables))
 	for _, table := range tables {
 		parsed, err := common.ParseTableIdentifier(table)
@@ -469,7 +485,7 @@ func (c *PostgresConnector) getAlwaysIdentityColumns(ctx context.Context, tables
 		quotedTables = append(quotedTables, parsed.String())
 	}
 
-	rows, err := c.conn.Query(ctx, `SELECT t.idx, a.attname
+	rows, err := conn.Query(ctx, `SELECT t.idx, a.attname
 		FROM unnest($1::text[]) WITH ORDINALITY AS t(name, idx)
 		JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
 		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attidentity = 'a'`, quotedTables)
