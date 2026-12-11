@@ -324,12 +324,7 @@ func (c *ClickHouseConnector) insertFromURLBatch(
 		stagedFormat:              format,
 	}
 
-	chSettings := chinternal.NewCHSettings(c.chVersion)
-	if config.Version >= shared.InternalVersion_AlwaysUseDateTime64Inference {
-		chSettings.Add(chinternal.SettingInputFormatTryInferDates, "0")
-		chSettings.Add(chinternal.SettingInputFormatTryInferDatetimes, "1")
-		chSettings.Add(chinternal.SettingInputFormatTryInferDatetimesOnlyDatetime64, "1")
-	}
+	chSettings := chinternal.NewInsertSettings(c.chVersion, config.Version)
 	// BigQuery dates span 0001-01-01..9999-12-31. Older ClickHouse versions limit Date32 to 1900-01-01..2299-12-31
 	// and the Parquet reader throws on anything outside; saturate clamps to that range, as PeerDB does elsewhere.
 	chSettings.Add(chinternal.SettingDateTimeOverflowBehavior, "saturate")
