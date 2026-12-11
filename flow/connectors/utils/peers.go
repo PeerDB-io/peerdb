@@ -117,19 +117,28 @@ func CreatePeerNoValidate(
 
 	onConflict := "NOTHING"
 	if allowUpdate {
-		onConflict = "UPDATE SET type = $2,options = $3,enc_key_id = $4"
+		// mirrors refer to a peer by id, so an update must not turn it into a peer of another type
+		onConflict = "UPDATE SET type = $2,options = $3,enc_key_id = $4 WHERE peers.type = EXCLUDED.type"
 	}
 
-	if _, err := pool.Exec(ctx, `
+	tag, err := pool.Exec(ctx, `
 		INSERT INTO peers (name, type, options, enc_key_id)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (name) DO `+onConflict,
 		peer.Name, peerType, encryptedConfig, keyID,
-	); err != nil {
+	)
+	if err != nil {
 		return &protos.CreatePeerResponse{
 			Status: protos.CreatePeerStatus_FAILED,
 			Message: fmt.Sprintf("failed to upsert into peers table for %s peer %s: %s",
 				peer.Type, peer.Name, err.Error()),
+		}, nil
+	}
+	if allowUpdate && tag.RowsAffected() == 0 {
+		return &protos.CreatePeerResponse{
+			Status: protos.CreatePeerStatus_FAILED,
+			Message: fmt.Sprintf("peer %s already exists with a type other than %s, drop it before creating a %s peer with this name",
+				peer.Name, peer.Type, peer.Type),
 		}, nil
 	}
 
