@@ -53,7 +53,7 @@ func PlanMessage(msg *Message, targets map[OID]Target) (Plan, error) {
 		states = append(states, tc.Post)
 	}
 	targets = withDescendants(targets, states)
-	p := &planner{msg: msg, targets: targets}
+	p := &planner{msg: msg, targets: targets, deps: newDepSet()}
 	// a parent's membership statements create and attach the children planned after it
 	tables := make([]*TableChange, 0, len(msg.Tables))
 	for i := range msg.Tables {
@@ -63,6 +63,9 @@ func PlanMessage(msg *Message, targets map[OID]Target) (Plan, error) {
 	for _, tc := range tables {
 		p.planRelation(tc)
 	}
+	p.planDeps()
+	p.planStandaloneTypes()
+	p.planDroppedObjects()
 
 	var plan Plan
 	for _, part := range [][]Statement{p.droppedViews, p.ensure, p.tables, p.views, p.standalone, p.dropped} {
@@ -75,6 +78,7 @@ func PlanMessage(msg *Message, targets map[OID]Target) (Plan, error) {
 type planner struct {
 	msg          *Message
 	targets      map[OID]Target
+	deps         *depSet
 	droppedViews []Statement
 	ensure       []Statement
 	tables       []Statement
@@ -126,6 +130,40 @@ func withDescendants(targets map[OID]Target, states []*TableState) map[OID]Targe
 		}
 	}
 	return out
+}
+
+func (p *planner) planDroppedObjects() {
+	typtypes := make(map[OID]string)
+	for _, tc := range p.msg.Types {
+		if tc.Pre != nil {
+			typtypes[tc.OID] = tc.Pre.TypType
+		}
+	}
+	for i := len(p.msg.Dropped) - 1; i >= 0; i-- {
+		d := &p.msg.Dropped[i]
+		// internal and auto dependents (array and row types, owned sequences) go with their owner
+		if !d.Original && !d.Normal {
+			continue
+		}
+		var st Statement
+		switch d.ObjectType {
+		case "type", "domain":
+			if strings.HasSuffix(d.Identity, "[]") {
+				continue
+			}
+			kw := "TYPE"
+			if d.ObjectType == "domain" || typtypes[d.ObjID] == "d" {
+				kw = "DOMAIN"
+			}
+			st = Statement{
+				SQL:          fmt.Sprintf("DROP %s IF EXISTS %s", kw, d.Identity),
+				OnlyIfExists: &ObjectRef{Kind: KindType, Name: d.Identity},
+			}
+		default:
+			continue
+		}
+		p.dropped = append(p.dropped, st)
+	}
 }
 
 func qi(name string) string {
