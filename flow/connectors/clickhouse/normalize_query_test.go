@@ -1,6 +1,7 @@
 package connclickhouse
 
 import (
+	"strings"
 	"testing"
 
 	chproto "github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -237,5 +238,68 @@ func TestBuildQueryNullableJSON(t *testing.T) {
 			require.Contains(t, query, plainUpdate, destinationType)
 			require.NotContains(t, query, "Nullable(JSON)", destinationType)
 		}
+	})
+}
+
+// TestBuildQueryAddedColumnDefault checks a column added with a source default takes that default when
+// the raw row has no key for it: rows synced before the ADD COLUMN but normalized after it would otherwise
+// write the type's zero value, and that newer version replaces the default on merge. An explicit value,
+// even an empty one, still wins since its key is present.
+func TestBuildQueryAddedColumnDefault(t *testing.T) {
+	region := "'US'"
+	start := "'13:14:15'"
+	newSchema := func() map[string]*protos.TableSchema {
+		return map[string]*protos.TableSchema{"t1_dst": {
+			TableIdentifier:   "src.t1",
+			PrimaryKeyColumns: []string{"id"},
+			System:            protos.TypeSystem_Q,
+			Columns: []*protos.FieldDescription{
+				{Name: "id", Type: string(types.QValueKindInt64), TypeModifier: -1},
+				{Name: "Data_Region", Type: string(types.QValueKindString), TypeModifier: -1, DefaultExpr: &region},
+				{Name: "start", Type: string(types.QValueKindTime), TypeModifier: -1, DefaultExpr: &start},
+			},
+		}}
+	}
+	mappings := []*protos.TableMapping{{
+		SourceTableIdentifier:      "src.t1",
+		DestinationTableIdentifier: "t1_dst",
+		Columns:                    []*protos.ColumnSetting{{SourceName: "Data_Region", DestinationType: "LowCardinality(String)"}},
+	}}
+	build := func(t *testing.T, flags []string) string {
+		t.Helper()
+		query, err := NewNormalizeQueryGenerator(
+			"t1_dst", newSchema(), mappings,
+			1, 0,
+			true, false,
+			nil, "_peerdb_raw_t1", &chproto.Version{Major: 25, Minor: 8}, false, "", shared.InternalVersion_Latest, flags,
+			protos.DBType_MYSQL,
+		).BuildQuery(t.Context())
+		require.NoError(t, err)
+		return query
+	}
+
+	t.Run("string default", func(t *testing.T) {
+		query := build(t, nil)
+		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'Data_Region'), "+
+			"JSONExtract(_peerdb_data, 'Data_Region', 'LowCardinality(String)'), "+
+			"CAST(materialize('US'), 'LowCardinality(String)')) AS `Data_Region`,")
+		require.Contains(t, query, "if(JSONHas(_peerdb_match_data, 'Data_Region'), "+
+			"JSONExtract(_peerdb_match_data, 'Data_Region', 'LowCardinality(String)'), "+
+			"CAST(materialize('US'), 'LowCardinality(String)')) AS `Data_Region`,")
+		require.Contains(t, query, "JSONExtract(_peerdb_data, 'id', 'Int64') AS `id`,")
+		require.Equal(t, 2, strings.Count(query, "JSONHas("))
+	})
+
+	t.Run("time default with Time64", func(t *testing.T) {
+		query := build(t, []string{shared.Flag_ClickHouseTime64Enabled})
+		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'start'), "+
+			"toTime64OrNull(JSONExtractString(_peerdb_data, 'start'), 6), CAST(materialize('13:14:15'), 'Time64(6)')) AS `start`,")
+	})
+
+	t.Run("time default without Time64 is not applied", func(t *testing.T) {
+		// legacy DateTime64 time holds an offset from the epoch, which the literal does not describe
+		query := build(t, nil)
+		require.NotContains(t, query, "JSONHas(_peerdb_data, 'start')")
+		require.NotContains(t, query, "13:14:15")
 	})
 }

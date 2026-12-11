@@ -2375,11 +2375,14 @@ func (s ClickHouseSuite) Test_PG_AlterTableAddColumnDefault() {
 		vals[i] = c.val
 	}
 
+	// Row 3 is decoded before the ALTER but normalized after it, so its raw data has no key for the
+	// new columns; it has to fall back to their defaults.
 	require.NoError(s.t, s.source.Exec(s.t.Context(),
 		fmt.Sprintf(`BEGIN;
+			INSERT INTO %s (id) VALUES (3);
 			ALTER TABLE %s %s;
 			ALTER TABLE %s ALTER COLUMN c_changed SET DEFAULT 'current', ALTER COLUMN c_dropped DROP DEFAULT;
-		COMMIT`, srcFullName, strings.Join(adds, ", "), srcFullName)))
+		COMMIT`, srcFullName, srcFullName, strings.Join(adds, ", "), srcFullName)))
 
 	// Row 2 arrives through CDC carrying its own values, so the ordinary path is exercised alongside
 	// row 1's read-time default.
