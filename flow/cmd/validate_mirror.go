@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	connmongo "github.com/PeerDB-io/peerdb/flow/connectors/mongo"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -259,6 +260,28 @@ func (h *FlowRequestHandler) checkTableMappings(
 func (h *FlowRequestHandler) checkAdditionalTables(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) APIError {
 	if apiErr := h.checkTableMappings(ctx, cfg); apiErr != nil {
 		return apiErr
+	}
+	peer, err := connectors.LoadPeer(ctx, h.pool, cfg.SourceName)
+	if err != nil {
+		return NewInternalApiError(fmt.Errorf("failed to load source peer %s: %w", cfg.SourceName, err))
+	}
+	if peer.Type == protos.DBType_MONGO {
+		srcConn, srcClose, err := connectors.GetAs[*connmongo.MongoConnector](ctx, cfg.Env, peer)
+		if err != nil {
+			return NewFailedPreconditionApiError(fmt.Errorf("failed to create source connector: %w", err))
+		}
+		defer srcClose(ctx)
+		if err := srcConn.ValidateCollections(ctx, cfg.TableMappings); err != nil {
+			if missing, ok := errors.AsType[*common.SourceTablesMissingError](err); ok {
+				return NewFailedPreconditionApiError(missing, NewSourceTableMissingErrorDetails(missing.Tables)...)
+			}
+			return NewFailedPreconditionApiError(
+				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
+		}
+		if err := srcConn.ValidateDeletePreimage(ctx, cfg.TableMappings); err != nil {
+			return NewFailedPreconditionApiError(
+				fmt.Errorf("failed to validate source connector %s: %w", cfg.SourceName, err))
+		}
 	}
 	dstConn, dstClose, err := connectors.GetByNameAs[connectors.DestinationTableValidationConnector](
 		ctx, cfg.Env, h.pool, cfg.DestinationName,
