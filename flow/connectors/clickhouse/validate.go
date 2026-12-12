@@ -3,6 +3,7 @@ package connclickhouse
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model/qvalue"
 	chvalidate "github.com/PeerDB-io/peerdb/flow/pkg/clickhouse"
+	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
 func engineToString(e protos.TableEngine) (string, error) {
@@ -173,8 +175,54 @@ func (c *ClickHouseConnector) ValidateMirrorDestination(
 		); err != nil {
 			return err
 		}
+
+		// source NULLs are written as default values into these columns during CDC; logged to size
+		// how many mirrors would be affected before turning this into a validation error
+		if columns := nullableMismatchColumns(processedMapping[dstTableName], chColumns, tableMapping); len(columns) > 0 {
+			c.logger.Warn("[clickhouse] existing destination table has Nullable columns while NULL preservation is disabled",
+				slog.String("table", dstTableName), slog.Any("columns", columns))
+		}
 	}
 	return nil
+}
+
+// nullableMismatchColumns returns the destination columns that are Nullable in an existing table
+// while the mirror normalizes their nullable source column as non-nullable.
+func nullableMismatchColumns(
+	srcSchema *protos.TableSchema,
+	dstSchema []chvalidate.ClickHouseColumn,
+	tableMapping *protos.TableMapping,
+) []string {
+	isNullable := func(clickHouseType string) bool {
+		return strings.HasPrefix(clickHouseType, "Nullable(") || strings.HasPrefix(clickHouseType, "LowCardinality(Nullable(")
+	}
+	var columns []string
+	for _, srcField := range srcSchema.Columns {
+		if !srcField.Nullable {
+			continue
+		}
+		colSetting := findColumnSetting(srcField.Name, tableMapping.GetColumns())
+		if srcSchema.NullableEnabled || colSetting.GetNullableEnabled() {
+			continue
+		}
+		// with NULL preservation disabled an explicit destination type is the type normalization extracts,
+		// and the date and time types are parsed with ...OrNull functions that keep NULL
+		switch destinationType := colSetting.GetDestinationType(); {
+		case destinationType == "":
+			//nolint:exhaustive // only the kinds that normalize to a date or time type
+			switch types.QValueKind(srcField.Type) {
+			case types.QValueKindTimestamp, types.QValueKindTimestampTZ, types.QValueKindDate,
+				types.QValueKindTime, types.QValueKindTimeTZ:
+				continue
+			}
+		case isNullable(destinationType), slices.Contains([]string{"DateTime64(6)", "Date32", "Time64(6)"}, destinationType):
+			continue
+		}
+		if dstField, ok := findDestinationColumn(srcField.Name, dstSchema, tableMapping.GetColumns()); ok && isNullable(dstField.Type) {
+			columns = append(columns, dstField.Name)
+		}
+	}
+	return columns
 }
 
 func (c *ClickHouseConnector) ValidateDestinationTables(_ context.Context, tableMappings []*protos.TableMapping) error {
