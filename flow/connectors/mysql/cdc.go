@@ -770,19 +770,17 @@ func (c *MySqlConnector) PullRecords(
 	}
 
 	recordSourceEventLag := func(ctx context.Context, event *replication.BinlogEvent, receivedAt time.Time) {
-		if _, isHeartbeat := event.Event.(*replication.HeartbeatEvent); isHeartbeat {
-			// A heartbeat means there is currently no source change event to lag behind.
-			// Reset the gauge so a previously backlogged, now-idle pipe does not retain
-			// the old source-lag value.
-			otelManager.Metrics.SourceLagGauge.Record(ctx, 0)
-			return
-		}
-
 		// GTID commit timestamps are precise transaction timestamps. Other binlog
 		// events only have the common header timestamp, which is seconds-resolution
 		// but lets older MySQL/MariaDB versions report source lag as well.
 		timestampMicros := int64(event.Header.Timestamp) * int64(time.Second/time.Microsecond)
 		switch ev := event.Event.(type) {
+		case *replication.HeartbeatEvent:
+			// A heartbeat means there is currently no source change event to lag behind.
+			// Reset the gauge so a previously backlogged, now-idle pipe does not retain
+			// the old source-lag value.
+			otelManager.Metrics.SourceLagGauge.Record(ctx, 0)
+			return
 		case *replication.GTIDEvent:
 			if ev.ImmediateCommitTimestamp > 0 {
 				timestampMicros = int64(ev.ImmediateCommitTimestamp)
@@ -791,6 +789,14 @@ func (c *MySqlConnector) PullRecords(
 			if ev.ImmediateCommitTimestamp > 0 {
 				timestampMicros = int64(ev.ImmediateCommitTimestamp)
 			}
+		case *replication.MariadbGTIDEvent, *replication.QueryEvent, *replication.TableMapEvent,
+			*replication.RowsEvent, *replication.RowsQueryEvent, *replication.IntVarEvent, *replication.XIDEvent,
+			*replication.MariadbAnnotateRowsEvent, *replication.BeginLoadQueryEvent, *replication.ExecuteLoadQueryEvent:
+		default:
+			// Binlog file headers and rotations carry the file's creation or rotation time,
+			// which is unrelated to any change, e.g. every stream starts with the current
+			// file's FORMAT_DESCRIPTION_EVENT.
+			return
 		}
 
 		if timestampMicros > 0 {
