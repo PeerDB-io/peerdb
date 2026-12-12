@@ -22,16 +22,12 @@ func (c *MongoConnector) ValidateCheck(ctx context.Context) error {
 
 func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.FlowConnectionConfigsCore) error {
 	tables := make([]*common.QualifiedTable, 0, len(cfg.TableMappings))
-	var deletePreimageTables []*common.QualifiedTable
 	for _, tm := range cfg.TableMappings {
 		t, err := common.ParseTableIdentifier(tm.SourceTableIdentifier)
 		if err != nil {
 			return err
 		}
 		tables = append(tables, t)
-		if tm.MongoConfig.GetDeletePreimage() {
-			deletePreimageTables = append(deletePreimageTables, t)
-		}
 	}
 	if err := shared_mongo.ValidateCollections(ctx, c.client, tables); err != nil {
 		return err
@@ -42,11 +38,28 @@ func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.F
 		return nil
 	}
 
-	if len(deletePreimageTables) > 0 {
-		if err := shared_mongo.ValidatePreAndPostImages(ctx, c.client, deletePreimageTables); err != nil {
-			return err
-		}
+	if err := c.ValidateDeletePreimage(ctx, cfg.TableMappings); err != nil {
+		return err
 	}
 
 	return shared_mongo.ValidateOplogRetention(ctx, c.client)
+}
+
+// ValidateDeletePreimage checks that changeStreamPreAndPostImages is enabled on the collections whose table
+// mapping enables delete pre-images.
+func (c *MongoConnector) ValidateDeletePreimage(ctx context.Context, tableMappings []*protos.TableMapping) error {
+	var tables []*common.QualifiedTable
+	for _, tm := range tableMappings {
+		if tm.MongoConfig.GetDeletePreimage() {
+			t, err := common.ParseTableIdentifier(tm.SourceTableIdentifier)
+			if err != nil {
+				return err
+			}
+			tables = append(tables, t)
+		}
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	return shared_mongo.ValidatePreAndPostImages(ctx, c.client, tables)
 }
