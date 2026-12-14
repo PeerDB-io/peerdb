@@ -23,6 +23,11 @@ type Generic struct {
 	GenericSuite
 }
 
+// WaitInterval forwards to the wrapped suite, whose methods the embedded interface doesn't expose.
+func (s Generic) WaitInterval() time.Duration {
+	return suiteWaitInterval(s.GenericSuite)
+}
+
 func SetupGenericSuite[T GenericSuite](f func(t *testing.T) T) func(t *testing.T) Generic {
 	return func(t *testing.T) Generic {
 		t.Helper()

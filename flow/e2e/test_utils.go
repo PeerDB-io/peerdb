@@ -63,6 +63,19 @@ type RowSource interface {
 	GetRows(table, cols string) (*model.QRecordBatch, error)
 }
 
+// waitIntervalSuite is implemented by suites whose destination reads count against an API rate limit
+// shared by all concurrent CI runs, so their waits poll less often than every second.
+type waitIntervalSuite interface {
+	WaitInterval() time.Duration
+}
+
+func suiteWaitInterval(suite RowSource) time.Duration {
+	if s, ok := suite.(waitIntervalSuite); ok {
+		return s.WaitInterval()
+	}
+	return time.Second
+}
+
 type GenericSuite interface {
 	RowSource
 	Peer() *protos.Peer
@@ -196,7 +209,7 @@ func EnvWaitForEqualTablesWithNamesFunc(
 	t := suite.T()
 	t.Helper()
 
-	EnvWaitFor(t, env, 3*time.Minute, reason, func() bool {
+	EnvWaitForEvery(t, env, 3*time.Minute, suiteWaitInterval(suite), reason, func() bool {
 		t.Helper()
 
 		sourceRows, err := suite.Source().GetRows(t.Context(), suite.Suffix(), srcTable, cols)
@@ -212,6 +225,43 @@ func EnvWaitForEqualTablesWithNamesFunc(
 		}
 
 		return equal(t, sourceRows, rows)
+	})
+}
+
+// EnvWaitForEqualTablesWithNamesStaticSource is EnvWaitForEqualTablesWithNames for sources whose query API is
+// rate limited across all concurrent CI runs: it reads the source once and then polls only the destination.
+// Every source write must already be visible to queries, and nothing may write to the source during the wait.
+func EnvWaitForEqualTablesWithNamesStaticSource(
+	env WorkflowRun,
+	suite RowSource,
+	reason string,
+	srcTable string,
+	dstTable string,
+	cols string,
+) {
+	t := suite.T()
+	t.Helper()
+
+	var sourceRows *model.QRecordBatch
+	EnvWaitForEvery(t, env, 3*time.Minute, suiteWaitInterval(suite), reason, func() bool {
+		t.Helper()
+
+		if sourceRows == nil {
+			rows, err := suite.Source().GetRows(t.Context(), suite.Suffix(), srcTable, cols)
+			if err != nil {
+				t.Log(err)
+				return false
+			}
+			sourceRows = rows
+		}
+
+		rows, err := suite.GetRows(dstTable, cols)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+
+		return e2eshared.CheckEqualRecordBatches(t, sourceRows, rows)
 	})
 }
 
@@ -231,7 +281,7 @@ func EnvWaitForEqualTablesWithNames_Only(
 
 	t.Helper()
 
-	EnvWaitFor(t, env, 3*time.Minute, reason, func() bool {
+	EnvWaitForEvery(t, env, 3*time.Minute, suiteWaitInterval(suite), reason, func() bool {
 		t.Helper()
 
 		sourceRows, err := pgSource.GetRowsOnly(t.Context(), suite.Suffix(), srcTable, cols)
@@ -261,7 +311,7 @@ func EnvWaitForCount(
 	t := suite.T()
 	t.Helper()
 
-	EnvWaitFor(t, env, 3*time.Minute, reason, func() bool {
+	EnvWaitForEvery(t, env, 3*time.Minute, suiteWaitInterval(suite), reason, func() bool {
 		t.Helper()
 
 		rows, err := suite.GetRows(dstTable, cols)
@@ -912,6 +962,11 @@ func EnvEqualRecordBatches(t *testing.T, env WorkflowRun, q *model.QRecordBatch,
 
 func EnvWaitFor(t *testing.T, env WorkflowRun, timeout time.Duration, reason string, f func() bool) {
 	t.Helper()
+	EnvWaitForEvery(t, env, timeout, time.Second, reason, f)
+}
+
+func EnvWaitForEvery(t *testing.T, env WorkflowRun, timeout time.Duration, interval time.Duration, reason string, f func() bool) {
+	t.Helper()
 	t.Log("WaitFor", reason, time.Now())
 
 	deadline := time.Now().Add(timeout)
@@ -920,7 +975,7 @@ func EnvWaitFor(t *testing.T, env WorkflowRun, timeout time.Duration, reason str
 			env.Cancel(t.Context())
 			t.Fatal("UNEXPECTED TIMEOUT", reason, time.Now())
 		}
-		time.Sleep(time.Second)
+		time.Sleep(interval)
 		if err := t.Context().Err(); err != nil {
 			t.Fatal(reason, err)
 		}

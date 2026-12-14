@@ -408,7 +408,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Types() {
 		`, srcTableName))
 	e2e.EnvNoError(s.t, env, err)
 
-	e2e.EnvWaitFor(s.t, env, 2*time.Minute, "normalize types", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 2*time.Minute, s.WaitInterval(), "normalize types", func() bool {
 		noNulls, err := s.bqHelper.CheckNull(s.t.Context(), dstTableName, []string{
 			"c41", "c1", "c2", "c3", "c4",
 			"c6", "c39", "c40", "id", "c9", "c11", "c12", "c13", "c14", "c15", "c16", "c17", "c18",
@@ -472,7 +472,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_NaN_Doubles() {
 		`INSERT INTO %s SELECT 2, 'NaN'::double precision, '{NaN, Infinity, -Infinity}', 'NaN'::numeric`, srcTableName))
 	e2e.EnvNoError(s.t, env, err)
 
-	e2e.EnvWaitFor(s.t, env, 2*time.Minute, "normalize weird floats", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 2*time.Minute, s.WaitInterval(), "normalize weird floats", func() bool {
 		row, err := s.bqHelper.SelectRow(s.t.Context(), dstTableName, "c1", "c2", "c3")
 		if err != nil {
 			return false
@@ -541,7 +541,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Invalid_Geo_Avro_CDC() {
 	}
 	s.t.Log("Inserted 6 valid geography rows and 10 total rows into source")
 
-	e2e.EnvWaitFor(s.t, env, 2*time.Minute, "normalize shapes", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 2*time.Minute, s.WaitInterval(), "normalize shapes", func() bool {
 		// We inserted 4 invalid shapes in each,
 		// which should be filtered out as null on destination.
 		lineCount, err := s.bqHelper.CountRowsWithDataset(s.t.Context(), s.bqHelper.Config.DatasetId, dstTableName, "line")
@@ -601,7 +601,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Multi_Table() {
 	e2e.EnvNoError(s.t, env, err)
 	s.t.Log("Executed an insert on two tables")
 
-	e2e.EnvWaitFor(s.t, env, 2*time.Minute, "normalize both tables", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 2*time.Minute, s.WaitInterval(), "normalize both tables", func() bool {
 		count1, err := s.bqHelper.CountRows(s.t.Context(), dstTable1Name)
 		if err != nil {
 			return false
@@ -976,7 +976,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Columns() {
 		`, srcTableName))
 	e2e.EnvNoError(s.t, env, err)
 
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "normalize insert/delete", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "normalize insert/delete", func() bool {
 		return s.checkPeerdbColumns(dstTableName, true) == nil
 	})
 	env.Cancel(s.t.Context())
@@ -1022,7 +1022,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Multi_Table_Multi_Dataset() {
 	e2e.EnvNoError(s.t, env, err)
 	s.t.Log("Executed an insert on two tables")
 
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "normalize multi dataset", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "normalize multi dataset", func() bool {
 		count1, err := s.bqHelper.CountRows(s.t.Context(), dstTable1Name)
 		if err != nil {
 			return false
@@ -1087,7 +1087,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Soft_Delete_Basic() {
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "normalize update", srcName, tableName, "id,c1,c2,t")
 	_, err = s.Conn().Exec(s.t.Context(), fmt.Sprintf(`DELETE FROM %s WHERE id=1`, srcTableName))
 	e2e.EnvNoError(s.t, env, err)
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "normalize delete", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "normalize delete", func() bool {
 		pgRows, err := s.Source().GetRows(s.t.Context(), s.bqSuffix, srcName, "id,c1,c2,t")
 		if err != nil {
 			return false
@@ -1164,7 +1164,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Soft_Delete_IUD_Same_Batch() {
 
 	e2e.EnvNoError(s.t, env, insertTx.Commit(s.t.Context()))
 	e2e.EnvWaitForEqualTables(env, s, "normalizing tx", "test_softdel_iud", "id,c1,c2,t")
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "checking soft delete", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "checking soft delete", func() bool {
 		newerSyncedAtQuery := fmt.Sprintf(
 			"SELECT COUNT(*) FROM `%s.%s` WHERE _custom_deleted",
 			s.bqHelper.Config.DatasetId, dstTableName)
@@ -1232,7 +1232,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Soft_Delete_UD_Same_Batch() {
 	e2e.EnvNoError(s.t, env, err)
 	e2e.EnvNoError(s.t, env, insertTx.Commit(s.t.Context()))
 
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "normalize transaction", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "normalize transaction", func() bool {
 		pgRows, err := s.Source().GetRows(s.t.Context(), s.bqSuffix, srcName, "id,c1,c2,t")
 		e2e.EnvNoError(s.t, env, err)
 		rows, err := s.GetRowsWhere(dstName, "id,c1,c2,t", "NOT _PEERDB_IS_DELETED")
@@ -1296,7 +1296,7 @@ func (s PeerFlowE2ETestSuiteBQ) Test_Soft_Delete_Insert_After_Delete() {
 	_, err = s.Conn().Exec(s.t.Context(), fmt.Sprintf(
 		"DELETE FROM %s WHERE id=1", srcTableName))
 	e2e.EnvNoError(s.t, env, err)
-	e2e.EnvWaitFor(s.t, env, 3*time.Minute, "normalize delete", func() bool {
+	e2e.EnvWaitForEvery(s.t, env, 3*time.Minute, s.WaitInterval(), "normalize delete", func() bool {
 		pgRows, err := s.Source().GetRows(s.t.Context(), s.bqSuffix, tableName, "id,c1,c2,t")
 		if err != nil {
 			return false
