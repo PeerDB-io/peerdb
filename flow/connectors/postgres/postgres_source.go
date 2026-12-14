@@ -603,9 +603,10 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		selectedColumnsStr = strings.Join(selectedColumns, ",")
 	}
 
-	// Get the column names and types
+	// Get the column names and types. Use FROM ONLY so inspecting a parent or partitioned table
+	// does not plan, lock, or populate backend relcache entries for every child relation.
 	rows, err := c.conn.Query(ctx,
-		fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
+		fmt.Sprintf(`SELECT %s FROM ONLY %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
 		pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("error getting table schema for table %s: %w", schemaTable, err)
