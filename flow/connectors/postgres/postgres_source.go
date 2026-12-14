@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/PeerDB-io/peerdb/flow/alerting"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/monitoring"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -362,6 +363,7 @@ func pullCore[Items model.Items](
 		InternalVersion:                          req.InternalVersion,
 		Flags:                                    req.Flags,
 		NativeJSONEnabled:                        nativeJSONEnabled,
+		ReplicateDDL:                             req.ReplicateDDL,
 	})
 	if err != nil {
 		c.logger.Error("error creating cdc source", slog.Any("error", err))
@@ -840,9 +842,28 @@ func (c *PostgresConnector) SetupReplication(
 	})
 	defer stopSlotCreateWarning()
 
+	var srcTables []string
+	if req.ReplicateDdl {
+		// DDL capture must exist before the slot does, or DDL after the slot's starting point is lost.
+		srcTables = slices.Collect(maps.Keys(req.TableNameMapping))
+		if err := ddl.CheckCapture(ctx, c.conn, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+
 	// Create the replication slot and publication
-	return c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
+	res, err := c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
 		req.DoInitialSnapshot, skipSnapshotExport, req.Env)
+	if err != nil {
+		return res, err
+	}
+	if req.ReplicateDdl {
+		// the state replicated DDL starts from, on the stream right after the slot's starting point
+		if err := ddl.TrackTables(ctx, c.conn, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+	return res, nil
 }
 
 func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string) error {
@@ -1125,6 +1146,9 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 		}
 	}
 
+	if req.ReplicateDdl {
+		return ddl.TrackTables(ctx, c.conn, additionalSrcTables)
+	}
 	return nil
 }
 

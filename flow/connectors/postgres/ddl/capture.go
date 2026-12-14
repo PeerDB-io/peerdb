@@ -15,8 +15,9 @@ var Script string
 
 const (
 	// Version of Script and of the message payload, which Script also returns from
-	// _peerdb_ddl.capture_version(). Bump both whenever either changes: mirrors then stop until
-	// an operator runs the new Script on the source.
+	// _peerdb_ddl.capture_version(). Bump both whenever either changes: validation and setup then
+	// fail until an operator runs the new Script on the source, and pull stops at the first message
+	// of another version.
 	Version = 1
 	// MessagePrefix is the logical decoding message prefix of captured DDL.
 	MessagePrefix = "peerdb_ddl"

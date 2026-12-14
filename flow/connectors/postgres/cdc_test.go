@@ -1,6 +1,8 @@
 package connpostgres
 
 import (
+	"encoding/binary"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -9,11 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/log"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/otel_metrics"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -100,6 +104,80 @@ func TestProcessMessageInvalidMessage(t *testing.T) {
 	require.Nil(t, rec)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error parsing logical message (msgType=\"S\", walStart=0/1)")
+}
+
+// ddlPayload is a captured ALTER TABLE describing relids 10 and 20.
+var ddlPayload = fmt.Sprintf(`{"v": %d, "tag": "ALTER TABLE", "tables": [{"oid": "10"}, {"oid": "20"}]}`, ddl.Version)
+
+// ddlMessage encodes a transactional pgoutput 'M' message at LSN 0x10.
+func ddlMessage(prefix string, content []byte) []byte {
+	b := []byte{'M', 1}
+	b = binary.BigEndian.AppendUint64(b, 0x10)
+	b = append(b, prefix...)
+	b = append(b, 0)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(content)))
+	return append(b, content...)
+}
+
+func TestProcessDDLMessage(t *testing.T) {
+	process := func(p *PostgresCDCSource, data []byte) (model.Record[model.RecordItems], error) {
+		xld := pglogrepl.XLogData{WALStart: 0x10, ServerWALEnd: 0x20, WALData: data}
+		return processMessage(t.Context(), p, model.NewCDCStream[model.RecordItems](0), xld, xld.WALStart, 0,
+			qProcessor{}, map[string]struct{}{})
+	}
+
+	p := newTestCDCSource(t)
+	p.customTypeMapping = map[uint32]pkg_pg.CustomDataType{} // no connection to fetch it from
+	p.replicateDDL = true
+	p.srcTableIDNameMapping = map[uint32]string{10: "app.t1"}
+	rec, err := process(p, ddlMessage(ddl.MessagePrefix, []byte(ddlPayload)))
+	require.NoError(t, err)
+	ddlRec, ok := rec.(*model.DDLRecord[model.RecordItems])
+	require.True(t, ok, "got %T", rec)
+	require.JSONEq(t, ddlPayload, ddlRec.Payload)
+	require.Equal(t, int64(0x10), ddlRec.CheckpointID)
+	require.Equal(t, map[uint32]string{10: "app.t1"}, ddlRec.MirroredTables, "only mirrored relids are kept")
+
+	// a message this PeerDB cannot read stops the pull, rather than losing its DDL
+	_, err = process(p, ddlMessage(ddl.MessagePrefix, []byte(`garbage`)))
+	require.ErrorContains(t, err, "cannot read the DDL message at LSN 0/10: invalid DDL message")
+	// so does a message of another version, captured before an upgrade
+	_, err = process(p, ddlMessage(ddl.MessagePrefix, fmt.Appendf(nil, `{"v": %d, "tag": "ALTER TABLE"}`, ddl.Version+1)))
+	var ddlErr *exceptions.DDLReplicationError
+	require.ErrorAs(t, err, &ddlErr)
+	require.True(t, ddlErr.Blocking)
+	require.EqualError(t, err, fmt.Sprintf("DDL replication: cannot read the DDL message at LSN 0/10: DDL message version %d,"+
+		" this PeerDB understands version %d", ddl.Version+1, ddl.Version))
+
+	// other prefixes, and mirrors that do not replicate DDL, get ordinary MessageRecords
+	rec, err = process(p, ddlMessage("other", []byte(ddlPayload)))
+	require.NoError(t, err)
+	require.IsType(t, &model.MessageRecord[model.RecordItems]{}, rec)
+	p.replicateDDL = false
+	rec, err = process(p, ddlMessage(ddl.MessagePrefix, []byte(ddlPayload)))
+	require.NoError(t, err)
+	require.IsType(t, &model.MessageRecord[model.RecordItems]{}, rec)
+}
+
+// The child-to-parent map and relkinds ddl.Decoded.FollowHierarchy returns are the ones the pull
+// routes rows with from the message on.
+func TestProcessDDLMessageFollowsHierarchy(t *testing.T) {
+	p := newTestCDCSource(t)
+	p.customTypeMapping = map[uint32]pkg_pg.CustomDataType{}
+	p.replicateDDL = true
+	p.srcTableIDNameMapping = map[uint32]string{10: "App.Parent", 20: "App.Base"}
+	p.childToParentRelIDMapping = map[uint32]uint32{11: 10}
+	p.idToRelKindMap = map[uint32]byte{30: 'r'}
+	p.handleInheritanceForNonPartitionedTables = true
+	payload := fmt.Sprintf(`{"v": %d, "tag": "ALTER TABLE", "tables": [
+		{"oid": "10", "post": {"relkind": "p", "children": [{"oid": "12"}]}},
+		{"oid": "21", "post": {"relkind": "r", "parents": [{"oid": "20"}]}}]}`, ddl.Version)
+	xld := pglogrepl.XLogData{WALStart: 0x10, ServerWALEnd: 0x20, WALData: ddlMessage(ddl.MessagePrefix, []byte(payload))}
+	_, err := processMessage(t.Context(), p, model.NewCDCStream[model.RecordItems](0), xld, xld.WALStart, 0,
+		qProcessor{}, map[string]struct{}{})
+	require.NoError(t, err)
+	require.Equal(t, map[uint32]uint32{12: 10, 21: 20}, p.childToParentRelIDMapping)
+	require.Equal(t, map[uint32]byte{10: 'p', 20: 'r', 30: 'r'}, p.idToRelKindMap)
 }
 
 // TestDefaultExprFromPostgresMissingValue feeds in scalar values extracted from attmissingval; want
