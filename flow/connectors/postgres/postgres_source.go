@@ -603,8 +603,7 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		selectedColumnsStr = strings.Join(selectedColumns, ",")
 	}
 
-	// Get the column names and types. Use FROM ONLY so inspecting a parent or partitioned table
-	// does not plan, lock, or populate backend relcache entries for every child relation.
+	// Get the column names and types without planning scans of descendants.
 	rows, err := c.conn.Query(ctx,
 		fmt.Sprintf(`SELECT %s FROM ONLY %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
 		pgx.QueryExecModeSimpleProtocol)

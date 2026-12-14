@@ -66,8 +66,7 @@ func (c *PostgresConnector) CheckSourceTables(
 
 			selectedColumnsStr = strings.Join(selectedColumns, ", ")
 		}
-		// Use FROM ONLY so probing a parent or partitioned table checks permissions and column
-		// existence without planning, locking, or loading relcache entries for every child relation.
+		// Even LIMIT 0 plans and locks descendants without ONLY.
 		if err := c.conn.QueryRow(ctx,
 			fmt.Sprintf("SELECT %s FROM ONLY %s LIMIT 0", selectedColumnsStr, parsedTable),
 		).Scan(&row); err != nil && !errors.Is(err, pgx.ErrNoRows) {
