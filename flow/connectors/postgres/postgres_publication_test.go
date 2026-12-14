@@ -16,6 +16,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
 
 func createSchema(t *testing.T, conn *pgx.Conn) string {
@@ -191,6 +192,13 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 
 	require.NoError(t, check("kept"))
 
+	// PG 19 stores exclusions in pg_publication_rel. A direct match here must not mean membership.
+	err = connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
+		PublicationName:  pubName,
+		AdditionalTables: []*protos.TableMapping{{SourceTableIdentifier: schema + ".Excluded"}},
+	})
+	require.Equal(t, exceptions.NewTablesNotInPublicationError([]string{schema + ".Excluded"}, pubName), err)
+
 	err = check("kept", "Excluded", "excluded_parent", "excluded_child")
 	notInPub, ok := errors.AsType[*common.TablesNotInPublicationError](err)
 	require.True(t, ok, "expected TablesNotInPublicationError, got %v", err)
@@ -200,4 +208,85 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 		{Namespace: schema, Table: "excluded_parent"},
 		{Namespace: schema, Table: "excluded_child"},
 	}, notInPub.Tables)
+}
+
+func TestPublicationMembershipFastPath(t *testing.T) {
+	// Keep FOR ALL TABLES and the temporary view local to this transaction.
+	ctx := t.Context()
+	connector, err := NewPostgresConnector(ctx, nil, internal.GetAncillaryPostgresConfigFromEnv())
+	require.NoError(t, err)
+	defer connector.Close()
+	tx, err := connector.conn.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	schema := "pub_" + strings.ToLower(common.RandomString(8))
+	exec := func(ddl string) {
+		t.Helper()
+		_, err := tx.Exec(ctx, fmt.Sprintf(ddl, schema))
+		require.NoError(t, err)
+	}
+	exec(`
+		CREATE SCHEMA %[1]s;
+		CREATE TABLE %[1]s.plain (id int PRIMARY KEY);
+		CREATE TABLE %[1]s."MixedCase" (id int PRIMARY KEY);
+		CREATE TABLE %[1]s.unlisted (id int PRIMARY KEY);
+		CREATE TABLE %[1]s.part (id int PRIMARY KEY) PARTITION BY RANGE (id);
+		CREATE TABLE %[1]s.leaf PARTITION OF %[1]s.part DEFAULT;
+		CREATE PUBLICATION %[1]s FOR TABLE %[1]s.plain, %[1]s."MixedCase";
+		CREATE TEMP VIEW pg_publication_tables AS SELECT * FROM pg_catalog.pg_publication_tables WHERE false`)
+
+	check := func(pub string, direct bool, missing string, names ...string) {
+		t.Helper()
+		var tables []*common.QualifiedTable
+		var mappings []*protos.TableMapping
+		for _, name := range names {
+			tables = append(tables, &common.QualifiedTable{Namespace: schema, Table: name})
+			mappings = append(mappings, &protos.TableMapping{SourceTableIdentifier: schema + "." + name})
+		}
+		ok, err := connector.allTablesDirectlyInPublication(ctx, pub, tables)
+		require.NoError(t, err)
+		require.Equal(t, direct, ok)
+		validateErr := connector.CheckSourceTables(ctx, tables, mappings, pub, false)
+		addErr := connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
+			PublicationName: pub, AdditionalTables: mappings,
+		})
+		if missing == "" {
+			require.NoError(t, validateErr)
+			require.NoError(t, addErr)
+			return
+		}
+		if pub == schema+"_unknown" {
+			require.EqualError(t, validateErr, "publication does not exist: "+pub)
+		} else {
+			want := common.NewTablesNotInPublicationError(pub, []common.QualifiedTable{{Namespace: schema, Table: missing}})
+			require.Equal(t, want, validateErr)
+		}
+		require.Equal(t, exceptions.NewTablesNotInPublicationError([]string{schema + "." + missing}, pub), addErr)
+	}
+
+	// Both callers must succeed even with an empty view shadowing the expensive fallback.
+	check(schema, true, "", "plain", "MixedCase", "plain")
+	_, err = tx.Exec(ctx, "DROP VIEW pg_temp.pg_publication_tables")
+	require.NoError(t, err)
+	check(schema, false, "unlisted", "plain", "unlisted")
+	check(schema+"_unknown", false, "plain", "plain")
+
+	version, err := connector.MajorVersion(ctx)
+	require.NoError(t, err)
+	if version >= shared.POSTGRES_13 {
+		// Even an explicitly listed leaf may be absent from the view when publishing via the root.
+		exec("CREATE PUBLICATION %[1]s_part FOR TABLE %[1]s.part, %[1]s.leaf")
+		check(schema+"_part", false, "", "leaf")
+		check(schema+"_part", false, "part", "part")
+		exec("ALTER PUBLICATION %[1]s_part SET (publish_via_partition_root = true)")
+		check(schema+"_part", false, "", "part")
+		check(schema+"_part", false, "leaf", "leaf")
+	}
+	if version >= shared.POSTGRES_15 {
+		exec("CREATE PUBLICATION %[1]s_schema FOR TABLES IN SCHEMA %[1]s")
+		check(schema+"_schema", false, "", "unlisted")
+	}
+	exec("CREATE PUBLICATION %s_all FOR ALL TABLES")
+	check(schema+"_all", false, "", "plain")
 }

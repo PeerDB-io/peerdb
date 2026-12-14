@@ -90,8 +90,18 @@ func (c *PostgresConnector) CheckSourceTables(
 			return fmt.Errorf("error while checking for publication existence: %w", err)
 		}
 
-		if !alltables {
-			// Check if tables belong to publication
+		if alltables {
+			pgVersion, err := c.MajorVersion(ctx)
+			if err != nil {
+				return err
+			}
+			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
+				return err
+			}
+		} else if direct, err := c.allTablesDirectlyInPublication(ctx, pubName, tableNames); err != nil {
+			return err
+		} else if !direct {
+			// Let PostgreSQL resolve indirect membership and report exactly which tables are missing.
 			tableStr := strings.Join(tableArr, ",")
 
 			rows, err := c.conn.Query(
@@ -120,14 +130,6 @@ func (c *PostgresConnector) CheckSourceTables(
 
 			if len(missing) != 0 {
 				return common.NewTablesNotInPublicationError(pubName, missing)
-			}
-		} else {
-			pgVersion, err := c.MajorVersion(ctx)
-			if err != nil {
-				return err
-			}
-			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
-				return err
 			}
 		}
 	}
@@ -220,6 +222,34 @@ func (c *PostgresConnector) CheckReplicationConnectivity(ctx context.Context, en
 	}
 
 	return conn.Close(ctx)
+}
+
+// Avoid expanding pg_publication_tables when every input is an explicit ordinary table.
+// Partitions depend on publish_via_partition_root, and FOR ALL TABLES entries can be exclusions (PG 19).
+// Each input matches at most one (publication, relation) pair, even when the input contains duplicates.
+func (c *PostgresConnector) allTablesDirectlyInPublication(
+	ctx context.Context, pubName string, tables []*common.QualifiedTable,
+) (bool, error) {
+	if len(tables) == 0 {
+		return false, nil
+	}
+	schemas := make([]string, len(tables))
+	names := make([]string, len(tables))
+	for i, table := range tables {
+		schemas[i], names[i] = table.Namespace, table.Table
+	}
+
+	var direct bool
+	err := c.conn.QueryRow(ctx, `
+		SELECT count(*) = cardinality($2::text[])
+		FROM unnest($2::text[], $3::text[]) AS t(schemaname, tablename)
+		JOIN pg_catalog.pg_namespace n ON n.nspname = t.schemaname
+		JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename
+		JOIN pg_catalog.pg_publication_rel pr ON pr.prrelid = c.oid
+		JOIN pg_catalog.pg_publication p ON p.oid = pr.prpubid
+		WHERE p.pubname = $1 AND NOT p.puballtables
+		  AND c.relkind = 'r' AND NOT c.relispartition`, pubName, schemas, names).Scan(&direct)
+	return direct, err
 }
 
 func (c *PostgresConnector) CheckPublicationCreationPermissions(ctx context.Context, srcTableNames []string) error {
