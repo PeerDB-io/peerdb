@@ -5,6 +5,7 @@ package connpostgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
 
 type applyCase struct {
@@ -1043,7 +1045,9 @@ func storeDDLBatch(t *testing.T, c *PostgresConnector, job string, mirrored map[
 
 // Rows written with an enum label before ALTER TYPE ... RENAME VALUE and committed after it are
 // decoded with the old label, in plain, array and domain columns alike: normalize renames it in
-// all of them, and leaves the rows before the rename as they are.
+// all of them, and leaves the rows before the rename as they are. Once ADD VALUE makes the old name
+// a label again, rows with it keep it, and normalize pages because a row from before the rename
+// can no longer be told apart.
 func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 	ctx := t.Context()
 	c := newApplyConnector(t)
@@ -1055,10 +1059,10 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 	require.NoError(t, err)
 
 	const moodOID, moodArrayOID, domainOID, domainArrayOID, tableOID = 500, 501, 502, 503, 600
-	mood := func(label string) *ddl.TypeState {
+	mood := func(label string, added ...ddl.EnumLabel) *ddl.TypeState {
 		return &ddl.TypeState{
 			OID: moodOID, ArrayOID: moodArrayOID, Schema: job, Name: "mood", QName: job + ".mood", TypType: "e", Owner: "app",
-			EnumLabels: []ddl.EnumLabel{{OID: 510, Label: label}, {OID: 511, Label: "ok"}},
+			EnumLabels: append([]ddl.EnumLabel{{OID: 510, Label: label}, {OID: 511, Label: "ok"}}, added...),
 		}
 	}
 	base, baseOID := job+".mood", ddl.OID(moodOID)
@@ -1091,12 +1095,17 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 			Event: "ddl_command_end", Tag: "ALTER TYPE", Query: "ALTER TYPE mood RENAME VALUE 'old' TO 'new'",
 			Types: []ddl.TypeChange{{OID: moodOID, Post: mood("new")}},
 		},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TYPE", Query: "ALTER TYPE mood ADD VALUE 'old'",
+			Types: []ddl.TypeChange{{OID: moodOID, Post: mood("new", ddl.EnumLabel{OID: 512, Label: "old"})}},
+		},
 	)
 	insertSegmentRaw(t, c, job, []segmentRaw{
 		{"Moods", `{"id":"1","m":"old","Ms":"{old,ok}","d":"old","ds":"{old}"}`, `{}`, 1, 1, 0},
 		{"Moods", `{"id":"2","m":"ok","Ms":"{{ok,NULL},{old,old}}","d":null,"ds":"{}"}`, `{}`, 2, 2, 0},
 		{"Moods", `{"id":"3","m":"ok","Ms":"{ok}","d":"ok","ds":"{ok}"}`, `{}`, 2, 3, 0},
 		{"Moods", `{"id":"3","m":"old","Ms":"{ok,old}","d":"old","ds":"{old,ok}"}`, `{}`, 2, 4, 1},
+		{"Moods", `{"id":"4","m":"old","Ms":"{old}","d":"old","ds":"{new,old}"}`, `{}`, 3, 5, 0},
 		// another table's column of the same name is not an array, and keeps its value
 		{"other", `{"id":"1","Ms":"old"}`, `{}`, 2, 5, 0},
 	})
@@ -1113,8 +1122,13 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Empty(t, res.DDLNotices)
-	moods.expect = "1:new:{new,ok}:new:{new} 2:ok:{{ok,NULL},{new,new}}::{} 3:new:{ok,new}:new:{new,ok}"
+	require.Len(t, res.DDLNotices, 1)
+	notice, ok := errors.AsType[*exceptions.DDLReplicationError](res.DDLNotices[0])
+	require.True(t, ok, "%v", res.DDLNotices[0])
+	require.False(t, notice.Blocking)
+	require.Equal(t, job+".mood", notice.Object)
+	require.Contains(t, notice.Message, `enum label "old" of `+job+`.mood was renamed to "new" and is now another label`)
+	moods.expect = "1:new:{new,ok}:new:{new} 2:ok:{{ok,NULL},{new,new}}::{} 3:new:{ok,new}:new:{new,ok} 4:old:{old}:old:{new,old}"
 	for _, ac := range []applyCase{moods, other} {
 		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
 	}

@@ -248,7 +248,8 @@ lose DDL.
 - **Non-blocking: logged once, and replication continues.** This covers table rewrites that
   recomputed values the destination cannot reproduce (a volatile default, a custom `USING`), a
   dropped mirrored table (the destination table is kept), a table attached as a partition with
-  rows of its own, and owner/grant/policy statements for roles the destination lacks.
+  rows of its own, a renamed enum label's former name used again, and owner/grant/policy
+  statements for roles the destination lacks.
 
 ## Topologies
 
@@ -275,6 +276,11 @@ lose DDL.
   merging (`enum_labels.go`): in columns of the enum, of domains over it, and of arrays of either,
   element by element. A label inside a composite or range value, or inside an array of a domain
   over an array, is not rewritten. Such a row fails to merge, and normalize pages.
+- **A renamed enum label's former name used again.** Once `ADD VALUE` or another rename makes a
+  former name a label of the type again, a row with that name may hold either label, and the text
+  cannot tell them apart. Normalize stops rewriting the name, merges such rows as written, and pages
+  (non-blocking): a row of a transaction that began before the first rename and commits after this
+  statement differs from the source, and the tables with columns of the type need a resync.
 - **Values recomputed by a table rewrite**, and sequence values. These are never decoded.
 - **Rows a table had before it was attached as a partition.** They were never decoded.
 - **Rows inserted by `CREATE TABLE AS`.** They are decoded before the DDL message. New tables

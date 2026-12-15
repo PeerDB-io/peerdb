@@ -49,10 +49,34 @@ func TestEnumRenameRewrites(t *testing.T) {
 		{table: "dst.t1", column: "m", from: "blue", to: "grey"},
 	}, rewrites)
 
-	// ADD VALUE 'sad': the name is a label again, so rows with it keep it
+	// RENAME VALUE 'grey' TO 'blue' and back: the name means the same label again, with no notice
+	back := &Message{Types: []TypeChange{{OID: 50, Post: mood("blue", "ok")}}}
+	notices, err := reusedLabelNotices(states, back)
+	require.NoError(t, err)
+	require.Empty(t, notices)
+	_, err = prepareMessage(back, states)
+	require.NoError(t, err)
+	rewrites, err = enumRewrites(states, mappings)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []labelRewrite{
+		{table: "dst.t1", column: "m", from: "sad", to: "blue"},
+		{table: "dst.t1", column: "m", from: "grey", to: "blue"},
+	}, rewrites)
+	_, err = prepareMessage(&Message{Types: []TypeChange{{OID: 50, Post: mood("grey", "ok")}}}, states)
+	require.NoError(t, err)
+
+	// ADD VALUE 'sad': the name is a label again, so rows with it keep it, and a row from before the
+	// rename may now diverge: that pages
 	added := mood("grey", "ok")
 	added.EnumLabels = append(added.EnumLabels, EnumLabel{Label: "sad", OID: 70})
-	_, err = prepareMessage(&Message{Types: []TypeChange{{OID: 50, Post: added}}}, states)
+	addMsg := &Message{Types: []TypeChange{{OID: 50, Post: added}}}
+	notices, err = reusedLabelNotices(states, addMsg)
+	require.NoError(t, err)
+	require.Equal(t, []Notice{{Object: "app.mood", Page: true, Message: `enum label "sad" of app.mood was renamed to "grey" ` +
+		`and is now another label of the type: rows written with "sad" by transactions that began before the rename and ` +
+		`committed after this statement are replicated with "sad" instead of "grey"; if any were in flight, resync the ` +
+		`tables with columns of this type`}}, notices)
+	_, err = prepareMessage(addMsg, states)
 	require.NoError(t, err)
 	rewrites, err = enumRewrites(states, mappings)
 	require.NoError(t, err)

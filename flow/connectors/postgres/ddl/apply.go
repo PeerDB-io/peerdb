@@ -396,6 +396,11 @@ func (c *Applier) Normalize(ctx context.Context, req *NormalizeRequest, n Normal
 					"the source could not capture a %s statement (%s: %s); fix the cause, then resync the affected tables. Query: %s",
 					d.msg.Tag, d.msg.SQLState, d.msg.Error, d.msg.Query), nil, true)
 			}
+			// read before prepareMessage forgets the former labels a message reuses
+			reused, err := reusedLabelNotices(states, d.msg)
+			if err != nil {
+				return NormalizeResult{}, err
+			}
 			// in order: each message's before state is what the previous ones left
 			if m.updates, err = prepareMessage(d.msg, states); err != nil {
 				return NormalizeResult{}, err
@@ -412,6 +417,7 @@ func (c *Applier) Normalize(ctx context.Context, req *NormalizeRequest, n Normal
 			if m.plan, err = PlanMessage(d.msg, planTargets); err != nil {
 				return NormalizeResult{}, exceptions.NewDDLReplicationError("", "failed to plan "+d.msg.Tag, err, true)
 			}
+			m.plan.Notices = append(m.plan.Notices, reused...)
 			planned = append(planned, m)
 		}
 		finalRewrites, err := enumRewrites(states, req.TableMappings)

@@ -68,6 +68,41 @@ func noteEnumRenames(states objectStates, change *TypeChange) (*stateUpdate, err
 	return &u, nil
 }
 
+// reusedLabelNotices page for each former label of an enum type that a message makes a label of
+// the type again, by ADD VALUE or by renaming another label to it. A row decoded with that name
+// from then on may be from a transaction that began before the first rename and wrote the former
+// label, or one that wrote the new label, and text alone cannot tell them apart: it is merged as
+// written, so the first kind diverges from the source.
+func reusedLabelNotices(states objectStates, msg *Message) ([]Notice, error) {
+	var notices []Notice
+	for i := range msg.Types {
+		post := msg.Types[i].Post
+		if post == nil || post.TypType != "e" {
+			continue
+		}
+		former, err := states.formerLabels(post.OID)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range post.EnumLabels {
+			oid, ok := former[l.Label]
+			if !ok || oid == l.OID {
+				continue // renamed back: the name means the same label again
+			}
+			now := slices.IndexFunc(post.EnumLabels, func(c EnumLabel) bool { return c.OID == oid })
+			if now < 0 {
+				continue
+			}
+			notices = append(notices, Notice{Object: post.QName, Page: true, Message: fmt.Sprintf(
+				"enum label %q of %s was renamed to %q and is now another label of the type: rows written with %q by "+
+					"transactions that began before the rename and committed after this statement are replicated with %q "+
+					"instead of %q; if any were in flight, resync the tables with columns of this type",
+				l.Label, post.QName, post.EnumLabels[now].Label, l.Label, l.Label, post.EnumLabels[now].Label)})
+		}
+	}
+	return notices, nil
+}
+
 // labelRewrite turns a former enum label in one column of a destination table's raw rows into the
 // label's current name.
 type labelRewrite struct {
