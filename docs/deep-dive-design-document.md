@@ -142,6 +142,11 @@ When a DDL change occurs (e.g., `ALTER TABLE ADD COLUMN`), PostgreSQL sends a `R
 
 Replica identity can change at runtime (e.g., `ALTER TABLE ... REPLICA IDENTITY FULL`), but the current code caches it on first read.
 
+**Postgres → Postgres mirrors with `postgres_cdc_config.replicate_ddl`** replace this detection with
+event-trigger DDL capture, which covers renames, drops, type changes, constraints, indexes, types,
+triggers, policies, grants and more. See `flow/connectors/postgres/ddl/README.md`. With it, RelationMessages only update
+the tuple layout used for decoding.
+
 ### 1.6 Partitioned Table and Table Inheritance Support
 
 For PostgreSQL partitioned tables, and for plain tables with inheritance children when

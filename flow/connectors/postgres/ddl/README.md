@@ -48,7 +48,9 @@ DDL from it, by running the script with the command below.
   (`flow/cmd/ddl_capture_script.go`) returns the script and its version and, for a saved peer, the
   command quoted for a shell with the peer's user, and the version installed there now.
   `POST /v1/peers/postgres/ddl_capture_check` runs the check mirror setup makes, for a peer that
-  need not be saved, so callers that create the peer with the mirror can check first.
+  need not be saved, so callers that create the peer with the mirror can check first. The
+  Replicate DDL switch in the mirror form shows the command, the script to copy or download, and
+  what is installed.
 - **What it creates.** The `_peerdb_ddl` schema, with one `UNLOGGED` table, `SECURITY DEFINER`
   functions and the event triggers. The peer's user gets only `USAGE` on the schema and `EXECUTE`
   on `capture_version()` and `baseline()`. The trigger functions run as the role that installed
