@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,12 +20,29 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
 	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
+
+// InstallDDLCapture runs the DDL capture script on conn's database as conn's user, with the psql
+// command operators run, granting to role. PeerDB never installs capture itself.
+func InstallDDLCapture(t *testing.T, conn *pgx.Conn, role string) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ddl.ScriptFile), []byte(ddl.Script), 0o600))
+	args := ddl.InstallCommand(role)
+	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...) //nolint:gosec // the command InstallCommand gives operators
+	cmd.Dir = dir
+	cfg := conn.Config()
+	cmd.Env = append(os.Environ(), "PGHOST="+cfg.Host, "PGPORT="+strconv.Itoa(int(cfg.Port)), "PGUSER="+cfg.User,
+		"PGPASSWORD="+cfg.Password, "PGDATABASE="+cfg.Database)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
 
 func cleanPostgres(ctx context.Context, conn *pgx.Conn, suffix string) error {
 	// drop the e2e_test schema with the given suffix if it exists

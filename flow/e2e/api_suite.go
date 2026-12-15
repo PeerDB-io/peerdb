@@ -31,6 +31,7 @@ import (
 	connclickhouse "github.com/PeerDB-io/peerdb/flow/connectors/clickhouse"
 	connmongo "github.com/PeerDB-io/peerdb/flow/connectors/mongo"
 	connpostgres "github.com/PeerDB-io/peerdb/flow/connectors/postgres"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/e2eshared"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -279,6 +280,77 @@ func (s APITestSuite) TestPostgresValidation_Pass() {
 	require.NoError(s.t, err)
 	require.NotNil(s.t, response)
 	require.Equal(s.t, protos.ValidatePeerStatus_VALID, response.Status)
+}
+
+func (s APITestSuite) TestPostgresDDLCaptureCheck() {
+	if _, ok := s.source.(*PostgresSource); !ok {
+		s.t.Skip("checks the ancillary Postgres peer, only started for Postgres sources")
+	}
+	ctx := s.t.Context()
+	cfg := internal.GetAncillaryPostgresConfigFromEnv()
+	connect := func(database string) *pgx.Conn {
+		conn, err := pgx.Connect(ctx, fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s",
+			cfg.Host, cfg.Port, cfg.User, cfg.Password, database))
+		require.NoError(s.t, err)
+		return conn
+	}
+	// a database of its own, because capture's event triggers apply to a whole database
+	admin := connect(cfg.Database)
+	dbName := "ddlcheck_" + strings.ToLower(common.RandomString(8))
+	role, other := dbName+"_user", dbName+"_other"
+	// CREATE and DROP DATABASE refuse to run in the implicit transaction of a multi-statement query
+	_, err := admin.Exec(ctx, "CREATE DATABASE "+dbName)
+	require.NoError(s.t, err)
+	_, err = admin.Exec(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD 'ddlcheck'; CREATE ROLE %s LOGIN PASSWORD 'ddlcheck'",
+		role, other))
+	require.NoError(s.t, err)
+	s.t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		_, err := admin.Exec(ctx, fmt.Sprintf("DROP DATABASE %s WITH (FORCE)", dbName))
+		require.NoError(s.t, err)
+		_, err = admin.Exec(ctx, fmt.Sprintf("DROP ROLE %s; DROP ROLE %s", role, other))
+		require.NoError(s.t, err)
+		require.NoError(s.t, admin.Close(ctx))
+	})
+
+	check := func(user string, password string) (*protos.PostgresDDLCaptureCheckResponse, error) {
+		peerConfig := proto.CloneOf(cfg)
+		peerConfig.User, peerConfig.Password, peerConfig.Database = user, password, dbName
+		return s.CheckPostgresDDLCapture(ctx, &protos.PostgresDDLCaptureCheckRequest{
+			Peer: &protos.Peer{
+				Name:   "ddlcheck",
+				Type:   protos.DBType_POSTGRES,
+				Config: &protos.Peer_PostgresConfig{PostgresConfig: peerConfig},
+			},
+		})
+	}
+
+	response, err := check(role, "ddlcheck")
+	require.NoError(s.t, err)
+	require.False(s.t, response.Ready)
+	require.Contains(s.t, response.Message, "DDL capture is not installed on the source database")
+	require.Equal(s.t, int32(ddl.Version), response.Version)
+
+	conn := connect(dbName)
+	InstallDDLCapture(s.t, conn, role)
+	require.NoError(s.t, conn.Close(ctx))
+
+	response, err = check(role, "ddlcheck")
+	require.NoError(s.t, err)
+	require.True(s.t, response.Ready, response.Message)
+	require.Empty(s.t, response.Message)
+	require.Equal(s.t, int32(ddl.Version), response.Version)
+
+	// the script grants to the user it was rendered for, not to every user
+	response, err = check(other, "ddlcheck")
+	require.NoError(s.t, err)
+	require.False(s.t, response.Ready)
+	require.Contains(s.t, response.Message, "the source peer's user may not use DDL capture")
+
+	_, err = check(role, "wrong")
+	grpcStatus, ok := status.FromError(err)
+	require.True(s.t, ok, "expected error to be gRPC status: %v", err)
+	require.Equal(s.t, codes.FailedPrecondition, grpcStatus.Code())
 }
 
 func (s APITestSuite) TestClickHouseMirrorValidation_Pass() {
