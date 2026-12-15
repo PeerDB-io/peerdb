@@ -95,6 +95,69 @@ func TestGetQueryCDCPendingBatches(t *testing.T) {
 	}, pending)
 }
 
+func TestSkipQueryCDCPendingBatches(t *testing.T) {
+	ctx := t.Context()
+	pool, err := internal.GetCatalogConnectionPoolFromEnv(ctx)
+	require.NoError(t, err)
+	metadata := NewPostgresMetadataFromCatalog(internal.LoggerFromCtx(ctx), pool)
+
+	flowName := "test_skip_query_cdc_pending_batches_" + uuid.NewString()
+	otherFlowName := flowName + "_other"
+	t.Cleanup(func() {
+		for _, table := range []string{queryCDCReplicationStateTableName, queryCDCAvroStageTableName} {
+			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE flow_name = ANY($1)`, []string{flowName, otherFlowName})
+		}
+	})
+
+	for _, state := range []struct {
+		flowName   string
+		table      string
+		synced     int64
+		normalized int64
+	}{
+		{flowName: flowName, table: "resynced", synced: 12, normalized: 7},
+		{flowName: flowName, table: "retained", synced: 5, normalized: 3},
+		{flowName: otherFlowName, table: "resynced", synced: 4, normalized: 2},
+	} {
+		now := time.Now()
+		require.NoError(t, metadata.RecordQueryCDCAttempt(ctx, state.flowName, state.table, now))
+		require.NoError(t, metadata.RecordQueryCDCSync(ctx, state.flowName, state.table, "cursor", now, state.synced))
+		require.NoError(t, metadata.RecordQueryCDCNormalize(
+			ctx, state.flowName, state.table, state.normalized, &model.RecordTypeCounts{}, now))
+		for batchID := state.normalized + 1; batchID <= state.synced; batchID++ {
+			_, err := pool.Exec(ctx,
+				`INSERT INTO `+queryCDCAvroStageTableName+` (flow_name, source_table_identifier, batch_id, avro_file)
+				VALUES ($1, $2, $3, '[]')`, state.flowName, state.table, batchID)
+			require.NoError(t, err)
+		}
+	}
+
+	require.NoError(t, metadata.SkipQueryCDCPendingBatches(ctx, flowName, []string{"resynced"}))
+
+	pending, err := metadata.GetQueryCDCPendingBatches(ctx, flowName)
+	require.NoError(t, err)
+	require.Equal(t, map[string]QueryCDCPendingBatches{"retained": {StartBatchID: 4, EndBatchID: 5}}, pending)
+	resynced, err := metadata.GetQueryCDCReplicationState(ctx, flowName, "resynced")
+	require.NoError(t, err)
+	require.Equal(t, int64(12), resynced.SyncedBatchID)
+	require.Equal(t, int64(12), resynced.NormalizedBatchID)
+
+	stagedBatches := func(flowName string, table string) []int64 {
+		rows, err := pool.Query(ctx, `SELECT batch_id FROM `+queryCDCAvroStageTableName+`
+			WHERE flow_name = $1 AND source_table_identifier = $2 ORDER BY batch_id`, flowName, table)
+		require.NoError(t, err)
+		batchIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		require.NoError(t, err)
+		return batchIDs
+	}
+	require.Empty(t, stagedBatches(flowName, "resynced"))
+	require.Equal(t, []int64{4, 5}, stagedBatches(flowName, "retained"))
+	require.Equal(t, []int64{3, 4}, stagedBatches(otherFlowName, "resynced"), "other mirrors must be untouched")
+	otherPending, err := metadata.GetQueryCDCPendingBatches(ctx, otherFlowName)
+	require.NoError(t, err)
+	require.Equal(t, map[string]QueryCDCPendingBatches{"resynced": {StartBatchID: 3, EndBatchID: 4}}, otherPending)
+}
+
 func TestOffloadRestoreSensitivePartitionRanges(t *testing.T) {
 	const encKeyID = "test_enc_key"
 	t.Setenv("PEERDB_CURRENT_ENC_KEY_ID", encKeyID)

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PeerDB-io/peerdb/flow/model"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
 const (
@@ -190,6 +191,34 @@ func (p *PostgresMetadata) RecordQueryCDCNormalize(
 		rowCounts.InsertCount.Load(), rowCounts.UpdateCount.Load(), rowCounts.DeleteCount.Load()); err != nil {
 		p.logger.Error("failed to record table replication normalize", slog.String("table", sourceTableIdentifier), slog.Any("error", err))
 		return fmt.Errorf("failed to record table replication normalize for %s: %w", sourceTableIdentifier, err)
+	}
+	return nil
+}
+
+// SkipQueryCDCPendingBatches marks every batch the given source tables have synced as normalized and
+// drops the Avro batches they have staged, so normalize never inserts those batches.
+func (p *PostgresMetadata) SkipQueryCDCPendingBatches(ctx context.Context, jobName string, sourceTables []string) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer shared.RollbackTx(tx, p.logger)
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+queryCDCReplicationStateTableName+`
+		SET normalized_batch_id = synced_batch_id, updated_at = now()
+		WHERE flow_name = $1 AND source_table_identifier = ANY($2)
+	`, jobName, sourceTables); err != nil {
+		return fmt.Errorf("failed to skip pending batches: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM `+queryCDCAvroStageTableName+` WHERE flow_name = $1 AND source_table_identifier = ANY($2)`,
+		jobName, sourceTables,
+	); err != nil {
+		return fmt.Errorf("failed to delete staged batches: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 	return nil
 }
