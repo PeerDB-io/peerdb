@@ -586,14 +586,15 @@ func TestReplayRevokeCascade(t *testing.T) {
 		fmt.Sprintf(`REVOKE SELECT ON TABLE "App"."T" FROM %s CASCADE`, common.QuoteIdentifier(roleA)),
 		`REVOKE SELECT ON TABLE "App"."T" FROM ` + common.QuoteIdentifier(roleB),
 	}, sqls(plans[0]))
-	acl := func(conn *pgx.Conn) []string {
+	acl := func(conn *pgx.Conn, column string) []string {
 		var items []string
-		require.NoError(t, conn.QueryRow(t.Context(), `SELECT relacl::text[] FROM pg_class WHERE oid = '"App"."T"'::regclass`).Scan(&items))
+		require.NoError(t, conn.QueryRow(t.Context(),
+			`SELECT `+column+`::text[] FROM pg_class WHERE oid = '"App"."T"'::regclass`).Scan(&items))
 		return items
 	}
-	owner := r.src.Config().User
-	require.Equal(t, []string{owner + "=arwdDxtm/" + owner}, acl(r.dst))
-	require.Equal(t, acl(r.src), acl(r.dst))
+	// acldefault rather than a literal: PG17 added the MAINTAIN privilege to the owner's default.
+	require.Equal(t, acl(r.dst, "acldefault('r', relowner)"), acl(r.dst, "relacl"))
+	require.Equal(t, acl(r.src, "relacl"), acl(r.dst, "relacl"))
 }
 
 // A column renamed in a view that another view reads is renamed in place on the destination:
