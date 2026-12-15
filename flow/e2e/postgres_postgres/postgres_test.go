@@ -477,11 +477,6 @@ func (s PeerFlowE2ETestSuitePG) Test_Raw_Batch_Cleanup_PG() {
 	rawTableName := `_peerdb_internal."_peerdb_raw_` +
 		strings.ToLower(shared.ReplaceIllegalCharactersWithUnderscores(flowConnConfig.FlowJobName)) + `"`
 
-	// Set REPLICA IDENTITY FULL so DELETE works when the table is published
-	// (CI uses same PG for source/dest with FOR ALL TABLES publication)
-	_, err = s.Conn().Exec(s.t.Context(), "ALTER TABLE "+rawTableName+" REPLICA IDENTITY FULL")
-	require.NoError(s.t, err)
-
 	// insert 5 rounds of 2 rows each to create 5 batches
 	for round := range 5 {
 		for j := range 2 {

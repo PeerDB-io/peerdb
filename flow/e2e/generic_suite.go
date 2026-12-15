@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -794,9 +795,15 @@ func (s Generic) Test_Partitioned_Table_Without_Publish_Via_Partition_Root() {
 			CREATE TABLE %[1]s_2024q3
 				PARTITION OF %[1]s
 				FOR VALUES FROM ('2024-07-01') TO ('2024-10-01');
-			CREATE PUBLICATION %[2]s FOR ALL TABLES;
+			CREATE PUBLICATION %[2]s FOR ALL TABLES WITH (publish = 'insert');
 	`, srcSchemaTable, srcPublicationName, Schema(s)))
 	require.NoError(t, err)
+	// The publication covers every table in the shared database, including other tests' raw tables, which have no
+	// replica identity: publishing deletes would make their cleanup fail. cleanPostgres doesn't match the _pub name.
+	t.Cleanup(func() {
+		_, err := conn.Conn().Exec(context.Background(), "DROP PUBLICATION IF EXISTS "+srcPublicationName)
+		require.NoError(t, err)
+	})
 
 	connectionGen := FlowConnectionGenerationConfig{
 		FlowJobName:   AddSuffix(s, "test_partition_noroot"),
