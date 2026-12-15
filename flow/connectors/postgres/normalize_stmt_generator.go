@@ -33,6 +33,8 @@ type normalizeStmtGenerator struct {
 	dst map[string]destinationTableIndexInfo
 	// destination tables with a TRUNCATE in the batch
 	truncated map[string]struct{}
+	// the DDL segment being merged, for mirrors that replicate DDL; see ddlSegmentFilter
+	ddlSegment *int32
 	// Postgres metadata schema
 	metadataSchema string
 	// Postgres version 15 introduced MERGE, fallback statements before that
@@ -164,12 +166,12 @@ func (n *normalizeStmtGenerator) generateFallbackStatements(
 	}
 	fallbackUpsertStatement := fmt.Sprintf(fallbackUpsertStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
-		n.rawTableName, n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"), parsedDstTable.String(), insertColumnsSQL,
+		n.rawTableName, n.rawRowsFilter(dstTableName, "", "$1", "$2", "$3"), parsedDstTable.String(), insertColumnsSQL,
 		n.overridingClause(dstTableName), flattenedCastsSQL,
 		strings.Join(quotedPrimaryKeys, ","), conflictAction)
 	fallbackDeleteStatement := fmt.Sprintf(fallbackDeleteStatementSQL,
 		strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","), n.metadataSchema,
-		n.rawTableName, n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"), deleteUpdate, deleteWhereClauseSQL)
+		n.rawTableName, n.rawRowsFilter(dstTableName, "", "$1", "$2", "$3"), deleteUpdate, deleteWhereClauseSQL)
 
 	return []string{fallbackUpsertStatement, fallbackDeleteStatement}
 }
@@ -286,7 +288,7 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 			n.metadataSchema,
 			n.rawTableName,
 			strings.Join(recordDefs, ","),
-			n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"),
+			n.rawRowsFilter(dstTableName, "", "$1", "$2", "$3"),
 			parsedDstTable.String(),
 			selectExprsSQL,
 			strings.Join(primaryKeySelectSQLArray, " AND "),
@@ -302,7 +304,7 @@ func (n *normalizeStmtGenerator) generateMergeStatement(
 			strings.Join(slices.Collect(maps.Values(primaryKeyColumnCasts)), ","),
 			n.metadataSchema,
 			n.rawTableName,
-			n.afterLastTruncate(dstTableName, "_peerdb_", "$1", "$2"),
+			n.rawRowsFilter(dstTableName, "", "$1", "$2", "$3"),
 			parsedDstTable.String(),
 			selectExprsSQL,
 			strings.Join(primaryKeySelectSQLArray, " AND "),
