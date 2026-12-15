@@ -21,18 +21,29 @@ type grants map[string]map[byte]bool
 
 // parseACL parses aclitem texts, "grantee=privs/grantor", where an empty grantee is PUBLIC, a
 // '*' after a letter is the grant option, and names are double-quoted when needed. Entries of
-// one grantee from several grantors are merged.
-func parseACL(items []string) (grants, error) {
+// one grantee from several grantors are merged. It also returns, by grantor, the privileges each
+// role granted to other roles.
+func parseACL(items []string) (grants, map[string]map[byte]struct{}, error) {
 	g := make(grants)
+	granted := make(map[string]map[byte]struct{})
 	for _, item := range items {
 		grantee, rest, err := parseACLName(item)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !strings.HasPrefix(rest, "=") {
-			return nil, fmt.Errorf("invalid aclitem %q", item)
+			return nil, nil, fmt.Errorf("invalid aclitem %q", item)
 		}
-		privs, _, _ := strings.Cut(rest[1:], "/")
+		privs, grantor, ok := strings.Cut(rest[1:], "/")
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid aclitem %q", item)
+		}
+		if strings.HasPrefix(grantor, `"`) {
+			var tail string
+			if grantor, tail, err = parseACLName(grantor); err != nil || tail != "" {
+				return nil, nil, fmt.Errorf("invalid aclitem %q", item)
+			}
+		}
 		set := g[grantee]
 		if set == nil {
 			set = make(map[byte]bool)
@@ -41,16 +52,22 @@ func parseACL(items []string) (grants, error) {
 		for i := 0; i < len(privs); i++ {
 			c := privs[i]
 			if _, ok := privilegeNames[c]; !ok {
-				return nil, fmt.Errorf("unknown privilege %q in aclitem %q", c, item)
+				return nil, nil, fmt.Errorf("unknown privilege %q in aclitem %q", c, item)
 			}
 			option := i+1 < len(privs) && privs[i+1] == '*'
 			if option {
 				i++
 			}
 			set[c] = set[c] || option
+			if grantor != grantee {
+				if granted[grantor] == nil {
+					granted[grantor] = make(map[byte]struct{})
+				}
+				granted[grantor][c] = struct{}{}
+			}
 		}
 	}
-	return g, nil
+	return g, granted, nil
 }
 
 // parseACLName reads the grantee at the start of an aclitem and returns the rest.
@@ -90,12 +107,12 @@ func privilegeList(letters []byte) string {
 // nothing to anyone but the owner.
 func (d *tableDiff) diffACL() {
 	pre, post := d.pre, d.post
-	before, err := parseACL(pre.ACL)
+	before, grantedBefore, err := parseACL(pre.ACL)
 	if err != nil {
 		d.page("cannot parse the previous privileges of %s: %v", post.QName, err)
 		return
 	}
-	after, err := parseACL(post.ACL)
+	after, _, err := parseACL(post.ACL)
 	if err != nil {
 		d.page("cannot parse the privileges of %s: %v", post.QName, err)
 		return
@@ -142,10 +159,21 @@ func (d *tableDiff) diffACL() {
 				})
 			}
 		}
+		// The source revoked privileges that the grantee had granted on only with CASCADE, which
+		// removed those grants too; without it, the destination fails with dependent privileges.
+		revokeFormat := func(format string, privs []byte) string {
+			if slices.ContainsFunc(privs, func(c byte) bool {
+				_, ok := grantedBefore[g][c]
+				return ok
+			}) {
+				return format + " CASCADE"
+			}
+			return format
+		}
 		add("GRANT %s ON %s TO %s", grant)
 		add("GRANT %s ON %s TO %s WITH GRANT OPTION", grantOption)
-		add("REVOKE GRANT OPTION FOR %s ON %s FROM %s", revokeOption)
-		add("REVOKE %s ON %s FROM %s", revoke)
+		add(revokeFormat("REVOKE GRANT OPTION FOR %s ON %s FROM %s", revokeOption), revokeOption)
+		add(revokeFormat("REVOKE %s ON %s FROM %s", revoke), revoke)
 	}
 }
 

@@ -5,6 +5,7 @@ package ddl
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
@@ -96,9 +98,9 @@ func installCapture(t *testing.T, conn *pgx.Conn, role string) {
 	require.NoError(t, err, out)
 }
 
-// watchCapture creates a logical replication slot on conn's database, and returns a function
-// that decodes the DDL messages capture emitted since it was last called.
-func watchCapture(t *testing.T, conn *pgx.Conn) func() []*Message {
+// watchPayloads creates a logical replication slot on conn's database, and returns a function
+// that returns the payloads of the DDL messages capture emitted since it was last called.
+func watchPayloads(t *testing.T, conn *pgx.Conn) func() []string {
 	t.Helper()
 	ctx := t.Context()
 	slot := conn.Config().Database
@@ -108,7 +110,7 @@ func watchCapture(t *testing.T, conn *pgx.Conn) func() []*Message {
 		_, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_drop_replication_slot($1)`, slot)
 		require.NoError(t, err)
 	})
-	return func() []*Message {
+	return func() []string {
 		t.Helper()
 		rows, err := conn.Query(ctx, `SELECT substring(data FROM 'content:(.*)$')
 			FROM pg_logical_slot_get_changes($1, NULL, NULL)
@@ -116,6 +118,17 @@ func watchCapture(t *testing.T, conn *pgx.Conn) func() []*Message {
 		require.NoError(t, err)
 		payloads, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
+		return payloads
+	}
+}
+
+// watchCapture is watchPayloads, decoding the messages.
+func watchCapture(t *testing.T, conn *pgx.Conn) func() []*Message {
+	t.Helper()
+	next := watchPayloads(t, conn)
+	return func() []*Message {
+		t.Helper()
+		payloads := next()
 		msgs := make([]*Message, 0, len(payloads))
 		for _, payload := range payloads {
 			msg, err := DecodePayload([]byte(payload))
@@ -124,6 +137,86 @@ func watchCapture(t *testing.T, conn *pgx.Conn) func() []*Message {
 		}
 		return msgs
 	}
+}
+
+// replica replays the DDL captured on a source database on a destination database, as pull and
+// normalize do: each message is completed like Decode completes it, given its before state from
+// the stored states, planned, and applied in a transaction of its own.
+type replica struct {
+	src, dst *pgx.Conn
+	next     func() []string
+	states   objectStates
+	targets  map[OID]Target
+	relIDs   []uint32
+}
+
+// newReplica creates the source and destination databases, with capture installed on the source,
+// and returns a function that creates roles as testDatabase does.
+func newReplica(t *testing.T) (*replica, func(prefix string) string) {
+	t.Helper()
+	src, _, newRole := testDatabase(t)
+	dst, _, _ := testDatabase(t)
+	installCapture(t, src, src.Config().User)
+	return &replica{src: src, dst: dst, states: make(objectStates), targets: make(map[OID]Target)}, newRole
+}
+
+// setup runs sql on both databases, as the schema dump gives the destination the source's schema.
+func (r *replica) setup(t *testing.T, sql string) {
+	t.Helper()
+	mustExec(t, r.src, sql)
+	mustExec(t, r.dst, sql)
+}
+
+// start mirrors tables to tables of the same name, from their baseline.
+func (r *replica) start(t *testing.T, tables ...string) {
+	t.Helper()
+	r.next = watchPayloads(t, r.src)
+	for _, table := range tables {
+		qt, err := common.ParseTableIdentifier(table)
+		require.NoError(t, err)
+		oid := relOID(t, r.src, qt.String())
+		r.targets[oid] = Target{Destination: *qt}
+		r.relIDs = append(r.relIDs, uint32(oid))
+	}
+	require.NoError(t, TrackTables(t.Context(), r.src, tables))
+	r.apply(t)
+}
+
+// replay runs sql on the source and applies the DDL it captured to the destination, returning
+// the plans.
+func (r *replica) replay(t *testing.T, sql string) []Plan {
+	t.Helper()
+	mustExec(t, r.src, sql)
+	return r.apply(t)
+}
+
+func (r *replica) apply(t *testing.T) []Plan {
+	t.Helper()
+	ctx := t.Context()
+	c := &Applier{logger: log.NewStructuredLogger(slog.Default())}
+	payloads := r.next()
+	plans := make([]Plan, 0, len(payloads))
+	for _, payload := range payloads {
+		decoded, err := Decode(ctx, r.src, []byte(payload), r.relIDs)
+		require.NoError(t, err)
+		msg, err := DecodePayload(decoded.Payload)
+		require.NoError(t, err)
+		_, err = prepareMessage(msg, r.states)
+		require.NoError(t, err)
+		plan, err := PlanMessage(msg, r.targets)
+		require.NoError(t, err)
+		require.Empty(t, plan.Notices)
+		tx, err := r.dst.Begin(ctx)
+		require.NoError(t, err)
+		for _, st := range plan.Statements {
+			_, notice, err := c.applyDDLStatement(ctx, tx, st)
+			require.NoError(t, err, st.SQL)
+			require.Nil(t, notice, st.SQL)
+		}
+		require.NoError(t, tx.Commit(ctx))
+		plans = append(plans, plan)
+	}
+	return plans
 }
 
 func relOID(t *testing.T, conn *pgx.Conn, name string) OID {
@@ -475,4 +568,30 @@ func TestCaptureMessageFields(t *testing.T) {
 	require.Len(t, msgs, 1)
 	require.Equal(t, []string{"Sq"}, tableNames(msgs[0]))
 	require.Equal(t, "r", msgs[0].Tables[0].Post.Columns[2].Name)
+}
+
+// REVOKE ... CASCADE on the source also removes the grants the revoked role made; the destination
+// revokes them the same way, and ends with the source's privileges.
+func TestReplayRevokeCascade(t *testing.T) {
+	r, newRole := newReplica(t)
+	roleA, roleB := newRole("ddl_grant_a_"), newRole("ddl_grant_b_")
+	r.setup(t, fmt.Sprintf(`CREATE SCHEMA "App"; CREATE TABLE "App"."T" (id int);
+		GRANT USAGE ON SCHEMA "App" TO %[1]s;
+		GRANT SELECT ON "App"."T" TO %[1]s WITH GRANT OPTION;
+		SET ROLE %[1]s; GRANT SELECT ON "App"."T" TO %[2]s; RESET ROLE`, roleA, roleB))
+	r.start(t, `App.T`)
+	plans := r.replay(t, fmt.Sprintf(`REVOKE SELECT ON "App"."T" FROM %s CASCADE`, roleA))
+	require.Len(t, plans, 1)
+	require.Equal(t, []string{
+		fmt.Sprintf(`REVOKE SELECT ON TABLE "App"."T" FROM %s CASCADE`, common.QuoteIdentifier(roleA)),
+		`REVOKE SELECT ON TABLE "App"."T" FROM ` + common.QuoteIdentifier(roleB),
+	}, sqls(plans[0]))
+	acl := func(conn *pgx.Conn) []string {
+		var items []string
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT relacl::text[] FROM pg_class WHERE oid = '"App"."T"'::regclass`).Scan(&items))
+		return items
+	}
+	owner := r.src.Config().User
+	require.Equal(t, []string{owner + "=arwdDxtm/" + owner}, acl(r.dst))
+	require.Equal(t, acl(r.src), acl(r.dst))
 }
