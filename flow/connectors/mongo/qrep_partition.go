@@ -2,9 +2,11 @@ package connmongo
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"slices"
 
@@ -30,7 +32,7 @@ const (
 // default _id index) and dispatches to a type-specific partitioner:
 //   - ObjectID  -> sampling-based quantile boundaries when sampleObjectIDs is set (default),
 //     or uniform division of the 12-byte ObjectID keyspace
-//   - Int32/64  -> uniform division of the numeric range
+//   - Int32/64  -> sampling-based quantile boundaries
 //   - String    -> sampling-based quantile boundaries
 //
 // Mixed-type _id, Double, or any other type fall back to a full-table partition.
@@ -66,7 +68,7 @@ func (c *MongoConnector) buildPartitions(
 	case isNumericIDType(minRaw.Type) && isNumericIDType(maxRaw.Type):
 		minVal, _ := rawValueToInt64(minRaw)
 		maxVal, _ := rawValueToInt64(maxRaw)
-		return c.numericPartitions(minVal, maxVal, numPartitions)
+		return c.numericPartitions(ctx, collection, minVal, maxVal, numPartitions)
 	case minRaw.Type == bson.TypeString && maxRaw.Type == bson.TypeString:
 		return c.stringPartitions(ctx, collection, minRaw.StringValue(), maxRaw.StringValue(), numPartitions)
 	default:
@@ -197,11 +199,16 @@ func (c *MongoConnector) sampledObjectIDPartitions(
 	return partitions, nil
 }
 
-// numericPartitions divides a numeric (int32/int64) _id range uniformly. MongoDB
-// sorts all numeric types by value, so integer min/max _ids cannot rule out
+// numericPartitions builds partitions for a numeric (int32/int64) _id collection
+// from quantile boundaries of a sample. If sampling fails or yields too few
+// boundaries, it falls back to uniform numeric division.
+//
+// MongoDB sorts all numeric types by value, so integer min/max _ids cannot rule out
 // fractional (double/decimal) _ids in-between. Therefore we use [start, end) to
 // ensure contiguous boundaries.
 func (c *MongoConnector) numericPartitions(
+	ctx context.Context,
+	collection *mongo.Collection,
 	minVal int64,
 	maxVal int64,
 	numPartitions int64,
@@ -211,7 +218,31 @@ func (c *MongoConnector) numericPartitions(
 		return utils.FullTablePartition(), nil
 	}
 
-	ranges := utils.ComputeRanges(minVal, maxVal, numPartitions)
+	var ranges [][2]int64
+
+	rawSamples, err := c.sampleIDs(ctx, collection, numPartitions)
+	if err == nil {
+		samples := make([]int64, 0, len(rawSamples))
+		for _, rv := range rawSamples {
+			// Skipping a sample is safe, because samples only choose boundaries.
+			// NaN, infinities and other _ids outside min/max can only be sampled
+			// if inserted after the bounds were read, so CDC delivers them.
+			if v, ok := numericSampleToInt64(rv); ok {
+				samples = append(samples, v)
+			}
+		}
+		ranges = computeSampledBoundaries(minVal, maxVal, samples, numPartitions, cmp.Compare[int64])
+	} else {
+		c.logger.Warn("[mongo] failed to sample numeric _ids", slog.Any("error", err))
+	}
+
+	// Sampling failed or yielded too few boundaries.
+	if int64(len(ranges)) < numPartitions {
+		c.logger.Info("[mongo] falling back to uniform numeric partitioning",
+			slog.Int("sampledPartitions", len(ranges)))
+		ranges = utils.ComputeRanges(minVal, maxVal, numPartitions)
+	}
+
 	c.logger.Info("[mongo] using numeric _id partitioning", slog.Int("numPartitions", len(ranges)))
 	partitions := make([]*protos.QRepPartition, 0, len(ranges))
 	for i, rng := range ranges {
@@ -358,45 +389,63 @@ func computeStringBoundaries(minVal string, maxVal string, samples []string, num
 }
 
 // computeObjectIDBoundaries turns a sample of ObjectID _ids plus the real min/max
-// into a contiguous set of closed ranges. Interior boundaries are quantiles of the
-// (deduplicated) sample, so ranges hold roughly equal shares of the documents however
-// the _ids are spread over the keyspace; the first range starts at the real min and
-// the last ends at the real max. Each range ends one before the next range starts,
-// matching the inclusive bounds of ObjectID partitions.
+// into a contiguous set of closed ranges.
 //
-// It is pure (no I/O) to keep the boundary math unit-testable. Returns fewer ranges
-// than numPartitions when the sample yields too few distinct interior boundaries.
+// Each range ends one before the next range starts, to match the inclusive bounds
+// of ObjectID partitions.
 func computeObjectIDBoundaries(
 	minID bson.ObjectID,
 	maxID bson.ObjectID,
 	samples []bson.ObjectID,
 	numPartitions int64,
 ) ([][2]bson.ObjectID, error) {
+	ranges := computeSampledBoundaries(minID, maxID, samples, numPartitions, compareObjectIDs)
+	for i := range len(ranges) - 1 {
+		end, err := bigIntToObjectID(new(big.Int).Sub(new(big.Int).SetBytes(ranges[i][1][:]), big.NewInt(1)))
+		if err != nil {
+			return nil, err
+		}
+		ranges[i][1] = end
+	}
+	return ranges, nil
+}
+
+// computeSampledBoundaries turns a sample of _ids plus the real min/max into a
+// contiguous set of ranges. Interior boundaries are quantiles of the (deduplicated)
+// sample, so ranges hold roughly equal shares of the documents however the _ids are
+// spread over the keyspace; the first range starts at the real min and the last ends
+// at the real max. All ranges except the last are half-open [start, end); the last
+// is closed [start, end].
+//
+// It is pure (no I/O) to keep the boundary math unit-testable. Returns fewer ranges
+// than numPartitions when the sample yields too few distinct interior boundaries.
+func computeSampledBoundaries[T comparable](
+	minVal T,
+	maxVal T,
+	samples []T,
+	numPartitions int64,
+	compare func(a, b T) int,
+) [][2]T {
 	// Keep unique sampled _ids strictly inside (min, max). Samples can fall outside
 	// when documents are inserted after the bounds were read.
-	interior := make([]bson.ObjectID, 0, len(samples))
+	interior := make([]T, 0, len(samples))
 	for _, s := range samples {
-		if compareObjectIDs(s, minID) > 0 && compareObjectIDs(s, maxID) < 0 {
+		if compare(s, minVal) > 0 && compare(s, maxVal) < 0 {
 			interior = append(interior, s)
 		}
 	}
-	slices.SortFunc(interior, compareObjectIDs)
+	slices.SortFunc(interior, compare)
 	interior = slices.Compact(interior)
 
 	picked := pickQuantiles(interior, numPartitions)
 
-	// Build ranges: [min, p0-1], [p0, p1-1], ..., [pLast, max].
-	ranges := make([][2]bson.ObjectID, 0, len(picked)+1)
-	start := minID
+	ranges := make([][2]T, 0, len(picked)+1)
+	start := minVal
 	for _, boundary := range picked {
-		end, err := bigIntToObjectID(new(big.Int).Sub(new(big.Int).SetBytes(boundary[:]), big.NewInt(1)))
-		if err != nil {
-			return nil, err
-		}
-		ranges = append(ranges, [2]bson.ObjectID{start, end})
+		ranges = append(ranges, [2]T{start, boundary})
 		start = boundary
 	}
-	return append(ranges, [2]bson.ObjectID{start, maxID}), nil
+	return append(ranges, [2]T{start, maxVal})
 }
 
 // pickQuantiles picks numPartitions-1 evenly spaced boundaries from sorted, distinct
@@ -430,6 +479,19 @@ func bigIntToObjectID(n *big.Int) (bson.ObjectID, error) {
 
 func isNumericIDType(t bson.Type) bool {
 	return t == bson.TypeInt32 || t == bson.TypeInt64
+}
+
+func numericSampleToInt64(rv bson.RawValue) (int64, bool) {
+	if rv.Type != bson.TypeDouble {
+		return rawValueToInt64(rv)
+	}
+	// Rejects NaN, infinities and values outside the int64 range. MaxInt64 rounds up
+	// to 2^63 as a float64, hence the exclusive upper bound.
+	f := math.Floor(rv.Double())
+	if !(f >= math.MinInt64 && f < math.MaxInt64) {
+		return 0, false
+	}
+	return int64(f), true
 }
 
 func rawValueToInt64(rv bson.RawValue) (int64, bool) {

@@ -1,6 +1,7 @@
 package connmongo
 
 import (
+	"cmp"
 	"encoding/binary"
 	"math"
 	"math/big"
@@ -39,6 +40,30 @@ func TestRawValueToInt64(t *testing.T) {
 
 	_, ok = rawValueToInt64(rawValueOf(t, 3.14))
 	require.False(t, ok)
+}
+
+func TestNumericSampleToInt64(t *testing.T) {
+	for _, tc := range []struct {
+		id   any
+		want int64
+		ok   bool
+	}{
+		{id: int32(7), want: 7, ok: true},
+		{id: int64(9000000000), want: 9000000000, ok: true},
+		{id: 3.5, want: 3, ok: true},
+		{id: -3.5, want: -4, ok: true},
+		{id: 4.0, want: 4, ok: true},
+		{id: math.NaN()},
+		{id: math.Inf(1)},
+		{id: math.Inf(-1)},
+		{id: 1e300},
+		{id: float64(math.MaxInt64)}, // rounds up to 2^63, which overflows int64
+		{id: "flipboard.app"},
+	} {
+		v, ok := numericSampleToInt64(rawValueOf(t, tc.id))
+		require.Equal(t, tc.ok, ok, "id %v", tc.id)
+		require.Equal(t, tc.want, v, "id %v", tc.id)
+	}
 }
 
 func TestIsNumericIDType(t *testing.T) {
@@ -150,6 +175,69 @@ func assertObjectIDRangesContiguous(t *testing.T, ranges [][2]bson.ObjectID, min
 				i, i+1)
 		}
 	}
+}
+
+func TestComputeSampledBoundaries(t *testing.T) {
+	assertContiguous := func(t *testing.T, ranges [][2]int64, minVal int64, maxVal int64) {
+		t.Helper()
+		require.NotEmpty(t, ranges)
+		require.Equal(t, minVal, ranges[0][0])
+		require.Equal(t, maxVal, ranges[len(ranges)-1][1])
+		for i, rng := range ranges {
+			require.Less(t, rng[0], rng[1], "range %d must not be empty", i)
+			if i > 0 {
+				require.Equal(t, ranges[i-1][1], rng[0], "range %d must start where range %d ends", i, i-1)
+			}
+		}
+	}
+
+	t.Run("even distribution", func(t *testing.T) {
+		samples := []int64{100, 200, 300, 400, 500, 600, 700, 800, 900}
+		ranges := computeSampledBoundaries(0, 1_000, samples, 4, cmp.Compare[int64])
+		require.Len(t, ranges, 4)
+		assertContiguous(t, ranges, 0, 1_000)
+	})
+
+	t.Run("outlier does not skew boundaries", func(t *testing.T) {
+		// Nearly all _ids are below 1,000; one outlier stretches the range.
+		samples := make([]int64, 0, 99)
+		for v := int64(10); v < 1_000; v += 10 {
+			samples = append(samples, v)
+		}
+		ranges := computeSampledBoundaries(1, 9_000_000_000, samples, 4, cmp.Compare[int64])
+		require.Len(t, ranges, 4)
+		assertContiguous(t, ranges, 1, 9_000_000_000)
+		for _, rng := range ranges[:3] {
+			require.Less(t, rng[1], int64(1_000), "interior boundaries must follow the samples, not the range")
+		}
+	})
+
+	t.Run("unsorted samples give the same ranges as sorted", func(t *testing.T) {
+		want := computeSampledBoundaries(0, 1_000, []int64{200, 500, 800}, 4, cmp.Compare[int64])
+		got := computeSampledBoundaries(0, 1_000, []int64{800, 200, 500}, 4, cmp.Compare[int64])
+		require.Equal(t, want, got, "boundaries must not depend on the order samples arrive in")
+	})
+
+	t.Run("fewer distinct samples than partitions", func(t *testing.T) {
+		ranges := computeSampledBoundaries(0, 1_000, []int64{500, 500, 500}, 4, cmp.Compare[int64])
+		require.Equal(t, [][2]int64{{0, 500}, {500, 1_000}}, ranges)
+	})
+
+	t.Run("samples at or outside min and max ignored", func(t *testing.T) {
+		ranges := computeSampledBoundaries(0, 1_000, []int64{-5, 0, 500, 1_000, 1_005}, 4, cmp.Compare[int64])
+		require.Equal(t, [][2]int64{{0, 500}, {500, 1_000}}, ranges)
+	})
+
+	t.Run("no usable samples gives a single range", func(t *testing.T) {
+		ranges := computeSampledBoundaries(0, 1_000, nil, 4, cmp.Compare[int64])
+		require.Equal(t, [][2]int64{{0, 1_000}}, ranges)
+	})
+
+	t.Run("extreme int64 bounds", func(t *testing.T) {
+		ranges := computeSampledBoundaries(math.MinInt64, math.MaxInt64, []int64{-1, 0, 1}, 4, cmp.Compare[int64])
+		require.Len(t, ranges, 4)
+		assertContiguous(t, ranges, math.MinInt64, math.MaxInt64)
+	})
 }
 
 func TestComputeObjectIDBoundaries(t *testing.T) {
