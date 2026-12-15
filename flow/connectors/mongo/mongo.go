@@ -19,6 +19,7 @@ import (
 
 	metadata "github.com/PeerDB-io/peerdb/flow/connectors/external_metadata"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
+	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
@@ -28,7 +29,7 @@ import (
 )
 
 const (
-	DefaultDocumentKeyColumnName  = "_id"
+	DefaultDocumentKeyColumnName  = structured.DocumentKeyColumn
 	DefaultFullDocumentColumnName = "doc"
 	LegacyFullDocumentColumnName  = "_full_document"
 )
