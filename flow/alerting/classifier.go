@@ -344,6 +344,9 @@ var (
 	ErrorNotifyPostgresLogicalMessageProcessing = ErrorClass{
 		Class: "NOTIFY_POSTGRES_LOGICAL_MESSAGE_PROCESSING_ERROR", action: NotifyUser,
 	}
+	ErrorNotifyDDLReplication = ErrorClass{
+		Class: "NOTIFY_DDL_REPLICATION", action: NotifyUser,
+	}
 	ErrorNotifyWalSegmentRemoved = ErrorClass{
 		Class: "NOTIFY_WAL_SEGMENT_REMOVED", action: NotifyUser,
 	}
@@ -482,6 +485,16 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			Source: pgErrSource,
 			Code:   "MISSING_PRIMARY_KEY",
 		}
+	}
+
+	// ahead of the SQLSTATE switch below, so a statement the destination rejected keeps its DDL
+	// code, and after the checks above, so a dropped connection under it is still retried
+	if ddlErr, ok := errors.AsType[*exceptions.DDLReplicationError](err); ok {
+		code := "DDL_REPLICATION_NOTICE"
+		if ddlErr.Blocking {
+			code = "DDL_REPLICATION_BLOCKED"
+		}
+		return ErrorNotifyDDLReplication, ErrorInfo{Source: ErrorSourcePostgres, Code: code}
 	}
 
 	if _, ok := errors.AsType[*exceptions.PostgresLogicalMessageProcessingError](err); ok {
