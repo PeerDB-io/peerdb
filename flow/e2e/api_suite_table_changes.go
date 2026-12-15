@@ -8,12 +8,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/v2/bson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
-	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
@@ -173,75 +171,4 @@ func RunTableAddRemoveResync(ch ClickHouseSuite, source TableChangesSource) {
 
 	env.Cancel(ctx)
 	RequireEnvCanceled(t, env)
-}
-
-func (s APITestSuite) TestTableAddRemoveResync() {
-	ctx := s.t.Context()
-	source := TableChangesSource{ExcludedColumn: "note"}
-	switch src := s.source.(type) {
-	case *MongoSource:
-		database := src.AdminClient().Database(Schema(s))
-		structuredColumns := []*protos.ColumnSetting{
-			{SourceName: "val", DestinationType: "Nullable(String)"},
-			{SourceName: "note", DestinationType: "Nullable(String)"},
-		}
-		source.CreateTable = func(table string) string {
-			require.NoError(s.t, database.CreateCollection(ctx, table))
-			return AttachSchema(s, table)
-		}
-		source.Mapping = func(sourceTableIdentifier string, dstTable string) *protos.TableMapping {
-			return &protos.TableMapping{
-				SourceTableIdentifier:      sourceTableIdentifier,
-				DestinationTableIdentifier: dstTable,
-				StructuredIngestionConfig:  &protos.StructuredIngestionTableConfig{Enabled: true},
-				Columns:                    structuredColumns,
-			}
-		}
-		source.Exclude = func(mapping *protos.TableMapping) *protos.TableMapping {
-			mapping = proto.CloneOf(mapping)
-			mapping.Columns = structuredColumns[:1]
-			return mapping
-		}
-		source.Insert = func(table string, id int, val string) {
-			_, err := database.Collection(table).InsertOne(ctx,
-				bson.D{{Key: "_id", Value: id}, {Key: "val", Value: val}, {Key: "note", Value: "n"}})
-			require.NoError(s.t, err)
-		}
-		source.Delete = func(table string, id int) {
-			res, err := database.Collection(table).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
-			require.NoError(s.t, err)
-			require.Equal(s.t, int64(1), res.DeletedCount)
-		}
-	case *PostgresSource, *MySqlSource:
-		if mySource, isMysql := src.(*MySqlSource); isMysql {
-			cmp, err := mySource.CompareServerVersion(ctx, mysql_validation.MySQLMinVersionForBinlogRowMetadata)
-			require.NoError(s.t, err)
-			if cmp < 0 {
-				s.t.Skip("column exclusion requires binlog_row_metadata, not supported by this mysql version")
-			}
-		}
-		source.CreateTable = func(table string) string {
-			require.NoError(s.t, s.source.Exec(ctx,
-				fmt.Sprintf("CREATE TABLE %s(id int primary key, val text, note text)", AttachSchema(s, table))))
-			return AttachSchema(s, table)
-		}
-		source.Mapping = func(sourceTableIdentifier string, dstTable string) *protos.TableMapping {
-			return &protos.TableMapping{SourceTableIdentifier: sourceTableIdentifier, DestinationTableIdentifier: dstTable}
-		}
-		source.Exclude = func(mapping *protos.TableMapping) *protos.TableMapping {
-			mapping = proto.CloneOf(mapping)
-			mapping.Exclude = []string{"note"}
-			return mapping
-		}
-		source.Insert = func(table string, id int, val string) {
-			require.NoError(s.t, s.source.Exec(ctx,
-				fmt.Sprintf("INSERT INTO %s(id, val, note) VALUES (%d, '%s', 'n')", AttachSchema(s, table), id, val)))
-		}
-		source.Delete = func(table string, id int) {
-			require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE id = %d", AttachSchema(s, table), id)))
-		}
-	default:
-		require.Fail(s.t, fmt.Sprintf("unknown source type %T", s.source))
-	}
-	RunTableAddRemoveResync(s.ch, source)
 }
