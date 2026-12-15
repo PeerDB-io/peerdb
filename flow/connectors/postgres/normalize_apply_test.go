@@ -1147,3 +1147,63 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
 	}
 }
+
+// After REPLICA IDENTITY USING INDEX, the WAL identifies a row by that index's columns: an update
+// that changes the primary key carries only the old alternate key, and normalize must match on it,
+// not on the primary key, or the old row stays next to the new one.
+func TestNormalizeRecordsReplicaIdentityIndex(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create table %[1]s."Ri"(id int primary key, alt int unique not null);
+		insert into %[1]s."Ri" values (42, 7), (50, 9)`, job))
+	require.NoError(t, err)
+
+	const riOID = 800
+	riState := func(identity string, altIsIdentity bool) *ddl.TableState {
+		return &ddl.TableState{
+			OID: riOID, Schema: "src", Name: "Ri", QName: `src."Ri"`, Relkind: "r", Persistence: "p", ReplicaIdentity: identity,
+			Owner: "app",
+			Columns: []ddl.Column{
+				{Attnum: 1, Name: "id", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true},
+				{Attnum: 2, Name: "alt", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true},
+			},
+			Indexes: []ddl.Index{
+				{
+					OID: 801, Name: "Ri_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+					Def: `CREATE UNIQUE INDEX "Ri_pkey" ON src."Ri" USING btree (id)`,
+				},
+				{
+					OID: 802, Name: "Ri_alt_key", Unique: true, Valid: true, KeyColumns: []string{"alt"}, ReplicaIdentity: altIsIdentity,
+					Def: `CREATE UNIQUE INDEX "Ri_alt_key" ON src."Ri" USING btree (alt)`,
+				},
+			},
+		}
+	}
+	storeDDLBatch(t, c, job, map[uint32]string{riOID: "src.Ri"},
+		ddl.Message{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: riOID, Post: riState("d", false)}}},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Ri" REPLICA IDENTITY USING INDEX "Ri_alt_key"`,
+			Tables: []ddl.TableChange{{OID: riOID, Post: riState("i", true)}},
+		},
+	)
+	insertSegmentRaw(t, c, job, []segmentRaw{
+		{"Ri", `{"id":"43","alt":"8"}`, `{"id":null,"alt":"7"}`, 2, 1, 1},
+		{"Ri", `{}`, `{"id":null,"alt":"9"}`, 2, 2, 2},
+	})
+
+	ri := applyCase{table: "Ri", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"alt", "int4"}}, expect: "43:8"}
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".Ri": withTableOID(applySchema(ri), riOID)},
+		TableMappings:          []*protos.TableMapping{{SourceTableIdentifier: "src.Ri", DestinationTableIdentifier: job + ".Ri"}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.DDLNotices)
+	checkApplyCase(t, c, job, ri)
+	var identity string
+	require.NoError(t, c.conn.QueryRow(ctx, `select c.relreplident::text || ':' || i.indexrelid::regclass::text from pg_class c
+		join pg_index i on i.indrelid = c.oid and i.indisreplident where c.oid = to_regclass($1)`,
+		common.QuoteIdentifier(job)+`."Ri"`).Scan(&identity))
+	require.Equal(t, "i:"+job+`."Ri_alt_key"`, identity)
+}

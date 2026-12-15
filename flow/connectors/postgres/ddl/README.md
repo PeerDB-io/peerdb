@@ -234,7 +234,11 @@ lose DDL.
   destination propagates it the same way the source did.
 - **Segment schemas.** The schema each segment is merged with comes from the captured state. It is
   kept in `peerdb_ddl_table_schemas` in the same transaction and copied to the catalog after
-  commit.
+  commit. Its key columns are the ones the source's WAL identifies rows by, picked as at mirror
+  setup: the replica identity index's under `REPLICA IDENTITY USING INDEX`, else the primary key's,
+  else every column under `REPLICA IDENTITY FULL`. Without a replica identity (`NOTHING`, or its
+  index or the primary key dropped), the source refuses updates and deletes, so the key only
+  matches inserts: the primary key if there is one, else the previous key.
 - **Commit points.** `ALTER TYPE ... ADD VALUE` is hoisted into a commit point, because the value
   cannot be used in the transaction that added it. `peerdb_ddl_progress` lets a retry resume there.
 - **Drift check.** Before DDL on a table is applied, normalize checks that the destination has the

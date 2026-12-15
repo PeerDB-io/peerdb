@@ -49,6 +49,19 @@ func TestDeriveTableSchema(t *testing.T) {
 	require.Equal(t, "app.t1", schema.TableIdentifier)
 	require.Len(t, base.Columns, 2, "the base schema is not modified")
 
+	// REPLICA IDENTITY USING INDEX: the WAL identifies rows by that index, not the primary key
+	post.ReplicaIdentity = "i"
+	post.Indexes = append(post.Indexes, Index{Name: "t1_a_key", Unique: true, ReplicaIdentity: true, KeyColumns: []string{"a_renamed"}})
+	schema = DeriveTableSchema(base, post, target)
+	require.Equal(t, []string{"a_renamed"}, schema.PrimaryKeyColumns)
+	require.False(t, schema.IsReplicaIdentityFull)
+
+	// REPLICA IDENTITY FULL with a primary key: the primary key
+	post.ReplicaIdentity = "f"
+	schema = DeriveTableSchema(base, post, target)
+	require.Equal(t, []string{"id", "b"}, schema.PrimaryKeyColumns)
+	require.True(t, schema.IsReplicaIdentityFull)
+
 	// no primary key with REPLICA IDENTITY FULL: every column identifies the row
 	post.Indexes = nil
 	post.ReplicaIdentity = "f"

@@ -163,18 +163,23 @@ func DeriveTableSchema(base *protos.TableSchema, post *TableState, target Target
 		})
 		names = append(names, col.Name)
 	}
-	var pkey []string
+	// The columns that identify a row in the source's WAL, picked as schema discovery picks them
+	// (getUniqueColumns in the connector): the replica identity index's, else the primary key's, else
+	// every column under REPLICA IDENTITY FULL. Without a replica identity (NOTHING, or its index or
+	// the primary key dropped), the source refuses updates and deletes, so the key only matches
+	// inserts: the primary key if there is one, else the stored key.
+	var key []string
 	for _, idx := range post.Indexes {
-		if idx.Primary {
-			pkey = idx.KeyColumns
+		if post.ReplicaIdentity == "i" && idx.ReplicaIdentity || post.ReplicaIdentity != "i" && idx.Primary {
+			key = idx.KeyColumns
 		}
 	}
 	schema.IsReplicaIdentityFull = post.ReplicaIdentity == "f"
-	if len(pkey) == 0 && schema.IsReplicaIdentityFull {
-		pkey = names
+	if len(key) == 0 && schema.IsReplicaIdentityFull {
+		key = names
 	}
-	if len(pkey) > 0 {
-		schema.PrimaryKeyColumns = pkey
+	if len(key) > 0 {
+		schema.PrimaryKeyColumns = key
 	}
 	schema.System = protos.TypeSystem_PG
 	return schema
