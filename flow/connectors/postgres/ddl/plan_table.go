@@ -160,6 +160,7 @@ func (d *tableDiff) diff() {
 	d.diffColumns()
 	d.diffConstraints()
 	d.diffIndexes()
+	d.diffTriggers()
 	d.diffChildren()
 }
 
