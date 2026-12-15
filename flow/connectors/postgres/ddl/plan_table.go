@@ -164,6 +164,7 @@ func (d *tableDiff) diff() {
 	d.diffPolicies()
 	d.diffTableSettings()
 	d.diffOwnership()
+	d.diffSequenceOwnership()
 	d.diffChildren()
 }
 
