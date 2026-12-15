@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
@@ -865,4 +866,47 @@ func TestNormalizeRecordsTruncateLaterBatch(t *testing.T) {
 	})
 	require.NoError(t, err)
 	checkApplyCase(t, c, job, ac)
+}
+
+// A mirror that replicates DDL gets its DDL tables with the raw table; a retried sync replaces the
+// batch's stored DDL, and dropping the mirror deletes what it stored.
+func TestReplicatedDDLStorage(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := "ddlstore_" + strings.ToLower(common.RandomString(8))
+	_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job, ReplicateDdl: true})
+	require.NoError(t, err)
+	var seqColumn string
+	require.NoError(t, c.conn.QueryRow(ctx, `select format_type(atttypid, atttypmod) from pg_attribute
+		where attrelid = to_regclass($1) and attname = $2`,
+		common.QuoteIdentifier(c.metadataSchema)+"."+common.QuoteIdentifier(getRawTableIdentifier(job)), ddl.SeqColumn).Scan(&seqColumn))
+	require.Equal(t, "integer", seqColumn)
+
+	store := func(ddls ...ddl.PendingDDL) {
+		tx, err := c.conn.Begin(ctx)
+		require.NoError(t, err)
+		require.NoError(t, c.ddlApplier().StoreBatch(ctx, tx, job, 1, ddls))
+		require.NoError(t, tx.Commit(ctx))
+	}
+	stored := func() string {
+		var got string
+		require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf(`select coalesce(string_agg(seq || ':' || lsn || ':' || mirrored_tables::text
+			|| ':' || payload::text, ' ' order by seq), '') from %s.peerdb_ddl_log where mirror_job_name = $1 and batch_id = 1`,
+			c.metadataSchema), job).Scan(&got))
+		return got
+	}
+	store(ddl.PendingDDL{Seq: 0, LSN: 10, Payload: `{"v": 1}`, MirroredTables: map[uint32]string{7: "app.t"}},
+		ddl.PendingDDL{Seq: 1, LSN: 20, Payload: `{"v": 2}`})
+	require.Equal(t, `0:10:{"7": "app.t"}:{"v": 1} 1:20:null:{"v": 2}`, stored())
+	store(ddl.PendingDDL{Seq: 0, LSN: 11, Payload: `{"v": 3}`, MirroredTables: map[uint32]string{}})
+	require.Equal(t, `0:11:{}:{"v": 3}`, stored())
+
+	_, err = c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.peerdb_ddl_object_state values ($1, 'pg_class', 7, '{}')`,
+		c.metadataSchema), job)
+	require.NoError(t, err)
+	require.NoError(t, c.SyncFlowCleanup(ctx, job))
+	var left int
+	require.NoError(t, c.conn.QueryRow(ctx, fmt.Sprintf(`select (select count(*) from %[1]s.peerdb_ddl_log where mirror_job_name = $1)
+		+ (select count(*) from %[1]s.peerdb_ddl_object_state where mirror_job_name = $1)`, c.metadataSchema), job).Scan(&left))
+	require.Zero(t, left)
 }
