@@ -104,7 +104,8 @@ extensions the source creates. With a user that is not a superuser:
 - a replicated `ALTER TABLE ... OWNER TO` hands the table to another role, and later DDL on it then
   fails and pages;
 - owner, grant and policy statements for roles that don't exist on the destination are skipped
-  with a notice.
+  with a notice. A changed restrictive policy whose replacement is skipped keeps its old
+  definition, rather than being dropped.
 
 ## Capture (`capture.sql`)
 

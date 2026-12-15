@@ -58,3 +58,33 @@ func TestPlanRowSecurity(t *testing.T) {
 	plan = planDiff(t, post, table(col(1, "a", "int")))
 	require.Equal(t, []string{`ALTER TABLE "dst"."T1" DISABLE ROW LEVEL SECURITY`}, sqls(plan))
 }
+
+// A changed restrictive policy is dropped only when its replacement can be created: dropping it
+// alone would let the roles it restricts see more rows than on the source. A changed permissive
+// policy is dropped either way, which only takes access away.
+func TestPlanPolicyReplacementRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		permissive bool
+		dropRoles  []string
+	}{
+		{name: "restrictive", dropRoles: []string{"reader", "source_only"}},
+		{name: "permissive", permissive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := func(roles ...string) []Policy {
+				return []Policy{{OID: 10, Name: "limit_rows", Cmd: "r", Roles: roles, Using: ptr("(a > 0)"), Permissive: tc.permissive}}
+			}
+			pre := table(col(1, "a", "int"))
+			pre.Policies = policy("reader")
+			post := table(col(1, "a", "int"))
+			post.Policies = policy("reader", "source_only")
+			plan := planDiff(t, pre, post)
+			require.Len(t, plan.Statements, 2)
+			require.Equal(t, `DROP POLICY IF EXISTS "limit_rows" ON "dst"."T1"`, plan.Statements[0].SQL)
+			require.Equal(t, tc.dropRoles, plan.Statements[0].RequiresRoles)
+			require.Equal(t, []string{"reader", "source_only"}, plan.Statements[1].RequiresRoles)
+			require.Equal(t, subRef(KindPolicy, `"dst"."T1"`, "limit_rows"), plan.Statements[1].OnlyIfMissing)
+		})
+	}
+}
