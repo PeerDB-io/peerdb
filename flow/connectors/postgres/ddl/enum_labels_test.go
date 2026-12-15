@@ -66,3 +66,61 @@ func TestEnumRenameRewrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, rewrites)
 }
+
+// Arrays of the enum, domains over it and arrays of those domains hold its labels too; an array of
+// a domain over an array of it, and a composite type with an enum attribute, are not rewritten.
+func TestEnumRenameRewritesArraysAndDomains(t *testing.T) {
+	const moodOID, moodArrayOID, domainOID, domainArrayOID, moodsDomainOID, moodsDomainArrayOID = 50, 51, 52, 53, 54, 55
+	mood := func(label string) *TypeState {
+		return &TypeState{
+			Schema: "app", Name: "mood", QName: "app.mood", TypType: "e", OID: moodOID, ArrayOID: moodArrayOID,
+			EnumLabels: []EnumLabel{{Label: label, OID: 60}, {Label: "ok", OID: 61}},
+		}
+	}
+	states := make(objectStates)
+	for oid, typ := range map[OID]*TypeState{
+		moodOID: mood("sad"),
+		domainOID: {
+			Schema: "app", Name: "mood_d", QName: "app.mood_d", TypType: "d", OID: domainOID, ArrayOID: domainArrayOID,
+			BaseTypeOID: ptr(OID(moodOID)), BaseType: ptr("app.mood"),
+		},
+		moodsDomainOID: {
+			Schema: "app", Name: "moods_d", QName: "app.moods_d", TypType: "d", OID: moodsDomainOID, ArrayOID: moodsDomainArrayOID,
+			BaseTypeOID: ptr(OID(moodArrayOID)), BaseType: ptr("app.mood[]"),
+		},
+		70: {
+			Schema: "app", Name: "pair", QName: "app.pair", TypType: "c", OID: 70, ArrayOID: 71,
+			Attributes: []TypeAttribute{{Name: "m", Type: "app.mood", TypeOID: moodOID, Attnum: 1}},
+		},
+	} {
+		_, err := setState(states, classType, oid, typ)
+		require.NoError(t, err)
+	}
+	_, err := setState(states, classRelation, 100, &TableState{
+		Schema: "app", Name: "t1", QName: "app.t1",
+		Columns: []Column{
+			{Name: "m", TypeOID: moodOID},
+			{Name: "Ms", TypeOID: moodArrayOID},
+			{Name: "d", TypeOID: domainOID},
+			{Name: "ds", TypeOID: domainArrayOID},
+			{Name: "md", TypeOID: moodsDomainOID},
+			{Name: "mds", TypeOID: moodsDomainArrayOID},
+			{Name: "p", TypeOID: 70},
+			{Name: "ps", TypeOID: 71},
+		},
+	})
+	require.NoError(t, err)
+	mappings := []*protos.TableMapping{{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1"}}
+
+	_, err = prepareMessage(&Message{Types: []TypeChange{{OID: moodOID, Post: mood("blue")}}}, states)
+	require.NoError(t, err)
+	rewrites, err := enumRewrites(states, mappings)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []labelRewrite{
+		{table: "dst.t1", column: "m", from: "sad", to: "blue"},
+		{table: "dst.t1", column: "Ms", from: "sad", to: "blue", array: true},
+		{table: "dst.t1", column: "d", from: "sad", to: "blue"},
+		{table: "dst.t1", column: "ds", from: "sad", to: "blue", array: true},
+		{table: "dst.t1", column: "md", from: "sad", to: "blue", array: true},
+	}, rewrites)
+}

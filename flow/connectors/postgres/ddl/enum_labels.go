@@ -75,21 +75,60 @@ type labelRewrite struct {
 	column string // key in _peerdb_data
 	from   string
 	to     string
+	array  bool // the column holds an array of the enum, in array text form
+}
+
+// enumOf returns the enum type whose labels a column of this type holds (the type itself, the
+// base type of a domain, or the element type of an array of either), and whether the column holds
+// an array of them. It returns false for any other type.
+func enumOf(types map[OID]*TypeState, elements map[OID]OID, oid OID) (OID, bool, bool) {
+	array := false
+	for {
+		if elem, isArray := elements[oid]; isArray {
+			if array {
+				return 0, false, false // an array of a domain over an array nests one array text in another
+			}
+			oid, array = elem, true
+			continue
+		}
+		typ := types[oid]
+		switch {
+		case typ == nil:
+			return 0, false, false
+		case typ.TypType == "e":
+			return oid, array, true
+		case typ.TypType == "d" && typ.BaseTypeOID != nil:
+			oid = *typ.BaseTypeOID
+		default:
+			return 0, false, false
+		}
+	}
 }
 
 // enumRewrites lists the rewrites the raw rows of a segment merged with these states need: one per
 // former label of the enum type of each mirrored column.
 func enumRewrites(states objectStates, mappings []*protos.TableMapping) ([]labelRewrite, error) {
 	renamed := make(map[OID]formerLabels)
+	types := make(map[OID]*TypeState)
+	elements := make(map[OID]OID)
 	for key := range states {
-		if key.class != enumRenamesClass {
-			continue
+		switch key.class {
+		case enumRenamesClass:
+			labels, err := states.formerLabels(key.oid)
+			if err != nil {
+				return nil, err
+			}
+			renamed[key.oid] = labels
+		case classType:
+			typ, err := getState[TypeState](states, classType, key.oid)
+			if err != nil {
+				return nil, err
+			}
+			types[key.oid] = typ
+			if typ.ArrayOID != 0 {
+				elements[typ.ArrayOID] = key.oid
+			}
 		}
-		labels, err := states.formerLabels(key.oid)
-		if err != nil {
-			return nil, err
-		}
-		renamed[key.oid] = labels
 	}
 	if len(renamed) == 0 {
 		return nil, nil
@@ -112,21 +151,16 @@ func enumRewrites(states objectStates, mappings []*protos.TableMapping) ([]label
 		mapping := mappings[idx]
 		for i := range table.Columns {
 			col := &table.Columns[i]
-			former, ok := renamed[col.TypeOID]
+			enum, array, ok := enumOf(types, elements, col.TypeOID)
 			if !ok || slices.Contains(mapping.Exclude, col.Name) {
 				continue
 			}
-			typ, err := getState[TypeState](states, classType, col.TypeOID)
-			if err != nil {
-				return nil, err
-			}
-			if typ == nil {
-				continue
-			}
-			for from, oid := range former {
+			typ := types[enum]
+			for from, oid := range renamed[enum] {
 				if to := slices.IndexFunc(typ.EnumLabels, func(l EnumLabel) bool { return l.OID == oid }); to >= 0 {
 					rewrites = append(rewrites, labelRewrite{
 						table: mapping.DestinationTableIdentifier, column: col.Name, from: from, to: typ.EnumLabels[to].Label,
+						array: array,
 					})
 				}
 			}

@@ -269,11 +269,12 @@ lose DDL.
   missed change is folded into it.
 - **Column privileges.** `GRANT` and `REVOKE` on columns (`pg_attribute.attacl`) aren't
   replicated. Capture and the ACL refresh read only table privileges (`relacl`).
-- **Renamed enum labels inside arrays and domains.** A row written with an enum label by a
-  transaction that commits after `ALTER TYPE ... RENAME VALUE` is decoded with the old label.
-  Normalize keeps each label's former names, keyed by its OID, and rewrites them in raw rows of
-  plain enum columns before merging (`enum_labels.go`). Arrays of the enum and domains over it are
-  not rewritten. Such a row fails to merge, and normalize pages.
+- **Renamed enum labels inside composite and range values.** A row written with an enum label by
+  a transaction that commits after `ALTER TYPE ... RENAME VALUE` is decoded with the old label.
+  Normalize keeps each label's former names, keyed by its OID, and rewrites them in raw rows before
+  merging (`enum_labels.go`): in columns of the enum, of domains over it, and of arrays of either,
+  element by element. A label inside a composite or range value, or inside an array of a domain
+  over an array, is not rewritten. Such a row fails to merge, and normalize pages.
 - **Values recomputed by a table rewrite**, and sequence values. These are never decoded.
 - **Rows a table had before it was attached as a partition.** They were never decoded.
 - **Rows inserted by `CREATE TABLE AS`.** They are decoded before the DDL message. New tables
