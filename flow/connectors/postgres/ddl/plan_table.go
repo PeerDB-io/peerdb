@@ -38,6 +38,7 @@ func (p *planner) planMirroredTable(tc *TableChange, target Target) {
 		return
 	}
 	post := tc.Post
+	p.deps.add(&post.DependsOn, post.QName)
 	pre := tc.Pre
 	if pre == nil {
 		if !descendant {

@@ -302,6 +302,8 @@ func TestCapturePartitions(t *testing.T) {
 	require.Equal(t, []string{"x", "y"}, []string{typed.Columns[0].Name, typed.Columns[1].Name})
 	require.Len(t, msgs[0].Types, 1)
 	require.Equal(t, ct, msgs[0].Types[0].OID)
+	ctArray := typeOID(t, conn, `"App"."Ct"[]`)
+	require.Equal(t, ctArray, msgs[0].Types[0].Post.ArrayOID)
 
 	// the baseline describes the partitions of the tables it is given, at any depth
 	_, err := conn.Exec(ctx, `SELECT _peerdb_ddl.baseline(ARRAY[$1::oid])`, uint32(parent))

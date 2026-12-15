@@ -266,6 +266,7 @@ type TypeState struct {
 	Constraints  []DomainConstraint `json:"constraints"`
 	EnumLabels   []EnumLabel        `json:"enum_labels"`
 	OID          OID                `json:"oid"`
+	ArrayOID     OID                `json:"array_oid"`
 	NotNull      bool               `json:"not_null"`
 }
 
