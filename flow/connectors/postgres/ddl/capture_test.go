@@ -652,3 +652,34 @@ func TestReplayStandaloneFunctions(t *testing.T) {
 	require.NoError(t, r.dst.QueryRow(t.Context(), `SELECT to_regprocedure('"App".used()') IS NOT NULL`).Scan(&exists))
 	require.False(t, exists)
 }
+
+// A sequence a mirrored table's default uses is renamed and moved on the destination, and later
+// changes apply to it under its new name; a sequence no replicated relation uses is left alone.
+func TestReplaySequenceRename(t *testing.T) {
+	r, _ := newReplica(t)
+	r.setup(t, `CREATE SCHEMA "App"; CREATE SCHEMA "Elsewhere"; CREATE SEQUENCE "App".s; CREATE SEQUENCE "App".unused;
+		CREATE TABLE "App"."T" (id bigint DEFAULT nextval('"App".s'))`)
+	r.start(t, `App.T`)
+	r.replay(t, `ALTER SEQUENCE "App".s RENAME TO "S_new"`)
+	r.replay(t, `ALTER SEQUENCE "App"."S_new" SET SCHEMA "Elsewhere"`)
+	r.replay(t, `ALTER SEQUENCE "Elsewhere"."S_new" INCREMENT BY 7`)
+	r.replay(t, `ALTER SEQUENCE "App".unused INCREMENT BY 3`)
+
+	increments := func(conn *pgx.Conn) map[string]int64 {
+		rows, err := conn.Query(t.Context(), `SELECT schemaname || '.' || sequencename, increment_by FROM pg_sequences
+			WHERE schemaname IN ('App', 'Elsewhere')`)
+		require.NoError(t, err)
+		seqs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+			Name      string
+			Increment int64
+		}])
+		require.NoError(t, err)
+		out := make(map[string]int64, len(seqs))
+		for _, q := range seqs {
+			out[q.Name] = q.Increment
+		}
+		return out
+	}
+	require.Equal(t, map[string]int64{"Elsewhere.S_new": 7, "App.unused": 1}, increments(r.dst))
+	require.Equal(t, map[string]int64{"Elsewhere.S_new": 7, "App.unused": 3}, increments(r.src))
+}

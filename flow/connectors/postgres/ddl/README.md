@@ -223,10 +223,10 @@ lose DDL.
   would not apply in order with it. Mirrors without replicate_ddl normalize as that setting says.
 - **Object state.** The new state is written to `peerdb_ddl_object_state` in the same
   transaction, so a retried batch diffs against the same before state.
-- **Managed functions.** Normalize also stores the state of every function a replicated relation
-  depends on, which it ensured on the destination. Only those functions are replaced and dropped
-  there: the destination can have an unrelated function of the same signature. A function stays
-  managed until it is dropped.
+- **Managed functions and sequences.** Normalize also stores the state of every function and
+  sequence a replicated relation depends on, which it ensured on the destination. Only those are
+  changed and dropped there: the destination can have an unrelated object of the same name. One
+  stays managed until it is dropped, and its stored name is where a rename starts from.
 - **Dependencies come from the stored state.** The source reads the types a relation depends on
   without locking them. A statement can therefore read a type before a concurrent `ALTER TYPE`
   and commit after it. Normalize plans dependencies from the stored state, which already includes

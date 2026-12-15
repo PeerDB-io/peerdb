@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 )
 
 // diffSequenceOwnership reproduces ALTER SEQUENCE ... OWNED BY for the (non-identity) sequences
@@ -62,18 +64,32 @@ func sequenceParams(q *SequenceState) string {
 		q.Type, q.Increment, q.Min, q.Max, q.Start, q.Cache, cycle)
 }
 
+// planStandaloneSequences changes the managed sequences the message changes: renamed and moved
+// from their stored name first, so the parameters apply to the sequence under its new name.
 func (p *planner) planStandaloneSequences() {
 	seen := make(map[OID]bool)
 	for i := range p.msg.Sequences {
 		q := &p.msg.Sequences[i]
-		if seen[q.OID] || q.Identity {
+		pre, managed := p.msg.managedSequences[q.OID]
+		if seen[q.OID] || q.Identity || !managed {
 			continue
 		}
 		seen[q.OID] = true
-		p.standalone = append(p.standalone, Statement{
-			SQL:          "ALTER SEQUENCE " + q.QName + sequenceParams(q),
-			OnlyIfExists: &ObjectRef{Kind: KindRelation, Name: q.QName},
-		})
+		rel := func(name string) *ObjectRef { return &ObjectRef{Kind: KindRelation, Name: name} }
+		cur := pre.QName
+		if pre.Name != q.Name {
+			renamed := common.QualifiedTable{Namespace: pre.Schema, Table: q.Name}.String()
+			p.standalone = append(p.standalone, Statement{
+				SQL: "ALTER SEQUENCE " + cur + " RENAME TO " + qi(q.Name), OnlyIfExists: rel(cur), OnlyIfMissing: rel(renamed),
+			})
+			cur = renamed
+		}
+		if pre.Schema != q.Schema {
+			p.standalone = append(p.standalone, Statement{
+				SQL: "ALTER SEQUENCE " + cur + " SET SCHEMA " + qi(q.Schema), OnlyIfExists: rel(cur), OnlyIfMissing: rel(q.QName),
+			})
+		}
+		p.standalone = append(p.standalone, Statement{SQL: "ALTER SEQUENCE " + q.QName + sequenceParams(q), OnlyIfExists: rel(q.QName)})
 	}
 }
 

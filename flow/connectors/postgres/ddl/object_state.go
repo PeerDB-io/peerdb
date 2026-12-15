@@ -11,10 +11,11 @@ import (
 const (
 	classRelation = "pg_class"
 	classType     = "pg_type"
-	// classFunction states are those of the functions replicated relations depended on, which
-	// replication ensured on the destination: only those functions are replaced and dropped there,
-	// not another function the destination has with the same signature
+	// classFunction and classSequence states are those of the functions and sequences replicated
+	// relations depended on, which replication ensured on the destination: only those are changed
+	// and dropped there, not another object the destination has under the same name
 	classFunction = "pg_proc"
+	classSequence = "pg_sequence"
 )
 
 type objectKey struct {
@@ -36,7 +37,7 @@ type stateUpdate struct {
 	key   objectKey
 }
 
-func getState[T TableState | TypeState | FunctionState](s objectStates, class string, oid OID) (*T, error) {
+func getState[T TableState | TypeState | FunctionState | SequenceState](s objectStates, class string, oid OID) (*T, error) {
 	raw, ok := s[objectKey{class: class, oid: oid}]
 	if !ok {
 		return nil, nil
@@ -48,7 +49,7 @@ func getState[T TableState | TypeState | FunctionState](s objectStates, class st
 	return &state, nil
 }
 
-func setState[T TableState | TypeState | FunctionState](s objectStates, class string, oid OID, state *T) (stateUpdate, error) {
+func setState[T TableState | TypeState | FunctionState | SequenceState](s objectStates, class string, oid OID, state *T) (stateUpdate, error) {
 	key := objectKey{class: class, oid: oid}
 	if state == nil {
 		return s.remove(key), nil
@@ -75,7 +76,26 @@ func (s objectStates) remove(key objectKey) stateUpdate {
 // A baseline message only updates the stored state.
 func prepareMessage(msg *Message, states objectStates) ([]stateUpdate, error) {
 	var updates []stateUpdate
-	msg.managedFunctions = managedFunctions(msg, states)
+	functionOID := func(f *FunctionState) OID { return f.OID }
+	sequenceOID := func(q *SequenceState) OID { return q.OID }
+	var droppedFunctions, droppedSequences []OID
+	for i := range msg.Dropped {
+		switch d := &msg.Dropped[i]; {
+		case d.ClassID == classFunction:
+			droppedFunctions = append(droppedFunctions, d.ObjID)
+		case d.ObjectType == "sequence":
+			droppedSequences = append(droppedSequences, d.ObjID)
+		}
+	}
+	var err error
+	if msg.managedFunctions, err = managedStates[FunctionState](states, classFunction,
+		append(oidsOf(msg.Functions, functionOID), droppedFunctions...)); err != nil {
+		return nil, err
+	}
+	if msg.managedSequences, err = managedStates[SequenceState](states, classSequence,
+		append(oidsOf(msg.Sequences, sequenceOID), droppedSequences...)); err != nil {
+		return nil, err
+	}
 
 	switch msg.Scope {
 	case ScopeACL:
@@ -179,18 +199,26 @@ func prepareMessage(msg *Message, states objectStates) ([]stateUpdate, error) {
 		}
 		updates = append(updates, u)
 		if change.Post != nil {
-			fu, err := storeDependedFunctions(states, change.Post.DependsOn.Functions)
+			fu, err := storeDepended(states, classFunction, change.Post.DependsOn.Functions, functionOID)
 			if err != nil {
 				return nil, err
 			}
-			updates = append(updates, fu...)
+			su, err := storeDepended(states, classSequence, change.Post.DependsOn.Sequences, sequenceOID)
+			if err != nil {
+				return nil, err
+			}
+			updates = append(append(updates, fu...), su...)
 		}
 	}
-	fu, err := updateManagedFunctions(msg, states)
+	fu, err := updateManaged(states, classFunction, msg.managedFunctions, msg.Functions, functionOID, droppedFunctions)
 	if err != nil {
 		return nil, err
 	}
-	updates = append(updates, fu...)
+	su, err := updateManaged(states, classSequence, msg.managedSequences, msg.Sequences, sequenceOID, droppedSequences)
+	if err != nil {
+		return nil, err
+	}
+	updates = append(append(updates, fu...), su...)
 	for i := range msg.Types {
 		change := &msg.Types[i]
 		pre, err := getState[TypeState](states, classType, change.OID)
@@ -221,37 +249,31 @@ func prepareMessage(msg *Message, states objectStates) ([]stateUpdate, error) {
 	return updates, nil
 }
 
-// managedFunctions returns which of the functions a message changes or drops have a stored
-// state, before the message adds any.
-func managedFunctions(msg *Message, states objectStates) map[OID]struct{} {
-	managed := make(map[OID]struct{})
-	note := func(oid OID) {
-		if _, ok := states[objectKey{class: classFunction, oid: oid}]; ok {
-			managed[oid] = struct{}{}
+// managedStates returns the stored states of the objects among oids, before the message adds
+// any: the ones replication manages.
+func managedStates[T FunctionState | SequenceState](states objectStates, class string, oids []OID) (map[OID]*T, error) {
+	managed := make(map[OID]*T)
+	for _, oid := range oids {
+		state, err := getState[T](states, class, oid)
+		if err != nil {
+			return nil, err
+		}
+		if state != nil {
+			managed[oid] = state
 		}
 	}
-	for i := range msg.Functions {
-		note(msg.Functions[i].OID)
-	}
-	for i := range msg.Dropped {
-		if msg.Dropped[i].ClassID == classFunction {
-			note(msg.Dropped[i].ObjID)
-		}
-	}
-	return managed
+	return managed, nil
 }
 
-// storeDependedFunctions stores the functions a relation depends on that have no stored state.
-// A stored state is newer than the relation's copy, which the source reads without locking the
-// function.
-func storeDependedFunctions(states objectStates, functions []FunctionState) ([]stateUpdate, error) {
+// storeDepended stores the objects a relation depends on that have no stored state. A stored
+// state is newer than the relation's copy, which the source reads without locking the object.
+func storeDepended[T FunctionState | SequenceState](states objectStates, class string, deps []T, oid func(*T) OID) ([]stateUpdate, error) {
 	var updates []stateUpdate
-	for i := range functions {
-		f := &functions[i]
-		if _, ok := states[objectKey{class: classFunction, oid: f.OID}]; ok {
+	for i := range deps {
+		if _, ok := states[objectKey{class: class, oid: oid(&deps[i])}]; ok {
 			continue
 		}
-		u, err := setState(states, classFunction, f.OID, f)
+		u, err := setState(states, class, oid(&deps[i]), &deps[i])
 		if err != nil {
 			return nil, err
 		}
@@ -260,25 +282,25 @@ func storeDependedFunctions(states objectStates, functions []FunctionState) ([]s
 	return updates, nil
 }
 
-// updateManagedFunctions stores the new state of the managed functions the message changes, and
-// forgets those it drops.
-func updateManagedFunctions(msg *Message, states objectStates) ([]stateUpdate, error) {
+// updateManaged stores the new state of the managed objects a message changes, and forgets the
+// managed objects it drops.
+func updateManaged[T FunctionState | SequenceState](
+	states objectStates, class string, managed map[OID]*T, posts []T, oid func(*T) OID, dropped []OID,
+) ([]stateUpdate, error) {
 	var updates []stateUpdate
-	for i := range msg.Functions {
-		f := &msg.Functions[i]
-		if _, ok := msg.managedFunctions[f.OID]; !ok {
+	for i := range posts {
+		if _, ok := managed[oid(&posts[i])]; !ok {
 			continue
 		}
-		u, err := setState(states, classFunction, f.OID, f)
+		u, err := setState(states, class, oid(&posts[i]), &posts[i])
 		if err != nil {
 			return nil, err
 		}
 		updates = append(updates, u)
 	}
-	for i := range msg.Dropped {
-		d := &msg.Dropped[i]
-		if _, ok := msg.managedFunctions[d.ObjID]; ok && d.ClassID == classFunction {
-			updates = append(updates, states.remove(objectKey{class: classFunction, oid: d.ObjID}))
+	for _, d := range dropped {
+		if _, ok := managed[d]; ok {
+			updates = append(updates, states.remove(objectKey{class: class, oid: d}))
 		}
 	}
 	return updates, nil
@@ -446,6 +468,14 @@ func createdIndexes(msg *Message) map[OID]struct{} {
 		}
 	}
 	return created
+}
+
+func oidsOf[T FunctionState | SequenceState](items []T, oid func(*T) OID) []OID {
+	oids := make([]OID, 0, len(items))
+	for i := range items {
+		oids = append(oids, oid(&items[i]))
+	}
+	return oids
 }
 
 // EventBaseline is the event of the message describing what a mirror starts from.

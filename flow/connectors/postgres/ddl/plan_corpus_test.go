@@ -152,6 +152,8 @@ func TestPlanCorpus(t *testing.T) {
 		{step: "076", want: [][]string{{`ALTER TABLE "app"."t1" ADD COLUMN "p" app.pt`, `ALTER TABLE "app"."t1" ADD COLUMN "q" app.posint`}}},
 		// CASCADE also changes typed tables, as on the source
 		{step: "077", want: [][]string{{`ALTER TYPE app.pt ADD ATTRIBUTE "z" integer CASCADE`}}},
+		// a sequence no replicated relation uses is not replicated; the default's message ensures it
+		{step: "080", want: [][]string{nil, {`ALTER TABLE "app"."t1" ALTER COLUMN "b" SET DEFAULT nextval('app.s1'::regclass)`}}},
 		{step: "081", want: [][]string{{
 			"ALTER SEQUENCE app.s1 AS bigint INCREMENT BY 5 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1000 CACHE 1 NO CYCLE",
 		}}},
