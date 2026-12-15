@@ -964,3 +964,26 @@ func EnvGetRunID(t *testing.T, env WorkflowRun) string {
 	require.NoError(t, err)
 	return execData.RawResponse.WorkflowExecutionInfo.Execution.RunId
 }
+
+// pendingBatches counts batches synced but not normalized. Shared-stream sources track them for the
+// whole mirror, query-based CDC sources per table.
+func pendingBatches(ctx context.Context, catalog shared.CatalogPool, flowJobName string) (int64, error) {
+	var pending int64
+	err := catalog.QueryRow(ctx, `SELECT
+		COALESCE((SELECT sync_batch_id - COALESCE(normalize_batch_id, 0)
+			FROM metadata_last_sync_state WHERE job_name = $1), 0) +
+		COALESCE((SELECT SUM(synced_batch_id - normalized_batch_id)::bigint
+			FROM query_cdc_replication_state WHERE flow_name = $1), 0)`,
+		flowJobName).Scan(&pending)
+	return pending, err
+}
+
+// syncedBatches is the last synced batch of the mirror, summed over tables for query-based CDC sources.
+func syncedBatches(ctx context.Context, catalog shared.CatalogPool, flowJobName string) (int64, error) {
+	var synced int64
+	err := catalog.QueryRow(ctx, `SELECT
+		COALESCE((SELECT sync_batch_id FROM metadata_last_sync_state WHERE job_name = $1), 0) +
+		COALESCE((SELECT SUM(synced_batch_id)::bigint FROM query_cdc_replication_state WHERE flow_name = $1), 0)`,
+		flowJobName).Scan(&synced)
+	return synced, err
+}

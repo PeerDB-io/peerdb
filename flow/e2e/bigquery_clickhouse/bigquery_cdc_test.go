@@ -1820,13 +1820,21 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Addition_Skip_Initial_S
 }
 
 func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Add_Remove_Resync() {
+	e2e.RunTableAddRemoveResync(s.GenericSuite.(e2e.ClickHouseSuite), s.tableChangesSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Resync_Skips_Pending_Batches() {
+	e2e.RunTableResyncSkipsPendingBatches(s.GenericSuite.(e2e.ClickHouseSuite), s.tableChangesSource())
+}
+
+func (s BigQueryClickhouseSuite) tableChangesSource() e2e.TableChangesSource {
 	t := s.T()
 	source := s.Source().(*bigQuerySource)
 	changes := protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_CHANGES
 	tableFQN := func(table string) string {
 		return fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, e2e.AddSuffix(s, table))
 	}
-	e2e.RunTableAddRemoveResync(s.GenericSuite.(e2e.ClickHouseSuite), e2e.TableChangesSource{
+	return e2e.TableChangesSource{
 		CreateTable: func(table string) string {
 			createBigQueryCdcSourceTable(t.Context(), t, source, e2e.AddSuffix(s, table), true)
 			return fmt.Sprintf("%s.%s", source.config.DatasetId, e2e.AddSuffix(s, table))
@@ -1853,7 +1861,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Add_Remove_Resync() {
 			bqDeleteRow(t.Context(), t, source, tableFQN(table), int64(id))
 		},
 		ExcludedColumn: "updated_at",
-	})
+	}
 }
 
 // Test_BigQuery_CDC_Replication_State_Handler checks that the

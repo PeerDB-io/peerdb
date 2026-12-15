@@ -98,28 +98,17 @@ func (m *pauseDrainMirror) waitForStatus(expected protos.FlowStatus) {
 	})
 }
 
-// pendingBatches counts batches synced but not normalized. Shared-stream sources track them for the
-// whole mirror, query-based CDC sources per table.
 func (m *pauseDrainMirror) pendingBatches() int64 {
 	m.t.Helper()
-	var pending int64
-	EnvNoError(m.t, m.env, m.ch.Catalog().QueryRow(m.t.Context(), `SELECT
-		COALESCE((SELECT sync_batch_id - COALESCE(normalize_batch_id, 0)
-			FROM metadata_last_sync_state WHERE job_name = $1), 0) +
-		COALESCE((SELECT SUM(synced_batch_id - normalized_batch_id)::bigint
-			FROM query_cdc_replication_state WHERE flow_name = $1), 0)`,
-		m.flowJobName).Scan(&pending))
+	pending, err := pendingBatches(m.t.Context(), m.ch.Catalog(), m.flowJobName)
+	EnvNoError(m.t, m.env, err)
 	return pending
 }
 
-// syncedBatches is the last synced batch of the mirror, summed over tables for query-based CDC sources.
 func (m *pauseDrainMirror) syncedBatches() int64 {
 	m.t.Helper()
-	var synced int64
-	EnvNoError(m.t, m.env, m.ch.Catalog().QueryRow(m.t.Context(), `SELECT
-		COALESCE((SELECT sync_batch_id FROM metadata_last_sync_state WHERE job_name = $1), 0) +
-		COALESCE((SELECT SUM(synced_batch_id)::bigint FROM query_cdc_replication_state WHERE flow_name = $1), 0)`,
-		m.flowJobName).Scan(&synced))
+	synced, err := syncedBatches(m.t.Context(), m.ch.Catalog(), m.flowJobName)
+	EnvNoError(m.t, m.env, err)
 	return synced
 }
 
