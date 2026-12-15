@@ -37,6 +37,8 @@ const (
 	FlowService_GetQueryCDCReplicationState_FullMethodName = "/peerdb_route.FlowService/GetQueryCDCReplicationState"
 	FlowService_GetSchemas_FullMethodName                  = "/peerdb_route.FlowService/GetSchemas"
 	FlowService_GetPublications_FullMethodName             = "/peerdb_route.FlowService/GetPublications"
+	FlowService_GetPostgresDDLCaptureScript_FullMethodName = "/peerdb_route.FlowService/GetPostgresDDLCaptureScript"
+	FlowService_CheckPostgresDDLCapture_FullMethodName     = "/peerdb_route.FlowService/CheckPostgresDDLCapture"
 	FlowService_GetTablesInSchema_FullMethodName           = "/peerdb_route.FlowService/GetTablesInSchema"
 	FlowService_GetAllTables_FullMethodName                = "/peerdb_route.FlowService/GetAllTables"
 	FlowService_GetColumns_FullMethodName                  = "/peerdb_route.FlowService/GetColumns"
@@ -93,6 +95,10 @@ type FlowServiceClient interface {
 	GetQueryCDCReplicationState(ctx context.Context, in *GetQueryCDCReplicationStateRequest, opts ...grpc.CallOption) (*GetQueryCDCReplicationStateResponse, error)
 	GetSchemas(ctx context.Context, in *PostgresPeerActivityInfoRequest, opts ...grpc.CallOption) (*PeerSchemasResponse, error)
 	GetPublications(ctx context.Context, in *PostgresPeerActivityInfoRequest, opts ...grpc.CallOption) (*PeerPublicationsResponse, error)
+	// DDL capture script to run on the source before creating mirrors that replicate DDL
+	GetPostgresDDLCaptureScript(ctx context.Context, in *PostgresDDLCaptureScriptRequest, opts ...grpc.CallOption) (*PostgresDDLCaptureScriptResponse, error)
+	// whether the DDL capture script ran on the source for the peer's user
+	CheckPostgresDDLCapture(ctx context.Context, in *PostgresDDLCaptureCheckRequest, opts ...grpc.CallOption) (*PostgresDDLCaptureCheckResponse, error)
 	GetTablesInSchema(ctx context.Context, in *SchemaTablesRequest, opts ...grpc.CallOption) (*SchemaTablesResponse, error)
 	GetAllTables(ctx context.Context, in *PostgresPeerActivityInfoRequest, opts ...grpc.CallOption) (*AllTablesResponse, error)
 	GetColumns(ctx context.Context, in *TableColumnsRequest, opts ...grpc.CallOption) (*TableColumnsResponse, error)
@@ -311,6 +317,26 @@ func (c *flowServiceClient) GetPublications(ctx context.Context, in *PostgresPee
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PeerPublicationsResponse)
 	err := c.cc.Invoke(ctx, FlowService_GetPublications_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *flowServiceClient) GetPostgresDDLCaptureScript(ctx context.Context, in *PostgresDDLCaptureScriptRequest, opts ...grpc.CallOption) (*PostgresDDLCaptureScriptResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PostgresDDLCaptureScriptResponse)
+	err := c.cc.Invoke(ctx, FlowService_GetPostgresDDLCaptureScript_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *flowServiceClient) CheckPostgresDDLCapture(ctx context.Context, in *PostgresDDLCaptureCheckRequest, opts ...grpc.CallOption) (*PostgresDDLCaptureCheckResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PostgresDDLCaptureCheckResponse)
+	err := c.cc.Invoke(ctx, FlowService_CheckPostgresDDLCapture_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -659,6 +685,10 @@ type FlowServiceServer interface {
 	GetQueryCDCReplicationState(context.Context, *GetQueryCDCReplicationStateRequest) (*GetQueryCDCReplicationStateResponse, error)
 	GetSchemas(context.Context, *PostgresPeerActivityInfoRequest) (*PeerSchemasResponse, error)
 	GetPublications(context.Context, *PostgresPeerActivityInfoRequest) (*PeerPublicationsResponse, error)
+	// DDL capture script to run on the source before creating mirrors that replicate DDL
+	GetPostgresDDLCaptureScript(context.Context, *PostgresDDLCaptureScriptRequest) (*PostgresDDLCaptureScriptResponse, error)
+	// whether the DDL capture script ran on the source for the peer's user
+	CheckPostgresDDLCapture(context.Context, *PostgresDDLCaptureCheckRequest) (*PostgresDDLCaptureCheckResponse, error)
 	GetTablesInSchema(context.Context, *SchemaTablesRequest) (*SchemaTablesResponse, error)
 	GetAllTables(context.Context, *PostgresPeerActivityInfoRequest) (*AllTablesResponse, error)
 	GetColumns(context.Context, *TableColumnsRequest) (*TableColumnsResponse, error)
@@ -756,6 +786,12 @@ func (UnimplementedFlowServiceServer) GetSchemas(context.Context, *PostgresPeerA
 }
 func (UnimplementedFlowServiceServer) GetPublications(context.Context, *PostgresPeerActivityInfoRequest) (*PeerPublicationsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPublications not implemented")
+}
+func (UnimplementedFlowServiceServer) GetPostgresDDLCaptureScript(context.Context, *PostgresDDLCaptureScriptRequest) (*PostgresDDLCaptureScriptResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPostgresDDLCaptureScript not implemented")
+}
+func (UnimplementedFlowServiceServer) CheckPostgresDDLCapture(context.Context, *PostgresDDLCaptureCheckRequest) (*PostgresDDLCaptureCheckResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckPostgresDDLCapture not implemented")
 }
 func (UnimplementedFlowServiceServer) GetTablesInSchema(context.Context, *SchemaTablesRequest) (*SchemaTablesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetTablesInSchema not implemented")
@@ -1194,6 +1230,42 @@ func _FlowService_GetPublications_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(FlowServiceServer).GetPublications(ctx, req.(*PostgresPeerActivityInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FlowService_GetPostgresDDLCaptureScript_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PostgresDDLCaptureScriptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FlowServiceServer).GetPostgresDDLCaptureScript(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FlowService_GetPostgresDDLCaptureScript_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FlowServiceServer).GetPostgresDDLCaptureScript(ctx, req.(*PostgresDDLCaptureScriptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FlowService_CheckPostgresDDLCapture_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PostgresDDLCaptureCheckRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FlowServiceServer).CheckPostgresDDLCapture(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FlowService_CheckPostgresDDLCapture_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FlowServiceServer).CheckPostgresDDLCapture(ctx, req.(*PostgresDDLCaptureCheckRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1852,6 +1924,14 @@ var FlowService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPublications",
 			Handler:    _FlowService_GetPublications_Handler,
+		},
+		{
+			MethodName: "GetPostgresDDLCaptureScript",
+			Handler:    _FlowService_GetPostgresDDLCaptureScript_Handler,
+		},
+		{
+			MethodName: "CheckPostgresDDLCapture",
+			Handler:    _FlowService_CheckPostgresDDLCapture_Handler,
 		},
 		{
 			MethodName: "GetTablesInSchema",

@@ -1214,8 +1214,9 @@ type PostgresCdcConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Capture DDL on the source with event triggers that emit transactional logical messages,
 	// and apply it on the destination in WAL order. Only supported for Postgres destinations and
-	// Postgres 14+ sources. A superuser installs the event triggers by running the DDL capture
-	// script on the source before the mirror is created.
+	// Postgres 14+ sources. A role that can create event triggers (a superuser, or the provider's
+	// administrator role such as rds_superuser) installs them by running the DDL capture script on
+	// the source before the mirror is created.
 	ReplicateDdl  bool `protobuf:"varint,1,opt,name=replicate_ddl,json=replicateDdl,proto3" json:"replicate_ddl,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -3465,6 +3465,244 @@ func (x *PostgresPeerActivityInfoRequest) GetFlowJobName() string {
 	return ""
 }
 
+type PostgresDDLCaptureScriptRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Postgres source peer, optional; command and installed_version are only set when given
+	PeerName      string `protobuf:"bytes,1,opt,name=peer_name,json=peerName,proto3" json:"peer_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PostgresDDLCaptureScriptRequest) Reset() {
+	*x = PostgresDDLCaptureScriptRequest{}
+	mi := &file_route_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PostgresDDLCaptureScriptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PostgresDDLCaptureScriptRequest) ProtoMessage() {}
+
+func (x *PostgresDDLCaptureScriptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_route_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PostgresDDLCaptureScriptRequest.ProtoReflect.Descriptor instead.
+func (*PostgresDDLCaptureScriptRequest) Descriptor() ([]byte, []int) {
+	return file_route_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *PostgresDDLCaptureScriptRequest) GetPeerName() string {
+	if x != nil {
+		return x.PeerName
+	}
+	return ""
+}
+
+type PostgresDDLCaptureScriptResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// psql script that a role able to create event triggers (a superuser, or the provider's
+	// administrator role such as rds_superuser) runs on the source database before creating a
+	// mirror that replicates DDL; psql variable role names the user it grants to
+	Script string `protobuf:"bytes,1,opt,name=script,proto3" json:"script,omitempty"`
+	// capture version the script installs, which mirrors need installed
+	Version int32 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	// version installed on the peer's database now, 0 when none; unset when peer_name is empty or
+	// the peer cannot be reached
+	InstalledVersion *int32 `protobuf:"varint,3,opt,name=installed_version,json=installedVersion,proto3,oneof" json:"installed_version,omitempty"`
+	// shell command that runs the script, saved as peerdb_ddl_capture.sql, for the peer's user;
+	// set only with peer_name
+	Command       string `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PostgresDDLCaptureScriptResponse) Reset() {
+	*x = PostgresDDLCaptureScriptResponse{}
+	mi := &file_route_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PostgresDDLCaptureScriptResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PostgresDDLCaptureScriptResponse) ProtoMessage() {}
+
+func (x *PostgresDDLCaptureScriptResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_route_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PostgresDDLCaptureScriptResponse.ProtoReflect.Descriptor instead.
+func (*PostgresDDLCaptureScriptResponse) Descriptor() ([]byte, []int) {
+	return file_route_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *PostgresDDLCaptureScriptResponse) GetScript() string {
+	if x != nil {
+		return x.Script
+	}
+	return ""
+}
+
+func (x *PostgresDDLCaptureScriptResponse) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *PostgresDDLCaptureScriptResponse) GetInstalledVersion() int32 {
+	if x != nil && x.InstalledVersion != nil {
+		return *x.InstalledVersion
+	}
+	return 0
+}
+
+func (x *PostgresDDLCaptureScriptResponse) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+type PostgresDDLCaptureCheckRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Postgres source peer, which need not be saved: callers check before they create the mirror
+	Peer *Peer `protobuf:"bytes,1,opt,name=peer,proto3" json:"peer,omitempty"`
+	// schema-qualified tables the mirror will replicate; checked only when given
+	SourceTables  []string `protobuf:"bytes,2,rep,name=source_tables,json=sourceTables,proto3" json:"source_tables,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PostgresDDLCaptureCheckRequest) Reset() {
+	*x = PostgresDDLCaptureCheckRequest{}
+	mi := &file_route_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PostgresDDLCaptureCheckRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PostgresDDLCaptureCheckRequest) ProtoMessage() {}
+
+func (x *PostgresDDLCaptureCheckRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_route_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PostgresDDLCaptureCheckRequest.ProtoReflect.Descriptor instead.
+func (*PostgresDDLCaptureCheckRequest) Descriptor() ([]byte, []int) {
+	return file_route_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *PostgresDDLCaptureCheckRequest) GetPeer() *Peer {
+	if x != nil {
+		return x.Peer
+	}
+	return nil
+}
+
+func (x *PostgresDDLCaptureCheckRequest) GetSourceTables() []string {
+	if x != nil {
+		return x.SourceTables
+	}
+	return nil
+}
+
+type PostgresDDLCaptureCheckResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// whether mirrors from this peer can replicate DDL: the capture script ran for its user
+	Ready bool `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
+	// what to do when not ready
+	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// capture version this PeerDB needs installed
+	Version       int32 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PostgresDDLCaptureCheckResponse) Reset() {
+	*x = PostgresDDLCaptureCheckResponse{}
+	mi := &file_route_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PostgresDDLCaptureCheckResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PostgresDDLCaptureCheckResponse) ProtoMessage() {}
+
+func (x *PostgresDDLCaptureCheckResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_route_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PostgresDDLCaptureCheckResponse.ProtoReflect.Descriptor instead.
+func (*PostgresDDLCaptureCheckResponse) Descriptor() ([]byte, []int) {
+	return file_route_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *PostgresDDLCaptureCheckResponse) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *PostgresDDLCaptureCheckResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *PostgresDDLCaptureCheckResponse) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 type PeerInfoRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PeerName      string                 `protobuf:"bytes,1,opt,name=peer_name,json=peerName,proto3" json:"peer_name,omitempty"`
@@ -3474,7 +3712,7 @@ type PeerInfoRequest struct {
 
 func (x *PeerInfoRequest) Reset() {
 	*x = PeerInfoRequest{}
-	mi := &file_route_proto_msgTypes[58]
+	mi := &file_route_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3486,7 +3724,7 @@ func (x *PeerInfoRequest) String() string {
 func (*PeerInfoRequest) ProtoMessage() {}
 
 func (x *PeerInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[58]
+	mi := &file_route_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3499,7 +3737,7 @@ func (x *PeerInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerInfoRequest.ProtoReflect.Descriptor instead.
 func (*PeerInfoRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{58}
+	return file_route_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *PeerInfoRequest) GetPeerName() string {
@@ -3519,7 +3757,7 @@ type PeerInfoResponse struct {
 
 func (x *PeerInfoResponse) Reset() {
 	*x = PeerInfoResponse{}
-	mi := &file_route_proto_msgTypes[59]
+	mi := &file_route_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3531,7 +3769,7 @@ func (x *PeerInfoResponse) String() string {
 func (*PeerInfoResponse) ProtoMessage() {}
 
 func (x *PeerInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[59]
+	mi := &file_route_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3544,7 +3782,7 @@ func (x *PeerInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerInfoResponse.ProtoReflect.Descriptor instead.
 func (*PeerInfoResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{59}
+	return file_route_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *PeerInfoResponse) GetPeer() *Peer {
@@ -3570,7 +3808,7 @@ type PeerTypeResponse struct {
 
 func (x *PeerTypeResponse) Reset() {
 	*x = PeerTypeResponse{}
-	mi := &file_route_proto_msgTypes[60]
+	mi := &file_route_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3582,7 +3820,7 @@ func (x *PeerTypeResponse) String() string {
 func (*PeerTypeResponse) ProtoMessage() {}
 
 func (x *PeerTypeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[60]
+	mi := &file_route_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3595,7 +3833,7 @@ func (x *PeerTypeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerTypeResponse.ProtoReflect.Descriptor instead.
 func (*PeerTypeResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{60}
+	return file_route_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *PeerTypeResponse) GetPeerType() string {
@@ -3615,7 +3853,7 @@ type PeerListItem struct {
 
 func (x *PeerListItem) Reset() {
 	*x = PeerListItem{}
-	mi := &file_route_proto_msgTypes[61]
+	mi := &file_route_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3627,7 +3865,7 @@ func (x *PeerListItem) String() string {
 func (*PeerListItem) ProtoMessage() {}
 
 func (x *PeerListItem) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[61]
+	mi := &file_route_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3640,7 +3878,7 @@ func (x *PeerListItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerListItem.ProtoReflect.Descriptor instead.
 func (*PeerListItem) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{61}
+	return file_route_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *PeerListItem) GetName() string {
@@ -3665,7 +3903,7 @@ type ListPeersRequest struct {
 
 func (x *ListPeersRequest) Reset() {
 	*x = ListPeersRequest{}
-	mi := &file_route_proto_msgTypes[62]
+	mi := &file_route_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3677,7 +3915,7 @@ func (x *ListPeersRequest) String() string {
 func (*ListPeersRequest) ProtoMessage() {}
 
 func (x *ListPeersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[62]
+	mi := &file_route_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3690,7 +3928,7 @@ func (x *ListPeersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPeersRequest.ProtoReflect.Descriptor instead.
 func (*ListPeersRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{62}
+	return file_route_proto_rawDescGZIP(), []int{66}
 }
 
 type ListPeersResponse struct {
@@ -3704,7 +3942,7 @@ type ListPeersResponse struct {
 
 func (x *ListPeersResponse) Reset() {
 	*x = ListPeersResponse{}
-	mi := &file_route_proto_msgTypes[63]
+	mi := &file_route_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3716,7 +3954,7 @@ func (x *ListPeersResponse) String() string {
 func (*ListPeersResponse) ProtoMessage() {}
 
 func (x *ListPeersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[63]
+	mi := &file_route_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3729,7 +3967,7 @@ func (x *ListPeersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPeersResponse.ProtoReflect.Descriptor instead.
 func (*ListPeersResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{63}
+	return file_route_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ListPeersResponse) GetItems() []*PeerListItem {
@@ -3781,7 +4019,7 @@ type SlotInfo struct {
 
 func (x *SlotInfo) Reset() {
 	*x = SlotInfo{}
-	mi := &file_route_proto_msgTypes[64]
+	mi := &file_route_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3793,7 +4031,7 @@ func (x *SlotInfo) String() string {
 func (*SlotInfo) ProtoMessage() {}
 
 func (x *SlotInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[64]
+	mi := &file_route_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3806,7 +4044,7 @@ func (x *SlotInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlotInfo.ProtoReflect.Descriptor instead.
 func (*SlotInfo) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{64}
+	return file_route_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *SlotInfo) GetSlotName() string {
@@ -3962,7 +4200,7 @@ type SlotLagPoint struct {
 
 func (x *SlotLagPoint) Reset() {
 	*x = SlotLagPoint{}
-	mi := &file_route_proto_msgTypes[65]
+	mi := &file_route_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3974,7 +4212,7 @@ func (x *SlotLagPoint) String() string {
 func (*SlotLagPoint) ProtoMessage() {}
 
 func (x *SlotLagPoint) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[65]
+	mi := &file_route_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3987,7 +4225,7 @@ func (x *SlotLagPoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlotLagPoint.ProtoReflect.Descriptor instead.
 func (*SlotLagPoint) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{65}
+	return file_route_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *SlotLagPoint) GetTime() float64 {
@@ -4036,7 +4274,7 @@ type GetSlotLagHistoryRequest struct {
 
 func (x *GetSlotLagHistoryRequest) Reset() {
 	*x = GetSlotLagHistoryRequest{}
-	mi := &file_route_proto_msgTypes[66]
+	mi := &file_route_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4048,7 +4286,7 @@ func (x *GetSlotLagHistoryRequest) String() string {
 func (*GetSlotLagHistoryRequest) ProtoMessage() {}
 
 func (x *GetSlotLagHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[66]
+	mi := &file_route_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4061,7 +4299,7 @@ func (x *GetSlotLagHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSlotLagHistoryRequest.ProtoReflect.Descriptor instead.
 func (*GetSlotLagHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{66}
+	return file_route_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *GetSlotLagHistoryRequest) GetPeerName() string {
@@ -4094,7 +4332,7 @@ type GetSlotLagHistoryResponse struct {
 
 func (x *GetSlotLagHistoryResponse) Reset() {
 	*x = GetSlotLagHistoryResponse{}
-	mi := &file_route_proto_msgTypes[67]
+	mi := &file_route_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4106,7 +4344,7 @@ func (x *GetSlotLagHistoryResponse) String() string {
 func (*GetSlotLagHistoryResponse) ProtoMessage() {}
 
 func (x *GetSlotLagHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[67]
+	mi := &file_route_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4119,7 +4357,7 @@ func (x *GetSlotLagHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSlotLagHistoryResponse.ProtoReflect.Descriptor instead.
 func (*GetSlotLagHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{67}
+	return file_route_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *GetSlotLagHistoryResponse) GetData() []*SlotLagPoint {
@@ -4144,7 +4382,7 @@ type StatInfo struct {
 
 func (x *StatInfo) Reset() {
 	*x = StatInfo{}
-	mi := &file_route_proto_msgTypes[68]
+	mi := &file_route_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4156,7 +4394,7 @@ func (x *StatInfo) String() string {
 func (*StatInfo) ProtoMessage() {}
 
 func (x *StatInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[68]
+	mi := &file_route_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4169,7 +4407,7 @@ func (x *StatInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatInfo.ProtoReflect.Descriptor instead.
 func (*StatInfo) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{68}
+	return file_route_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *StatInfo) GetPid() int64 {
@@ -4230,7 +4468,7 @@ type PeerSlotResponse struct {
 
 func (x *PeerSlotResponse) Reset() {
 	*x = PeerSlotResponse{}
-	mi := &file_route_proto_msgTypes[69]
+	mi := &file_route_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4242,7 +4480,7 @@ func (x *PeerSlotResponse) String() string {
 func (*PeerSlotResponse) ProtoMessage() {}
 
 func (x *PeerSlotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[69]
+	mi := &file_route_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4255,7 +4493,7 @@ func (x *PeerSlotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerSlotResponse.ProtoReflect.Descriptor instead.
 func (*PeerSlotResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{69}
+	return file_route_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *PeerSlotResponse) GetSlotData() []*SlotInfo {
@@ -4274,7 +4512,7 @@ type PeerStatResponse struct {
 
 func (x *PeerStatResponse) Reset() {
 	*x = PeerStatResponse{}
-	mi := &file_route_proto_msgTypes[70]
+	mi := &file_route_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4286,7 +4524,7 @@ func (x *PeerStatResponse) String() string {
 func (*PeerStatResponse) ProtoMessage() {}
 
 func (x *PeerStatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[70]
+	mi := &file_route_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4299,7 +4537,7 @@ func (x *PeerStatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerStatResponse.ProtoReflect.Descriptor instead.
 func (*PeerStatResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{70}
+	return file_route_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *PeerStatResponse) GetStatData() []*StatInfo {
@@ -4328,7 +4566,7 @@ type CloneTableSummary struct {
 
 func (x *CloneTableSummary) Reset() {
 	*x = CloneTableSummary{}
-	mi := &file_route_proto_msgTypes[71]
+	mi := &file_route_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4340,7 +4578,7 @@ func (x *CloneTableSummary) String() string {
 func (*CloneTableSummary) ProtoMessage() {}
 
 func (x *CloneTableSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[71]
+	mi := &file_route_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4353,7 +4591,7 @@ func (x *CloneTableSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloneTableSummary.ProtoReflect.Descriptor instead.
 func (*CloneTableSummary) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{71}
+	return file_route_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *CloneTableSummary) GetTableName() string {
@@ -4442,7 +4680,7 @@ type SnapshotStatus struct {
 
 func (x *SnapshotStatus) Reset() {
 	*x = SnapshotStatus{}
-	mi := &file_route_proto_msgTypes[72]
+	mi := &file_route_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4454,7 +4692,7 @@ func (x *SnapshotStatus) String() string {
 func (*SnapshotStatus) ProtoMessage() {}
 
 func (x *SnapshotStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[72]
+	mi := &file_route_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4467,7 +4705,7 @@ func (x *SnapshotStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotStatus.ProtoReflect.Descriptor instead.
 func (*SnapshotStatus) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{72}
+	return file_route_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *SnapshotStatus) GetClones() []*CloneTableSummary {
@@ -4491,7 +4729,7 @@ type CDCMirrorStatus struct {
 
 func (x *CDCMirrorStatus) Reset() {
 	*x = CDCMirrorStatus{}
-	mi := &file_route_proto_msgTypes[73]
+	mi := &file_route_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4503,7 +4741,7 @@ func (x *CDCMirrorStatus) String() string {
 func (*CDCMirrorStatus) ProtoMessage() {}
 
 func (x *CDCMirrorStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[73]
+	mi := &file_route_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4516,7 +4754,7 @@ func (x *CDCMirrorStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDCMirrorStatus.ProtoReflect.Descriptor instead.
 func (*CDCMirrorStatus) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{73}
+	return file_route_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *CDCMirrorStatus) GetConfig() *FlowConnectionConfigs {
@@ -4577,7 +4815,7 @@ type MirrorStatusResponse struct {
 
 func (x *MirrorStatusResponse) Reset() {
 	*x = MirrorStatusResponse{}
-	mi := &file_route_proto_msgTypes[74]
+	mi := &file_route_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4589,7 +4827,7 @@ func (x *MirrorStatusResponse) String() string {
 func (*MirrorStatusResponse) ProtoMessage() {}
 
 func (x *MirrorStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[74]
+	mi := &file_route_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4602,7 +4840,7 @@ func (x *MirrorStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MirrorStatusResponse.ProtoReflect.Descriptor instead.
 func (*MirrorStatusResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{74}
+	return file_route_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *MirrorStatusResponse) GetFlowJobName() string {
@@ -4676,7 +4914,7 @@ type InitialLoadSummaryRequest struct {
 
 func (x *InitialLoadSummaryRequest) Reset() {
 	*x = InitialLoadSummaryRequest{}
-	mi := &file_route_proto_msgTypes[75]
+	mi := &file_route_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4688,7 +4926,7 @@ func (x *InitialLoadSummaryRequest) String() string {
 func (*InitialLoadSummaryRequest) ProtoMessage() {}
 
 func (x *InitialLoadSummaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[75]
+	mi := &file_route_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4701,7 +4939,7 @@ func (x *InitialLoadSummaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InitialLoadSummaryRequest.ProtoReflect.Descriptor instead.
 func (*InitialLoadSummaryRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{75}
+	return file_route_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *InitialLoadSummaryRequest) GetParentMirrorName() string {
@@ -4720,7 +4958,7 @@ type InitialLoadSummaryResponse struct {
 
 func (x *InitialLoadSummaryResponse) Reset() {
 	*x = InitialLoadSummaryResponse{}
-	mi := &file_route_proto_msgTypes[76]
+	mi := &file_route_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4732,7 +4970,7 @@ func (x *InitialLoadSummaryResponse) String() string {
 func (*InitialLoadSummaryResponse) ProtoMessage() {}
 
 func (x *InitialLoadSummaryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[76]
+	mi := &file_route_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4745,7 +4983,7 @@ func (x *InitialLoadSummaryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InitialLoadSummaryResponse.ProtoReflect.Descriptor instead.
 func (*InitialLoadSummaryResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{76}
+	return file_route_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *InitialLoadSummaryResponse) GetTableSummaries() []*CloneTableSummary {
@@ -4768,7 +5006,7 @@ type GetCDCBatchesRequest struct {
 
 func (x *GetCDCBatchesRequest) Reset() {
 	*x = GetCDCBatchesRequest{}
-	mi := &file_route_proto_msgTypes[77]
+	mi := &file_route_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4780,7 +5018,7 @@ func (x *GetCDCBatchesRequest) String() string {
 func (*GetCDCBatchesRequest) ProtoMessage() {}
 
 func (x *GetCDCBatchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[77]
+	mi := &file_route_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4793,7 +5031,7 @@ func (x *GetCDCBatchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCDCBatchesRequest.ProtoReflect.Descriptor instead.
 func (*GetCDCBatchesRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{77}
+	return file_route_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *GetCDCBatchesRequest) GetFlowJobName() string {
@@ -4842,7 +5080,7 @@ type GetCDCBatchesResponse struct {
 
 func (x *GetCDCBatchesResponse) Reset() {
 	*x = GetCDCBatchesResponse{}
-	mi := &file_route_proto_msgTypes[78]
+	mi := &file_route_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4854,7 +5092,7 @@ func (x *GetCDCBatchesResponse) String() string {
 func (*GetCDCBatchesResponse) ProtoMessage() {}
 
 func (x *GetCDCBatchesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[78]
+	mi := &file_route_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4867,7 +5105,7 @@ func (x *GetCDCBatchesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCDCBatchesResponse.ProtoReflect.Descriptor instead.
 func (*GetCDCBatchesResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{78}
+	return file_route_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *GetCDCBatchesResponse) GetCdcBatches() []*CDCBatch {
@@ -4902,7 +5140,7 @@ type GraphRequest struct {
 
 func (x *GraphRequest) Reset() {
 	*x = GraphRequest{}
-	mi := &file_route_proto_msgTypes[79]
+	mi := &file_route_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4914,7 +5152,7 @@ func (x *GraphRequest) String() string {
 func (*GraphRequest) ProtoMessage() {}
 
 func (x *GraphRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[79]
+	mi := &file_route_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4927,7 +5165,7 @@ func (x *GraphRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GraphRequest.ProtoReflect.Descriptor instead.
 func (*GraphRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{79}
+	return file_route_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *GraphRequest) GetFlowJobName() string {
@@ -4961,7 +5199,7 @@ type GraphResponseItem struct {
 
 func (x *GraphResponseItem) Reset() {
 	*x = GraphResponseItem{}
-	mi := &file_route_proto_msgTypes[80]
+	mi := &file_route_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4973,7 +5211,7 @@ func (x *GraphResponseItem) String() string {
 func (*GraphResponseItem) ProtoMessage() {}
 
 func (x *GraphResponseItem) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[80]
+	mi := &file_route_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4986,7 +5224,7 @@ func (x *GraphResponseItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GraphResponseItem.ProtoReflect.Descriptor instead.
 func (*GraphResponseItem) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{80}
+	return file_route_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *GraphResponseItem) GetTime() float64 {
@@ -5013,7 +5251,7 @@ type GraphResponse struct {
 
 func (x *GraphResponse) Reset() {
 	*x = GraphResponse{}
-	mi := &file_route_proto_msgTypes[81]
+	mi := &file_route_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5025,7 +5263,7 @@ func (x *GraphResponse) String() string {
 func (*GraphResponse) ProtoMessage() {}
 
 func (x *GraphResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[81]
+	mi := &file_route_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5038,7 +5276,7 @@ func (x *GraphResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GraphResponse.ProtoReflect.Descriptor instead.
 func (*GraphResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{81}
+	return file_route_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *GraphResponse) GetData() []*GraphResponseItem {
@@ -5068,7 +5306,7 @@ type LagGraphResponseItem struct {
 
 func (x *LagGraphResponseItem) Reset() {
 	*x = LagGraphResponseItem{}
-	mi := &file_route_proto_msgTypes[82]
+	mi := &file_route_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5080,7 +5318,7 @@ func (x *LagGraphResponseItem) String() string {
 func (*LagGraphResponseItem) ProtoMessage() {}
 
 func (x *LagGraphResponseItem) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[82]
+	mi := &file_route_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5093,7 +5331,7 @@ func (x *LagGraphResponseItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LagGraphResponseItem.ProtoReflect.Descriptor instead.
 func (*LagGraphResponseItem) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{82}
+	return file_route_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *LagGraphResponseItem) GetTime() float64 {
@@ -5133,7 +5371,7 @@ type LagGraphResponse struct {
 
 func (x *LagGraphResponse) Reset() {
 	*x = LagGraphResponse{}
-	mi := &file_route_proto_msgTypes[83]
+	mi := &file_route_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5145,7 +5383,7 @@ func (x *LagGraphResponse) String() string {
 func (*LagGraphResponse) ProtoMessage() {}
 
 func (x *LagGraphResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[83]
+	mi := &file_route_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5158,7 +5396,7 @@ func (x *LagGraphResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LagGraphResponse.ProtoReflect.Descriptor instead.
 func (*LagGraphResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{83}
+	return file_route_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *LagGraphResponse) GetData() []*LagGraphResponseItem {
@@ -5181,7 +5419,7 @@ type MirrorLog struct {
 
 func (x *MirrorLog) Reset() {
 	*x = MirrorLog{}
-	mi := &file_route_proto_msgTypes[84]
+	mi := &file_route_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5193,7 +5431,7 @@ func (x *MirrorLog) String() string {
 func (*MirrorLog) ProtoMessage() {}
 
 func (x *MirrorLog) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[84]
+	mi := &file_route_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5206,7 +5444,7 @@ func (x *MirrorLog) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MirrorLog.ProtoReflect.Descriptor instead.
 func (*MirrorLog) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{84}
+	return file_route_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *MirrorLog) GetFlowName() string {
@@ -5258,7 +5496,7 @@ type ListMirrorLogsRequest struct {
 
 func (x *ListMirrorLogsRequest) Reset() {
 	*x = ListMirrorLogsRequest{}
-	mi := &file_route_proto_msgTypes[85]
+	mi := &file_route_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5270,7 +5508,7 @@ func (x *ListMirrorLogsRequest) String() string {
 func (*ListMirrorLogsRequest) ProtoMessage() {}
 
 func (x *ListMirrorLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[85]
+	mi := &file_route_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5283,7 +5521,7 @@ func (x *ListMirrorLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorLogsRequest.ProtoReflect.Descriptor instead.
 func (*ListMirrorLogsRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{85}
+	return file_route_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ListMirrorLogsRequest) GetFlowJobName() string {
@@ -5339,7 +5577,7 @@ type ListMirrorLogsResponse struct {
 
 func (x *ListMirrorLogsResponse) Reset() {
 	*x = ListMirrorLogsResponse{}
-	mi := &file_route_proto_msgTypes[86]
+	mi := &file_route_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5351,7 +5589,7 @@ func (x *ListMirrorLogsResponse) String() string {
 func (*ListMirrorLogsResponse) ProtoMessage() {}
 
 func (x *ListMirrorLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[86]
+	mi := &file_route_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5364,7 +5602,7 @@ func (x *ListMirrorLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorLogsResponse.ProtoReflect.Descriptor instead.
 func (*ListMirrorLogsResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{86}
+	return file_route_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *ListMirrorLogsResponse) GetErrors() []*MirrorLog {
@@ -5396,7 +5634,7 @@ type ValidateCDCMirrorResponse struct {
 
 func (x *ValidateCDCMirrorResponse) Reset() {
 	*x = ValidateCDCMirrorResponse{}
-	mi := &file_route_proto_msgTypes[87]
+	mi := &file_route_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5408,7 +5646,7 @@ func (x *ValidateCDCMirrorResponse) String() string {
 func (*ValidateCDCMirrorResponse) ProtoMessage() {}
 
 func (x *ValidateCDCMirrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[87]
+	mi := &file_route_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5421,7 +5659,7 @@ func (x *ValidateCDCMirrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateCDCMirrorResponse.ProtoReflect.Descriptor instead.
 func (*ValidateCDCMirrorResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{87}
+	return file_route_proto_rawDescGZIP(), []int{91}
 }
 
 type ListMirrorsItem struct {
@@ -5442,7 +5680,7 @@ type ListMirrorsItem struct {
 
 func (x *ListMirrorsItem) Reset() {
 	*x = ListMirrorsItem{}
-	mi := &file_route_proto_msgTypes[88]
+	mi := &file_route_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5454,7 +5692,7 @@ func (x *ListMirrorsItem) String() string {
 func (*ListMirrorsItem) ProtoMessage() {}
 
 func (x *ListMirrorsItem) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[88]
+	mi := &file_route_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5467,7 +5705,7 @@ func (x *ListMirrorsItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorsItem.ProtoReflect.Descriptor instead.
 func (*ListMirrorsItem) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{88}
+	return file_route_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *ListMirrorsItem) GetId() int64 {
@@ -5548,7 +5786,7 @@ type ListMirrorsRequest struct {
 
 func (x *ListMirrorsRequest) Reset() {
 	*x = ListMirrorsRequest{}
-	mi := &file_route_proto_msgTypes[89]
+	mi := &file_route_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5560,7 +5798,7 @@ func (x *ListMirrorsRequest) String() string {
 func (*ListMirrorsRequest) ProtoMessage() {}
 
 func (x *ListMirrorsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[89]
+	mi := &file_route_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5573,7 +5811,7 @@ func (x *ListMirrorsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorsRequest.ProtoReflect.Descriptor instead.
 func (*ListMirrorsRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{89}
+	return file_route_proto_rawDescGZIP(), []int{93}
 }
 
 type ListMirrorsResponse struct {
@@ -5585,7 +5823,7 @@ type ListMirrorsResponse struct {
 
 func (x *ListMirrorsResponse) Reset() {
 	*x = ListMirrorsResponse{}
-	mi := &file_route_proto_msgTypes[90]
+	mi := &file_route_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5597,7 +5835,7 @@ func (x *ListMirrorsResponse) String() string {
 func (*ListMirrorsResponse) ProtoMessage() {}
 
 func (x *ListMirrorsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[90]
+	mi := &file_route_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5610,7 +5848,7 @@ func (x *ListMirrorsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorsResponse.ProtoReflect.Descriptor instead.
 func (*ListMirrorsResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{90}
+	return file_route_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *ListMirrorsResponse) GetMirrors() []*ListMirrorsItem {
@@ -5628,7 +5866,7 @@ type ListMirrorNamesRequest struct {
 
 func (x *ListMirrorNamesRequest) Reset() {
 	*x = ListMirrorNamesRequest{}
-	mi := &file_route_proto_msgTypes[91]
+	mi := &file_route_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5640,7 +5878,7 @@ func (x *ListMirrorNamesRequest) String() string {
 func (*ListMirrorNamesRequest) ProtoMessage() {}
 
 func (x *ListMirrorNamesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[91]
+	mi := &file_route_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5653,7 +5891,7 @@ func (x *ListMirrorNamesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorNamesRequest.ProtoReflect.Descriptor instead.
 func (*ListMirrorNamesRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{91}
+	return file_route_proto_rawDescGZIP(), []int{95}
 }
 
 type ListMirrorNamesResponse struct {
@@ -5665,7 +5903,7 @@ type ListMirrorNamesResponse struct {
 
 func (x *ListMirrorNamesResponse) Reset() {
 	*x = ListMirrorNamesResponse{}
-	mi := &file_route_proto_msgTypes[92]
+	mi := &file_route_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5677,7 +5915,7 @@ func (x *ListMirrorNamesResponse) String() string {
 func (*ListMirrorNamesResponse) ProtoMessage() {}
 
 func (x *ListMirrorNamesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[92]
+	mi := &file_route_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5690,7 +5928,7 @@ func (x *ListMirrorNamesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMirrorNamesResponse.ProtoReflect.Descriptor instead.
 func (*ListMirrorNamesResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{92}
+	return file_route_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *ListMirrorNamesResponse) GetNames() []string {
@@ -5717,7 +5955,7 @@ type FlowStateChangeRequest struct {
 
 func (x *FlowStateChangeRequest) Reset() {
 	*x = FlowStateChangeRequest{}
-	mi := &file_route_proto_msgTypes[93]
+	mi := &file_route_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5729,7 +5967,7 @@ func (x *FlowStateChangeRequest) String() string {
 func (*FlowStateChangeRequest) ProtoMessage() {}
 
 func (x *FlowStateChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[93]
+	mi := &file_route_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5742,7 +5980,7 @@ func (x *FlowStateChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowStateChangeRequest.ProtoReflect.Descriptor instead.
 func (*FlowStateChangeRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{93}
+	return file_route_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *FlowStateChangeRequest) GetFlowJobName() string {
@@ -5795,7 +6033,7 @@ type FlowStateChangeResponse struct {
 
 func (x *FlowStateChangeResponse) Reset() {
 	*x = FlowStateChangeResponse{}
-	mi := &file_route_proto_msgTypes[94]
+	mi := &file_route_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5807,7 +6045,7 @@ func (x *FlowStateChangeResponse) String() string {
 func (*FlowStateChangeResponse) ProtoMessage() {}
 
 func (x *FlowStateChangeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[94]
+	mi := &file_route_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5820,7 +6058,7 @@ func (x *FlowStateChangeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowStateChangeResponse.ProtoReflect.Descriptor instead.
 func (*FlowStateChangeResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{94}
+	return file_route_proto_rawDescGZIP(), []int{98}
 }
 
 type PeerDBVersionRequest struct {
@@ -5831,7 +6069,7 @@ type PeerDBVersionRequest struct {
 
 func (x *PeerDBVersionRequest) Reset() {
 	*x = PeerDBVersionRequest{}
-	mi := &file_route_proto_msgTypes[95]
+	mi := &file_route_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5843,7 +6081,7 @@ func (x *PeerDBVersionRequest) String() string {
 func (*PeerDBVersionRequest) ProtoMessage() {}
 
 func (x *PeerDBVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[95]
+	mi := &file_route_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5856,7 +6094,7 @@ func (x *PeerDBVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerDBVersionRequest.ProtoReflect.Descriptor instead.
 func (*PeerDBVersionRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{95}
+	return file_route_proto_rawDescGZIP(), []int{99}
 }
 
 type PeerDBVersionResponse struct {
@@ -5869,7 +6107,7 @@ type PeerDBVersionResponse struct {
 
 func (x *PeerDBVersionResponse) Reset() {
 	*x = PeerDBVersionResponse{}
-	mi := &file_route_proto_msgTypes[96]
+	mi := &file_route_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5881,7 +6119,7 @@ func (x *PeerDBVersionResponse) String() string {
 func (*PeerDBVersionResponse) ProtoMessage() {}
 
 func (x *PeerDBVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[96]
+	mi := &file_route_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5894,7 +6132,7 @@ func (x *PeerDBVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerDBVersionResponse.ProtoReflect.Descriptor instead.
 func (*PeerDBVersionResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{96}
+	return file_route_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *PeerDBVersionResponse) GetVersion() string {
@@ -5919,7 +6157,7 @@ type PeerDBStateRequest struct {
 
 func (x *PeerDBStateRequest) Reset() {
 	*x = PeerDBStateRequest{}
-	mi := &file_route_proto_msgTypes[97]
+	mi := &file_route_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5931,7 +6169,7 @@ func (x *PeerDBStateRequest) String() string {
 func (*PeerDBStateRequest) ProtoMessage() {}
 
 func (x *PeerDBStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[97]
+	mi := &file_route_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5944,7 +6182,7 @@ func (x *PeerDBStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerDBStateRequest.ProtoReflect.Descriptor instead.
 func (*PeerDBStateRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{97}
+	return file_route_proto_rawDescGZIP(), []int{101}
 }
 
 type InstanceInfoRequest struct {
@@ -5955,7 +6193,7 @@ type InstanceInfoRequest struct {
 
 func (x *InstanceInfoRequest) Reset() {
 	*x = InstanceInfoRequest{}
-	mi := &file_route_proto_msgTypes[98]
+	mi := &file_route_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5967,7 +6205,7 @@ func (x *InstanceInfoRequest) String() string {
 func (*InstanceInfoRequest) ProtoMessage() {}
 
 func (x *InstanceInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[98]
+	mi := &file_route_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5980,7 +6218,7 @@ func (x *InstanceInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstanceInfoRequest.ProtoReflect.Descriptor instead.
 func (*InstanceInfoRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{98}
+	return file_route_proto_rawDescGZIP(), []int{102}
 }
 
 type InstanceInfoResponse struct {
@@ -5992,7 +6230,7 @@ type InstanceInfoResponse struct {
 
 func (x *InstanceInfoResponse) Reset() {
 	*x = InstanceInfoResponse{}
-	mi := &file_route_proto_msgTypes[99]
+	mi := &file_route_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6004,7 +6242,7 @@ func (x *InstanceInfoResponse) String() string {
 func (*InstanceInfoResponse) ProtoMessage() {}
 
 func (x *InstanceInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[99]
+	mi := &file_route_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6017,7 +6255,7 @@ func (x *InstanceInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstanceInfoResponse.ProtoReflect.Descriptor instead.
 func (*InstanceInfoResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{99}
+	return file_route_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *InstanceInfoResponse) GetStatus() InstanceStatus {
@@ -6037,7 +6275,7 @@ type MaintenanceRequest struct {
 
 func (x *MaintenanceRequest) Reset() {
 	*x = MaintenanceRequest{}
-	mi := &file_route_proto_msgTypes[100]
+	mi := &file_route_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6049,7 +6287,7 @@ func (x *MaintenanceRequest) String() string {
 func (*MaintenanceRequest) ProtoMessage() {}
 
 func (x *MaintenanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[100]
+	mi := &file_route_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6062,7 +6300,7 @@ func (x *MaintenanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceRequest.ProtoReflect.Descriptor instead.
 func (*MaintenanceRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{100}
+	return file_route_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *MaintenanceRequest) GetStatus() MaintenanceStatus {
@@ -6089,7 +6327,7 @@ type MaintenanceResponse struct {
 
 func (x *MaintenanceResponse) Reset() {
 	*x = MaintenanceResponse{}
-	mi := &file_route_proto_msgTypes[101]
+	mi := &file_route_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6101,7 +6339,7 @@ func (x *MaintenanceResponse) String() string {
 func (*MaintenanceResponse) ProtoMessage() {}
 
 func (x *MaintenanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[101]
+	mi := &file_route_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6114,7 +6352,7 @@ func (x *MaintenanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceResponse.ProtoReflect.Descriptor instead.
 func (*MaintenanceResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{101}
+	return file_route_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *MaintenanceResponse) GetWorkflowId() string {
@@ -6139,7 +6377,7 @@ type MaintenanceStatusRequest struct {
 
 func (x *MaintenanceStatusRequest) Reset() {
 	*x = MaintenanceStatusRequest{}
-	mi := &file_route_proto_msgTypes[102]
+	mi := &file_route_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6151,7 +6389,7 @@ func (x *MaintenanceStatusRequest) String() string {
 func (*MaintenanceStatusRequest) ProtoMessage() {}
 
 func (x *MaintenanceStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[102]
+	mi := &file_route_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6164,7 +6402,7 @@ func (x *MaintenanceStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceStatusRequest.ProtoReflect.Descriptor instead.
 func (*MaintenanceStatusRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{102}
+	return file_route_proto_rawDescGZIP(), []int{106}
 }
 
 type MaintenanceActivityDetails struct {
@@ -6180,7 +6418,7 @@ type MaintenanceActivityDetails struct {
 
 func (x *MaintenanceActivityDetails) Reset() {
 	*x = MaintenanceActivityDetails{}
-	mi := &file_route_proto_msgTypes[103]
+	mi := &file_route_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6192,7 +6430,7 @@ func (x *MaintenanceActivityDetails) String() string {
 func (*MaintenanceActivityDetails) ProtoMessage() {}
 
 func (x *MaintenanceActivityDetails) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[103]
+	mi := &file_route_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6205,7 +6443,7 @@ func (x *MaintenanceActivityDetails) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceActivityDetails.ProtoReflect.Descriptor instead.
 func (*MaintenanceActivityDetails) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{103}
+	return file_route_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *MaintenanceActivityDetails) GetActivityName() string {
@@ -6254,7 +6492,7 @@ type MaintenanceStatusResponse struct {
 
 func (x *MaintenanceStatusResponse) Reset() {
 	*x = MaintenanceStatusResponse{}
-	mi := &file_route_proto_msgTypes[104]
+	mi := &file_route_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6266,7 +6504,7 @@ func (x *MaintenanceStatusResponse) String() string {
 func (*MaintenanceStatusResponse) ProtoMessage() {}
 
 func (x *MaintenanceStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[104]
+	mi := &file_route_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6279,7 +6517,7 @@ func (x *MaintenanceStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaintenanceStatusResponse.ProtoReflect.Descriptor instead.
 func (*MaintenanceStatusResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{104}
+	return file_route_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *MaintenanceStatusResponse) GetMaintenanceRunning() bool {
@@ -6312,7 +6550,7 @@ type SkipSnapshotWaitFlowsRequest struct {
 
 func (x *SkipSnapshotWaitFlowsRequest) Reset() {
 	*x = SkipSnapshotWaitFlowsRequest{}
-	mi := &file_route_proto_msgTypes[105]
+	mi := &file_route_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6324,7 +6562,7 @@ func (x *SkipSnapshotWaitFlowsRequest) String() string {
 func (*SkipSnapshotWaitFlowsRequest) ProtoMessage() {}
 
 func (x *SkipSnapshotWaitFlowsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[105]
+	mi := &file_route_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6337,7 +6575,7 @@ func (x *SkipSnapshotWaitFlowsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkipSnapshotWaitFlowsRequest.ProtoReflect.Descriptor instead.
 func (*SkipSnapshotWaitFlowsRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{105}
+	return file_route_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *SkipSnapshotWaitFlowsRequest) GetFlowNames() []string {
@@ -6357,7 +6595,7 @@ type SkipSnapshotWaitFlowsResponse struct {
 
 func (x *SkipSnapshotWaitFlowsResponse) Reset() {
 	*x = SkipSnapshotWaitFlowsResponse{}
-	mi := &file_route_proto_msgTypes[106]
+	mi := &file_route_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6369,7 +6607,7 @@ func (x *SkipSnapshotWaitFlowsResponse) String() string {
 func (*SkipSnapshotWaitFlowsResponse) ProtoMessage() {}
 
 func (x *SkipSnapshotWaitFlowsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[106]
+	mi := &file_route_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6382,7 +6620,7 @@ func (x *SkipSnapshotWaitFlowsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkipSnapshotWaitFlowsResponse.ProtoReflect.Descriptor instead.
 func (*SkipSnapshotWaitFlowsResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{106}
+	return file_route_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *SkipSnapshotWaitFlowsResponse) GetSignalSent() bool {
@@ -6409,7 +6647,7 @@ type FlowTag struct {
 
 func (x *FlowTag) Reset() {
 	*x = FlowTag{}
-	mi := &file_route_proto_msgTypes[107]
+	mi := &file_route_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6421,7 +6659,7 @@ func (x *FlowTag) String() string {
 func (*FlowTag) ProtoMessage() {}
 
 func (x *FlowTag) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[107]
+	mi := &file_route_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6434,7 +6672,7 @@ func (x *FlowTag) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowTag.ProtoReflect.Descriptor instead.
 func (*FlowTag) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{107}
+	return file_route_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *FlowTag) GetKey() string {
@@ -6461,7 +6699,7 @@ type CreateOrReplaceFlowTagsRequest struct {
 
 func (x *CreateOrReplaceFlowTagsRequest) Reset() {
 	*x = CreateOrReplaceFlowTagsRequest{}
-	mi := &file_route_proto_msgTypes[108]
+	mi := &file_route_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6473,7 +6711,7 @@ func (x *CreateOrReplaceFlowTagsRequest) String() string {
 func (*CreateOrReplaceFlowTagsRequest) ProtoMessage() {}
 
 func (x *CreateOrReplaceFlowTagsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[108]
+	mi := &file_route_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6486,7 +6724,7 @@ func (x *CreateOrReplaceFlowTagsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateOrReplaceFlowTagsRequest.ProtoReflect.Descriptor instead.
 func (*CreateOrReplaceFlowTagsRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{108}
+	return file_route_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *CreateOrReplaceFlowTagsRequest) GetFlowName() string {
@@ -6512,7 +6750,7 @@ type CreateOrReplaceFlowTagsResponse struct {
 
 func (x *CreateOrReplaceFlowTagsResponse) Reset() {
 	*x = CreateOrReplaceFlowTagsResponse{}
-	mi := &file_route_proto_msgTypes[109]
+	mi := &file_route_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6524,7 +6762,7 @@ func (x *CreateOrReplaceFlowTagsResponse) String() string {
 func (*CreateOrReplaceFlowTagsResponse) ProtoMessage() {}
 
 func (x *CreateOrReplaceFlowTagsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[109]
+	mi := &file_route_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6537,7 +6775,7 @@ func (x *CreateOrReplaceFlowTagsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateOrReplaceFlowTagsResponse.ProtoReflect.Descriptor instead.
 func (*CreateOrReplaceFlowTagsResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{109}
+	return file_route_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *CreateOrReplaceFlowTagsResponse) GetFlowName() string {
@@ -6556,7 +6794,7 @@ type GetFlowTagsRequest struct {
 
 func (x *GetFlowTagsRequest) Reset() {
 	*x = GetFlowTagsRequest{}
-	mi := &file_route_proto_msgTypes[110]
+	mi := &file_route_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6568,7 +6806,7 @@ func (x *GetFlowTagsRequest) String() string {
 func (*GetFlowTagsRequest) ProtoMessage() {}
 
 func (x *GetFlowTagsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[110]
+	mi := &file_route_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6581,7 +6819,7 @@ func (x *GetFlowTagsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFlowTagsRequest.ProtoReflect.Descriptor instead.
 func (*GetFlowTagsRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{110}
+	return file_route_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *GetFlowTagsRequest) GetFlowName() string {
@@ -6601,7 +6839,7 @@ type GetFlowTagsResponse struct {
 
 func (x *GetFlowTagsResponse) Reset() {
 	*x = GetFlowTagsResponse{}
-	mi := &file_route_proto_msgTypes[111]
+	mi := &file_route_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6613,7 +6851,7 @@ func (x *GetFlowTagsResponse) String() string {
 func (*GetFlowTagsResponse) ProtoMessage() {}
 
 func (x *GetFlowTagsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[111]
+	mi := &file_route_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6626,7 +6864,7 @@ func (x *GetFlowTagsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFlowTagsResponse.ProtoReflect.Descriptor instead.
 func (*GetFlowTagsResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{111}
+	return file_route_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *GetFlowTagsResponse) GetFlowName() string {
@@ -6655,7 +6893,7 @@ type CancelTableAdditionInput struct {
 
 func (x *CancelTableAdditionInput) Reset() {
 	*x = CancelTableAdditionInput{}
-	mi := &file_route_proto_msgTypes[112]
+	mi := &file_route_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6667,7 +6905,7 @@ func (x *CancelTableAdditionInput) String() string {
 func (*CancelTableAdditionInput) ProtoMessage() {}
 
 func (x *CancelTableAdditionInput) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[112]
+	mi := &file_route_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6680,7 +6918,7 @@ func (x *CancelTableAdditionInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTableAdditionInput.ProtoReflect.Descriptor instead.
 func (*CancelTableAdditionInput) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{112}
+	return file_route_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *CancelTableAdditionInput) GetFlowJobName() string {
@@ -6722,7 +6960,7 @@ type CancelTableAdditionOutput struct {
 
 func (x *CancelTableAdditionOutput) Reset() {
 	*x = CancelTableAdditionOutput{}
-	mi := &file_route_proto_msgTypes[113]
+	mi := &file_route_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6734,7 +6972,7 @@ func (x *CancelTableAdditionOutput) String() string {
 func (*CancelTableAdditionOutput) ProtoMessage() {}
 
 func (x *CancelTableAdditionOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[113]
+	mi := &file_route_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6747,7 +6985,7 @@ func (x *CancelTableAdditionOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTableAdditionOutput.ProtoReflect.Descriptor instead.
 func (*CancelTableAdditionOutput) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{113}
+	return file_route_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *CancelTableAdditionOutput) GetFlowJobName() string {
@@ -6780,7 +7018,7 @@ type CancelTableResyncRequest struct {
 
 func (x *CancelTableResyncRequest) Reset() {
 	*x = CancelTableResyncRequest{}
-	mi := &file_route_proto_msgTypes[114]
+	mi := &file_route_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6792,7 +7030,7 @@ func (x *CancelTableResyncRequest) String() string {
 func (*CancelTableResyncRequest) ProtoMessage() {}
 
 func (x *CancelTableResyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[114]
+	mi := &file_route_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6805,7 +7043,7 @@ func (x *CancelTableResyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTableResyncRequest.ProtoReflect.Descriptor instead.
 func (*CancelTableResyncRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{114}
+	return file_route_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *CancelTableResyncRequest) GetFlowJobName() string {
@@ -6823,7 +7061,7 @@ type CancelTableResyncResponse struct {
 
 func (x *CancelTableResyncResponse) Reset() {
 	*x = CancelTableResyncResponse{}
-	mi := &file_route_proto_msgTypes[115]
+	mi := &file_route_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6835,7 +7073,7 @@ func (x *CancelTableResyncResponse) String() string {
 func (*CancelTableResyncResponse) ProtoMessage() {}
 
 func (x *CancelTableResyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[115]
+	mi := &file_route_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6848,7 +7086,7 @@ func (x *CancelTableResyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTableResyncResponse.ProtoReflect.Descriptor instead.
 func (*CancelTableResyncResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{115}
+	return file_route_proto_rawDescGZIP(), []int{119}
 }
 
 type ResetMirrorSequencesRequest struct {
@@ -6860,7 +7098,7 @@ type ResetMirrorSequencesRequest struct {
 
 func (x *ResetMirrorSequencesRequest) Reset() {
 	*x = ResetMirrorSequencesRequest{}
-	mi := &file_route_proto_msgTypes[116]
+	mi := &file_route_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6872,7 +7110,7 @@ func (x *ResetMirrorSequencesRequest) String() string {
 func (*ResetMirrorSequencesRequest) ProtoMessage() {}
 
 func (x *ResetMirrorSequencesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[116]
+	mi := &file_route_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6885,7 +7123,7 @@ func (x *ResetMirrorSequencesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetMirrorSequencesRequest.ProtoReflect.Descriptor instead.
 func (*ResetMirrorSequencesRequest) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{116}
+	return file_route_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ResetMirrorSequencesRequest) GetFlowJobName() string {
@@ -6905,7 +7143,7 @@ type ResetMirrorSequencesResponse struct {
 
 func (x *ResetMirrorSequencesResponse) Reset() {
 	*x = ResetMirrorSequencesResponse{}
-	mi := &file_route_proto_msgTypes[117]
+	mi := &file_route_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6917,7 +7155,7 @@ func (x *ResetMirrorSequencesResponse) String() string {
 func (*ResetMirrorSequencesResponse) ProtoMessage() {}
 
 func (x *ResetMirrorSequencesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_route_proto_msgTypes[117]
+	mi := &file_route_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6930,7 +7168,7 @@ func (x *ResetMirrorSequencesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetMirrorSequencesResponse.ProtoReflect.Descriptor instead.
 func (*ResetMirrorSequencesResponse) Descriptor() ([]byte, []int) {
-	return file_route_proto_rawDescGZIP(), []int{117}
+	return file_route_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *ResetMirrorSequencesResponse) GetOk() bool {
@@ -7163,7 +7401,22 @@ const file_route_proto_rawDesc = "" +
 	"\x1fPostgresPeerActivityInfoRequest\x12*\n" +
 	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\x12.\n" +
 	"\x13peerdb_managed_only\x18\x02 \x01(\bR\x11peerdbManagedOnly\x12\"\n" +
-	"\rflow_job_name\x18\x03 \x01(\tR\vflowJobName\"=\n" +
+	"\rflow_job_name\x18\x03 \x01(\tR\vflowJobName\"Y\n" +
+	"\x1fPostgresDDLCaptureScriptRequest\x12*\n" +
+	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerNameJ\x04\b\x02\x10\x03R\x04role\"\xb6\x01\n" +
+	" PostgresDDLCaptureScriptResponse\x12\x16\n" +
+	"\x06script\x18\x01 \x01(\tR\x06script\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\x120\n" +
+	"\x11installed_version\x18\x03 \x01(\x05H\x00R\x10installedVersion\x88\x01\x01\x12\x18\n" +
+	"\acommand\x18\x04 \x01(\tR\acommandB\x14\n" +
+	"\x12_installed_version\"m\n" +
+	"\x1ePostgresDDLCaptureCheckRequest\x12&\n" +
+	"\x04peer\x18\x01 \x01(\v2\x12.peerdb_peers.PeerR\x04peer\x12#\n" +
+	"\rsource_tables\x18\x02 \x03(\tR\fsourceTables\"k\n" +
+	"\x1fPostgresDDLCaptureCheckResponse\x12\x14\n" +
+	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x05R\aversion\"=\n" +
 	"\x0fPeerInfoRequest\x12*\n" +
 	"\tpeer_name\x18\x01 \x01(\tB\r\x9a\xfa\x91?\bpeerNameR\bpeerName\"T\n" +
 	"\x10PeerInfoResponse\x12&\n" +
@@ -7467,7 +7720,7 @@ const file_route_proto_rawDesc = "" +
 	"\x19MAINTENANCE_PHASE_UNKNOWN\x10\x00\x12'\n" +
 	"#MAINTENANCE_PHASE_START_MAINTENANCE\x10\x01\x12.\n" +
 	"*MAINTENANCE_PHASE_MAINTENANCE_MODE_ENABLED\x10\x02\x12%\n" +
-	"!MAINTENANCE_PHASE_END_MAINTENANCE\x10\x032\x8a3\n" +
+	"!MAINTENANCE_PHASE_END_MAINTENANCE\x10\x032\xe25\n" +
 	"\vFlowService\x12t\n" +
 	"\fValidatePeer\x12!.peerdb_route.ValidatePeerRequest\x1a\".peerdb_route.ValidatePeerResponse\"\x1d\x82\xd3\xe4\x93\x02\x17:\x01*\"\x12/v1/peers/validate\x12\x85\x01\n" +
 	"\x11ValidateCDCMirror\x12\".peerdb_route.CreateCDCFlowRequest\x1a'.peerdb_route.ValidateCDCMirrorResponse\"#\x82\xd3\xe4\x93\x02\x1d:\x01*\"\x18/v1/mirrors/cdc/validate\x12l\n" +
@@ -7490,7 +7743,9 @@ const file_route_proto_rawDesc = "" +
 	"\x1bGetQueryCDCReplicationState\x120.peerdb_route.GetQueryCDCReplicationStateRequest\x1a1.peerdb_route.GetQueryCDCReplicationStateResponse\"C\x82\xd3\xe4\x93\x02=\x12;/v1/mirrors/cdc/query_cdc_replication_state/{flow_job_name}\x12y\n" +
 	"\n" +
 	"GetSchemas\x12-.peerdb_route.PostgresPeerActivityInfoRequest\x1a!.peerdb_route.PeerSchemasResponse\"\x19\x82\xd3\xe4\x93\x02\x13\x12\x11/v1/peers/schemas\x12\x88\x01\n" +
-	"\x0fGetPublications\x12-.peerdb_route.PostgresPeerActivityInfoRequest\x1a&.peerdb_route.PeerPublicationsResponse\"\x1e\x82\xd3\xe4\x93\x02\x18\x12\x16/v1/peers/publications\x12t\n" +
+	"\x0fGetPublications\x12-.peerdb_route.PostgresPeerActivityInfoRequest\x1a&.peerdb_route.PeerPublicationsResponse\"\x1e\x82\xd3\xe4\x93\x02\x18\x12\x16/v1/peers/publications\x12\xab\x01\n" +
+	"\x1bGetPostgresDDLCaptureScript\x12-.peerdb_route.PostgresDDLCaptureScriptRequest\x1a..peerdb_route.PostgresDDLCaptureScriptResponse\"-\x82\xd3\xe4\x93\x02'\x12%/v1/peers/postgres/ddl_capture_script\x12\xa7\x01\n" +
+	"\x17CheckPostgresDDLCapture\x12,.peerdb_route.PostgresDDLCaptureCheckRequest\x1a-.peerdb_route.PostgresDDLCaptureCheckResponse\"/\x82\xd3\xe4\x93\x02):\x01*\"$/v1/peers/postgres/ddl_capture_check\x12t\n" +
 	"\x11GetTablesInSchema\x12!.peerdb_route.SchemaTablesRequest\x1a\".peerdb_route.SchemaTablesResponse\"\x18\x82\xd3\xe4\x93\x02\x12\x12\x10/v1/peers/tables\x12|\n" +
 	"\fGetAllTables\x12-.peerdb_route.PostgresPeerActivityInfoRequest\x1a\x1f.peerdb_route.AllTablesResponse\"\x1c\x82\xd3\xe4\x93\x02\x16\x12\x14/v1/peers/tables/all\x12n\n" +
 	"\n" +
@@ -7542,7 +7797,7 @@ func file_route_proto_rawDescGZIP() []byte {
 }
 
 var file_route_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_route_proto_msgTypes = make([]protoimpl.MessageInfo, 118)
+var file_route_proto_msgTypes = make([]protoimpl.MessageInfo, 122)
 var file_route_proto_goTypes = []any{
 	(ValidatePeerStatus)(0),                     // 0: peerdb_route.ValidatePeerStatus
 	(CreatePeerStatus)(0),                       // 1: peerdb_route.CreatePeerStatus
@@ -7609,257 +7864,266 @@ var file_route_proto_goTypes = []any{
 	(*ColumnsTypeConversion)(nil),               // 62: peerdb_route.ColumnsTypeConversion
 	(*ColumnsTypeConversionResponse)(nil),       // 63: peerdb_route.ColumnsTypeConversionResponse
 	(*PostgresPeerActivityInfoRequest)(nil),     // 64: peerdb_route.PostgresPeerActivityInfoRequest
-	(*PeerInfoRequest)(nil),                     // 65: peerdb_route.PeerInfoRequest
-	(*PeerInfoResponse)(nil),                    // 66: peerdb_route.PeerInfoResponse
-	(*PeerTypeResponse)(nil),                    // 67: peerdb_route.PeerTypeResponse
-	(*PeerListItem)(nil),                        // 68: peerdb_route.PeerListItem
-	(*ListPeersRequest)(nil),                    // 69: peerdb_route.ListPeersRequest
-	(*ListPeersResponse)(nil),                   // 70: peerdb_route.ListPeersResponse
-	(*SlotInfo)(nil),                            // 71: peerdb_route.SlotInfo
-	(*SlotLagPoint)(nil),                        // 72: peerdb_route.SlotLagPoint
-	(*GetSlotLagHistoryRequest)(nil),            // 73: peerdb_route.GetSlotLagHistoryRequest
-	(*GetSlotLagHistoryResponse)(nil),           // 74: peerdb_route.GetSlotLagHistoryResponse
-	(*StatInfo)(nil),                            // 75: peerdb_route.StatInfo
-	(*PeerSlotResponse)(nil),                    // 76: peerdb_route.PeerSlotResponse
-	(*PeerStatResponse)(nil),                    // 77: peerdb_route.PeerStatResponse
-	(*CloneTableSummary)(nil),                   // 78: peerdb_route.CloneTableSummary
-	(*SnapshotStatus)(nil),                      // 79: peerdb_route.SnapshotStatus
-	(*CDCMirrorStatus)(nil),                     // 80: peerdb_route.CDCMirrorStatus
-	(*MirrorStatusResponse)(nil),                // 81: peerdb_route.MirrorStatusResponse
-	(*InitialLoadSummaryRequest)(nil),           // 82: peerdb_route.InitialLoadSummaryRequest
-	(*InitialLoadSummaryResponse)(nil),          // 83: peerdb_route.InitialLoadSummaryResponse
-	(*GetCDCBatchesRequest)(nil),                // 84: peerdb_route.GetCDCBatchesRequest
-	(*GetCDCBatchesResponse)(nil),               // 85: peerdb_route.GetCDCBatchesResponse
-	(*GraphRequest)(nil),                        // 86: peerdb_route.GraphRequest
-	(*GraphResponseItem)(nil),                   // 87: peerdb_route.GraphResponseItem
-	(*GraphResponse)(nil),                       // 88: peerdb_route.GraphResponse
-	(*LagGraphResponseItem)(nil),                // 89: peerdb_route.LagGraphResponseItem
-	(*LagGraphResponse)(nil),                    // 90: peerdb_route.LagGraphResponse
-	(*MirrorLog)(nil),                           // 91: peerdb_route.MirrorLog
-	(*ListMirrorLogsRequest)(nil),               // 92: peerdb_route.ListMirrorLogsRequest
-	(*ListMirrorLogsResponse)(nil),              // 93: peerdb_route.ListMirrorLogsResponse
-	(*ValidateCDCMirrorResponse)(nil),           // 94: peerdb_route.ValidateCDCMirrorResponse
-	(*ListMirrorsItem)(nil),                     // 95: peerdb_route.ListMirrorsItem
-	(*ListMirrorsRequest)(nil),                  // 96: peerdb_route.ListMirrorsRequest
-	(*ListMirrorsResponse)(nil),                 // 97: peerdb_route.ListMirrorsResponse
-	(*ListMirrorNamesRequest)(nil),              // 98: peerdb_route.ListMirrorNamesRequest
-	(*ListMirrorNamesResponse)(nil),             // 99: peerdb_route.ListMirrorNamesResponse
-	(*FlowStateChangeRequest)(nil),              // 100: peerdb_route.FlowStateChangeRequest
-	(*FlowStateChangeResponse)(nil),             // 101: peerdb_route.FlowStateChangeResponse
-	(*PeerDBVersionRequest)(nil),                // 102: peerdb_route.PeerDBVersionRequest
-	(*PeerDBVersionResponse)(nil),               // 103: peerdb_route.PeerDBVersionResponse
-	(*PeerDBStateRequest)(nil),                  // 104: peerdb_route.PeerDBStateRequest
-	(*InstanceInfoRequest)(nil),                 // 105: peerdb_route.InstanceInfoRequest
-	(*InstanceInfoResponse)(nil),                // 106: peerdb_route.InstanceInfoResponse
-	(*MaintenanceRequest)(nil),                  // 107: peerdb_route.MaintenanceRequest
-	(*MaintenanceResponse)(nil),                 // 108: peerdb_route.MaintenanceResponse
-	(*MaintenanceStatusRequest)(nil),            // 109: peerdb_route.MaintenanceStatusRequest
-	(*MaintenanceActivityDetails)(nil),          // 110: peerdb_route.MaintenanceActivityDetails
-	(*MaintenanceStatusResponse)(nil),           // 111: peerdb_route.MaintenanceStatusResponse
-	(*SkipSnapshotWaitFlowsRequest)(nil),        // 112: peerdb_route.SkipSnapshotWaitFlowsRequest
-	(*SkipSnapshotWaitFlowsResponse)(nil),       // 113: peerdb_route.SkipSnapshotWaitFlowsResponse
-	(*FlowTag)(nil),                             // 114: peerdb_route.FlowTag
-	(*CreateOrReplaceFlowTagsRequest)(nil),      // 115: peerdb_route.CreateOrReplaceFlowTagsRequest
-	(*CreateOrReplaceFlowTagsResponse)(nil),     // 116: peerdb_route.CreateOrReplaceFlowTagsResponse
-	(*GetFlowTagsRequest)(nil),                  // 117: peerdb_route.GetFlowTagsRequest
-	(*GetFlowTagsResponse)(nil),                 // 118: peerdb_route.GetFlowTagsResponse
-	(*CancelTableAdditionInput)(nil),            // 119: peerdb_route.CancelTableAdditionInput
-	(*CancelTableAdditionOutput)(nil),           // 120: peerdb_route.CancelTableAdditionOutput
-	(*CancelTableResyncRequest)(nil),            // 121: peerdb_route.CancelTableResyncRequest
-	(*CancelTableResyncResponse)(nil),           // 122: peerdb_route.CancelTableResyncResponse
-	(*ResetMirrorSequencesRequest)(nil),         // 123: peerdb_route.ResetMirrorSequencesRequest
-	(*ResetMirrorSequencesResponse)(nil),        // 124: peerdb_route.ResetMirrorSequencesResponse
-	(*FlowConnectionConfigs)(nil),               // 125: peerdb_flow.FlowConnectionConfigs
-	(*QRepConfig)(nil),                          // 126: peerdb_flow.QRepConfig
-	(DynconfValueType)(0),                       // 127: peerdb_flow.DynconfValueType
-	(DynconfApplyMode)(0),                       // 128: peerdb_flow.DynconfApplyMode
-	(DynconfTarget)(0),                          // 129: peerdb_flow.DynconfTarget
-	(*Peer)(nil),                                // 130: peerdb_peers.Peer
-	(*timestamppb.Timestamp)(nil),               // 131: google.protobuf.Timestamp
-	(DBType)(0),                                 // 132: peerdb_peers.DBType
-	(FlowStatus)(0),                             // 133: peerdb_flow.FlowStatus
-	(*FlowConfigUpdate)(nil),                    // 134: peerdb_flow.FlowConfigUpdate
-	(*durationpb.Duration)(nil),                 // 135: google.protobuf.Duration
-	(*TableMapping)(nil),                        // 136: peerdb_flow.TableMapping
+	(*PostgresDDLCaptureScriptRequest)(nil),     // 65: peerdb_route.PostgresDDLCaptureScriptRequest
+	(*PostgresDDLCaptureScriptResponse)(nil),    // 66: peerdb_route.PostgresDDLCaptureScriptResponse
+	(*PostgresDDLCaptureCheckRequest)(nil),      // 67: peerdb_route.PostgresDDLCaptureCheckRequest
+	(*PostgresDDLCaptureCheckResponse)(nil),     // 68: peerdb_route.PostgresDDLCaptureCheckResponse
+	(*PeerInfoRequest)(nil),                     // 69: peerdb_route.PeerInfoRequest
+	(*PeerInfoResponse)(nil),                    // 70: peerdb_route.PeerInfoResponse
+	(*PeerTypeResponse)(nil),                    // 71: peerdb_route.PeerTypeResponse
+	(*PeerListItem)(nil),                        // 72: peerdb_route.PeerListItem
+	(*ListPeersRequest)(nil),                    // 73: peerdb_route.ListPeersRequest
+	(*ListPeersResponse)(nil),                   // 74: peerdb_route.ListPeersResponse
+	(*SlotInfo)(nil),                            // 75: peerdb_route.SlotInfo
+	(*SlotLagPoint)(nil),                        // 76: peerdb_route.SlotLagPoint
+	(*GetSlotLagHistoryRequest)(nil),            // 77: peerdb_route.GetSlotLagHistoryRequest
+	(*GetSlotLagHistoryResponse)(nil),           // 78: peerdb_route.GetSlotLagHistoryResponse
+	(*StatInfo)(nil),                            // 79: peerdb_route.StatInfo
+	(*PeerSlotResponse)(nil),                    // 80: peerdb_route.PeerSlotResponse
+	(*PeerStatResponse)(nil),                    // 81: peerdb_route.PeerStatResponse
+	(*CloneTableSummary)(nil),                   // 82: peerdb_route.CloneTableSummary
+	(*SnapshotStatus)(nil),                      // 83: peerdb_route.SnapshotStatus
+	(*CDCMirrorStatus)(nil),                     // 84: peerdb_route.CDCMirrorStatus
+	(*MirrorStatusResponse)(nil),                // 85: peerdb_route.MirrorStatusResponse
+	(*InitialLoadSummaryRequest)(nil),           // 86: peerdb_route.InitialLoadSummaryRequest
+	(*InitialLoadSummaryResponse)(nil),          // 87: peerdb_route.InitialLoadSummaryResponse
+	(*GetCDCBatchesRequest)(nil),                // 88: peerdb_route.GetCDCBatchesRequest
+	(*GetCDCBatchesResponse)(nil),               // 89: peerdb_route.GetCDCBatchesResponse
+	(*GraphRequest)(nil),                        // 90: peerdb_route.GraphRequest
+	(*GraphResponseItem)(nil),                   // 91: peerdb_route.GraphResponseItem
+	(*GraphResponse)(nil),                       // 92: peerdb_route.GraphResponse
+	(*LagGraphResponseItem)(nil),                // 93: peerdb_route.LagGraphResponseItem
+	(*LagGraphResponse)(nil),                    // 94: peerdb_route.LagGraphResponse
+	(*MirrorLog)(nil),                           // 95: peerdb_route.MirrorLog
+	(*ListMirrorLogsRequest)(nil),               // 96: peerdb_route.ListMirrorLogsRequest
+	(*ListMirrorLogsResponse)(nil),              // 97: peerdb_route.ListMirrorLogsResponse
+	(*ValidateCDCMirrorResponse)(nil),           // 98: peerdb_route.ValidateCDCMirrorResponse
+	(*ListMirrorsItem)(nil),                     // 99: peerdb_route.ListMirrorsItem
+	(*ListMirrorsRequest)(nil),                  // 100: peerdb_route.ListMirrorsRequest
+	(*ListMirrorsResponse)(nil),                 // 101: peerdb_route.ListMirrorsResponse
+	(*ListMirrorNamesRequest)(nil),              // 102: peerdb_route.ListMirrorNamesRequest
+	(*ListMirrorNamesResponse)(nil),             // 103: peerdb_route.ListMirrorNamesResponse
+	(*FlowStateChangeRequest)(nil),              // 104: peerdb_route.FlowStateChangeRequest
+	(*FlowStateChangeResponse)(nil),             // 105: peerdb_route.FlowStateChangeResponse
+	(*PeerDBVersionRequest)(nil),                // 106: peerdb_route.PeerDBVersionRequest
+	(*PeerDBVersionResponse)(nil),               // 107: peerdb_route.PeerDBVersionResponse
+	(*PeerDBStateRequest)(nil),                  // 108: peerdb_route.PeerDBStateRequest
+	(*InstanceInfoRequest)(nil),                 // 109: peerdb_route.InstanceInfoRequest
+	(*InstanceInfoResponse)(nil),                // 110: peerdb_route.InstanceInfoResponse
+	(*MaintenanceRequest)(nil),                  // 111: peerdb_route.MaintenanceRequest
+	(*MaintenanceResponse)(nil),                 // 112: peerdb_route.MaintenanceResponse
+	(*MaintenanceStatusRequest)(nil),            // 113: peerdb_route.MaintenanceStatusRequest
+	(*MaintenanceActivityDetails)(nil),          // 114: peerdb_route.MaintenanceActivityDetails
+	(*MaintenanceStatusResponse)(nil),           // 115: peerdb_route.MaintenanceStatusResponse
+	(*SkipSnapshotWaitFlowsRequest)(nil),        // 116: peerdb_route.SkipSnapshotWaitFlowsRequest
+	(*SkipSnapshotWaitFlowsResponse)(nil),       // 117: peerdb_route.SkipSnapshotWaitFlowsResponse
+	(*FlowTag)(nil),                             // 118: peerdb_route.FlowTag
+	(*CreateOrReplaceFlowTagsRequest)(nil),      // 119: peerdb_route.CreateOrReplaceFlowTagsRequest
+	(*CreateOrReplaceFlowTagsResponse)(nil),     // 120: peerdb_route.CreateOrReplaceFlowTagsResponse
+	(*GetFlowTagsRequest)(nil),                  // 121: peerdb_route.GetFlowTagsRequest
+	(*GetFlowTagsResponse)(nil),                 // 122: peerdb_route.GetFlowTagsResponse
+	(*CancelTableAdditionInput)(nil),            // 123: peerdb_route.CancelTableAdditionInput
+	(*CancelTableAdditionOutput)(nil),           // 124: peerdb_route.CancelTableAdditionOutput
+	(*CancelTableResyncRequest)(nil),            // 125: peerdb_route.CancelTableResyncRequest
+	(*CancelTableResyncResponse)(nil),           // 126: peerdb_route.CancelTableResyncResponse
+	(*ResetMirrorSequencesRequest)(nil),         // 127: peerdb_route.ResetMirrorSequencesRequest
+	(*ResetMirrorSequencesResponse)(nil),        // 128: peerdb_route.ResetMirrorSequencesResponse
+	(*FlowConnectionConfigs)(nil),               // 129: peerdb_flow.FlowConnectionConfigs
+	(*QRepConfig)(nil),                          // 130: peerdb_flow.QRepConfig
+	(DynconfValueType)(0),                       // 131: peerdb_flow.DynconfValueType
+	(DynconfApplyMode)(0),                       // 132: peerdb_flow.DynconfApplyMode
+	(DynconfTarget)(0),                          // 133: peerdb_flow.DynconfTarget
+	(*Peer)(nil),                                // 134: peerdb_peers.Peer
+	(*timestamppb.Timestamp)(nil),               // 135: google.protobuf.Timestamp
+	(DBType)(0),                                 // 136: peerdb_peers.DBType
+	(FlowStatus)(0),                             // 137: peerdb_flow.FlowStatus
+	(*FlowConfigUpdate)(nil),                    // 138: peerdb_flow.FlowConfigUpdate
+	(*durationpb.Duration)(nil),                 // 139: google.protobuf.Duration
+	(*TableMapping)(nil),                        // 140: peerdb_flow.TableMapping
 }
 var file_route_proto_depIdxs = []int32{
-	125, // 0: peerdb_route.CreateCDCFlowRequest.connection_configs:type_name -> peerdb_flow.FlowConnectionConfigs
-	126, // 1: peerdb_route.CreateQRepFlowRequest.qrep_config:type_name -> peerdb_flow.QRepConfig
+	129, // 0: peerdb_route.CreateCDCFlowRequest.connection_configs:type_name -> peerdb_flow.FlowConnectionConfigs
+	130, // 1: peerdb_route.CreateQRepFlowRequest.qrep_config:type_name -> peerdb_flow.QRepConfig
 	11,  // 2: peerdb_route.PostAlertConfigRequest.config:type_name -> peerdb_route.AlertConfig
 	11,  // 3: peerdb_route.GetAlertConfigsResponse.configs:type_name -> peerdb_route.AlertConfig
-	127, // 4: peerdb_route.DynamicSetting.value_type:type_name -> peerdb_flow.DynconfValueType
-	128, // 5: peerdb_route.DynamicSetting.apply_mode:type_name -> peerdb_flow.DynconfApplyMode
-	129, // 6: peerdb_route.DynamicSetting.target_for_setting:type_name -> peerdb_flow.DynconfTarget
+	131, // 4: peerdb_route.DynamicSetting.value_type:type_name -> peerdb_flow.DynconfValueType
+	132, // 5: peerdb_route.DynamicSetting.apply_mode:type_name -> peerdb_flow.DynconfApplyMode
+	133, // 6: peerdb_route.DynamicSetting.target_for_setting:type_name -> peerdb_flow.DynconfTarget
 	18,  // 7: peerdb_route.GetDynamicSettingsResponse.settings:type_name -> peerdb_route.DynamicSetting
 	23,  // 8: peerdb_route.GetScriptsResponse.scripts:type_name -> peerdb_route.Script
 	23,  // 9: peerdb_route.PostScriptRequest.script:type_name -> peerdb_route.Script
-	130, // 10: peerdb_route.ValidatePeerRequest.peer:type_name -> peerdb_peers.Peer
-	130, // 11: peerdb_route.CreatePeerRequest.peer:type_name -> peerdb_peers.Peer
+	134, // 10: peerdb_route.ValidatePeerRequest.peer:type_name -> peerdb_peers.Peer
+	134, // 11: peerdb_route.CreatePeerRequest.peer:type_name -> peerdb_peers.Peer
 	0,   // 12: peerdb_route.ValidatePeerResponse.status:type_name -> peerdb_route.ValidatePeerStatus
 	1,   // 13: peerdb_route.CreatePeerResponse.status:type_name -> peerdb_route.CreatePeerStatus
-	131, // 14: peerdb_route.PartitionStatus.start_time:type_name -> google.protobuf.Timestamp
-	131, // 15: peerdb_route.PartitionStatus.end_time:type_name -> google.protobuf.Timestamp
+	135, // 14: peerdb_route.PartitionStatus.start_time:type_name -> google.protobuf.Timestamp
+	135, // 15: peerdb_route.PartitionStatus.end_time:type_name -> google.protobuf.Timestamp
 	37,  // 16: peerdb_route.QRepMirrorStatus.partitions:type_name -> peerdb_route.PartitionStatus
-	131, // 17: peerdb_route.CDCBatch.start_time:type_name -> google.protobuf.Timestamp
-	131, // 18: peerdb_route.CDCBatch.end_time:type_name -> google.protobuf.Timestamp
+	135, // 17: peerdb_route.CDCBatch.start_time:type_name -> google.protobuf.Timestamp
+	135, // 18: peerdb_route.CDCBatch.end_time:type_name -> google.protobuf.Timestamp
 	40,  // 19: peerdb_route.CDCTableRowCounts.counts:type_name -> peerdb_route.CDCRowCounts
 	40,  // 20: peerdb_route.CDCTableTotalCountsResponse.total_data:type_name -> peerdb_route.CDCRowCounts
 	41,  // 21: peerdb_route.CDCTableTotalCountsResponse.tables_data:type_name -> peerdb_route.CDCTableRowCounts
-	131, // 22: peerdb_route.QueryCDCReplicationState.last_attempt_at:type_name -> google.protobuf.Timestamp
-	131, // 23: peerdb_route.QueryCDCReplicationState.last_synced_at:type_name -> google.protobuf.Timestamp
-	131, // 24: peerdb_route.QueryCDCReplicationState.last_normalized_at:type_name -> google.protobuf.Timestamp
+	135, // 22: peerdb_route.QueryCDCReplicationState.last_attempt_at:type_name -> google.protobuf.Timestamp
+	135, // 23: peerdb_route.QueryCDCReplicationState.last_synced_at:type_name -> google.protobuf.Timestamp
+	135, // 24: peerdb_route.QueryCDCReplicationState.last_normalized_at:type_name -> google.protobuf.Timestamp
 	44,  // 25: peerdb_route.GetQueryCDCReplicationStateResponse.tables:type_name -> peerdb_route.QueryCDCReplicationState
 	50,  // 26: peerdb_route.RowCountResponse.table_counts:type_name -> peerdb_route.TableRowCount
 	56,  // 27: peerdb_route.SchemaTablesResponse.tables:type_name -> peerdb_route.TableResponse
 	59,  // 28: peerdb_route.TableColumnsResponse.columns:type_name -> peerdb_route.ColumnsItem
 	62,  // 29: peerdb_route.ColumnsTypeConversionResponse.conversions:type_name -> peerdb_route.ColumnsTypeConversion
-	130, // 30: peerdb_route.PeerInfoResponse.peer:type_name -> peerdb_peers.Peer
-	132, // 31: peerdb_route.PeerListItem.type:type_name -> peerdb_peers.DBType
-	68,  // 32: peerdb_route.ListPeersResponse.items:type_name -> peerdb_route.PeerListItem
-	68,  // 33: peerdb_route.ListPeersResponse.source_items:type_name -> peerdb_route.PeerListItem
-	68,  // 34: peerdb_route.ListPeersResponse.destination_items:type_name -> peerdb_route.PeerListItem
-	72,  // 35: peerdb_route.GetSlotLagHistoryResponse.data:type_name -> peerdb_route.SlotLagPoint
-	71,  // 36: peerdb_route.PeerSlotResponse.slot_data:type_name -> peerdb_route.SlotInfo
-	75,  // 37: peerdb_route.PeerStatResponse.stat_data:type_name -> peerdb_route.StatInfo
-	131, // 38: peerdb_route.CloneTableSummary.start_time:type_name -> google.protobuf.Timestamp
-	78,  // 39: peerdb_route.SnapshotStatus.clones:type_name -> peerdb_route.CloneTableSummary
-	125, // 40: peerdb_route.CDCMirrorStatus.config:type_name -> peerdb_flow.FlowConnectionConfigs
-	79,  // 41: peerdb_route.CDCMirrorStatus.snapshot_status:type_name -> peerdb_route.SnapshotStatus
-	39,  // 42: peerdb_route.CDCMirrorStatus.cdc_batches:type_name -> peerdb_route.CDCBatch
-	132, // 43: peerdb_route.CDCMirrorStatus.source_type:type_name -> peerdb_peers.DBType
-	132, // 44: peerdb_route.CDCMirrorStatus.destination_type:type_name -> peerdb_peers.DBType
-	38,  // 45: peerdb_route.MirrorStatusResponse.qrep_status:type_name -> peerdb_route.QRepMirrorStatus
-	80,  // 46: peerdb_route.MirrorStatusResponse.cdc_status:type_name -> peerdb_route.CDCMirrorStatus
-	133, // 47: peerdb_route.MirrorStatusResponse.current_flow_state:type_name -> peerdb_flow.FlowStatus
-	131, // 48: peerdb_route.MirrorStatusResponse.created_at:type_name -> google.protobuf.Timestamp
-	78,  // 49: peerdb_route.InitialLoadSummaryResponse.tableSummaries:type_name -> peerdb_route.CloneTableSummary
-	39,  // 50: peerdb_route.GetCDCBatchesResponse.cdc_batches:type_name -> peerdb_route.CDCBatch
-	3,   // 51: peerdb_route.GraphRequest.aggregate_type:type_name -> peerdb_route.TimeAggregateType
-	2,   // 52: peerdb_route.GraphRequest.mode:type_name -> peerdb_route.GraphMode
-	87,  // 53: peerdb_route.GraphResponse.data:type_name -> peerdb_route.GraphResponseItem
-	89,  // 54: peerdb_route.LagGraphResponse.data:type_name -> peerdb_route.LagGraphResponseItem
-	91,  // 55: peerdb_route.ListMirrorLogsResponse.errors:type_name -> peerdb_route.MirrorLog
-	132, // 56: peerdb_route.ListMirrorsItem.source_type:type_name -> peerdb_peers.DBType
-	132, // 57: peerdb_route.ListMirrorsItem.destination_type:type_name -> peerdb_peers.DBType
-	133, // 58: peerdb_route.ListMirrorsItem.status:type_name -> peerdb_flow.FlowStatus
-	95,  // 59: peerdb_route.ListMirrorsResponse.mirrors:type_name -> peerdb_route.ListMirrorsItem
-	133, // 60: peerdb_route.FlowStateChangeRequest.requested_flow_state:type_name -> peerdb_flow.FlowStatus
-	134, // 61: peerdb_route.FlowStateChangeRequest.flow_config_update:type_name -> peerdb_flow.FlowConfigUpdate
-	4,   // 62: peerdb_route.InstanceInfoResponse.status:type_name -> peerdb_route.InstanceStatus
-	5,   // 63: peerdb_route.MaintenanceRequest.status:type_name -> peerdb_route.MaintenanceStatus
-	135, // 64: peerdb_route.MaintenanceActivityDetails.activity_duration:type_name -> google.protobuf.Duration
-	131, // 65: peerdb_route.MaintenanceActivityDetails.last_heartbeat:type_name -> google.protobuf.Timestamp
-	6,   // 66: peerdb_route.MaintenanceStatusResponse.phase:type_name -> peerdb_route.MaintenancePhase
-	110, // 67: peerdb_route.MaintenanceStatusResponse.pending_activities:type_name -> peerdb_route.MaintenanceActivityDetails
-	114, // 68: peerdb_route.CreateOrReplaceFlowTagsRequest.tags:type_name -> peerdb_route.FlowTag
-	114, // 69: peerdb_route.GetFlowTagsResponse.tags:type_name -> peerdb_route.FlowTag
-	136, // 70: peerdb_route.CancelTableAdditionInput.currently_replicating_tables:type_name -> peerdb_flow.TableMapping
-	136, // 71: peerdb_route.CancelTableAdditionOutput.tables_after_cancellation:type_name -> peerdb_flow.TableMapping
-	30,  // 72: peerdb_route.FlowService.ValidatePeer:input_type -> peerdb_route.ValidatePeerRequest
-	7,   // 73: peerdb_route.FlowService.ValidateCDCMirror:input_type -> peerdb_route.CreateCDCFlowRequest
-	31,  // 74: peerdb_route.FlowService.CreatePeer:input_type -> peerdb_route.CreatePeerRequest
-	32,  // 75: peerdb_route.FlowService.DropPeer:input_type -> peerdb_route.DropPeerRequest
-	7,   // 76: peerdb_route.FlowService.CreateCDCFlow:input_type -> peerdb_route.CreateCDCFlowRequest
-	9,   // 77: peerdb_route.FlowService.CreateQRepFlow:input_type -> peerdb_route.CreateQRepFlowRequest
-	12,  // 78: peerdb_route.FlowService.GetAlertConfigs:input_type -> peerdb_route.GetAlertConfigsRequest
-	13,  // 79: peerdb_route.FlowService.PostAlertConfig:input_type -> peerdb_route.PostAlertConfigRequest
-	14,  // 80: peerdb_route.FlowService.DeleteAlertConfig:input_type -> peerdb_route.DeleteAlertConfigRequest
-	19,  // 81: peerdb_route.FlowService.GetDynamicSettings:input_type -> peerdb_route.GetDynamicSettingsRequest
-	21,  // 82: peerdb_route.FlowService.PostDynamicSetting:input_type -> peerdb_route.PostDynamicSettingRequest
-	24,  // 83: peerdb_route.FlowService.GetScripts:input_type -> peerdb_route.GetScriptsRequest
-	26,  // 84: peerdb_route.FlowService.PostScript:input_type -> peerdb_route.PostScriptRequest
-	28,  // 85: peerdb_route.FlowService.DeleteScript:input_type -> peerdb_route.DeleteScriptRequest
-	42,  // 86: peerdb_route.FlowService.CDCTableTotalCounts:input_type -> peerdb_route.CDCTableTotalCountsRequest
-	45,  // 87: peerdb_route.FlowService.GetQueryCDCReplicationState:input_type -> peerdb_route.GetQueryCDCReplicationStateRequest
-	64,  // 88: peerdb_route.FlowService.GetSchemas:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
-	64,  // 89: peerdb_route.FlowService.GetPublications:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
-	54,  // 90: peerdb_route.FlowService.GetTablesInSchema:input_type -> peerdb_route.SchemaTablesRequest
-	64,  // 91: peerdb_route.FlowService.GetAllTables:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
-	58,  // 92: peerdb_route.FlowService.GetColumns:input_type -> peerdb_route.TableColumnsRequest
-	61,  // 93: peerdb_route.FlowService.GetColumnsTypeConversion:input_type -> peerdb_route.ColumnsTypeConversionRequest
-	64,  // 94: peerdb_route.FlowService.GetSlotInfo:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
-	73,  // 95: peerdb_route.FlowService.GetSlotLagHistory:input_type -> peerdb_route.GetSlotLagHistoryRequest
-	64,  // 96: peerdb_route.FlowService.GetStatInfo:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
-	92,  // 97: peerdb_route.FlowService.ListMirrorLogs:input_type -> peerdb_route.ListMirrorLogsRequest
-	96,  // 98: peerdb_route.FlowService.ListMirrors:input_type -> peerdb_route.ListMirrorsRequest
-	98,  // 99: peerdb_route.FlowService.ListMirrorNames:input_type -> peerdb_route.ListMirrorNamesRequest
-	100, // 100: peerdb_route.FlowService.FlowStateChange:input_type -> peerdb_route.FlowStateChangeRequest
-	36,  // 101: peerdb_route.FlowService.MirrorStatus:input_type -> peerdb_route.MirrorStatusRequest
-	84,  // 102: peerdb_route.FlowService.GetCDCBatches:input_type -> peerdb_route.GetCDCBatchesRequest
-	84,  // 103: peerdb_route.FlowService.CDCBatches:input_type -> peerdb_route.GetCDCBatchesRequest
-	86,  // 104: peerdb_route.FlowService.CDCGraph:input_type -> peerdb_route.GraphRequest
-	86,  // 105: peerdb_route.FlowService.CDCLagGraph:input_type -> peerdb_route.GraphRequest
-	82,  // 106: peerdb_route.FlowService.InitialLoadSummary:input_type -> peerdb_route.InitialLoadSummaryRequest
-	65,  // 107: peerdb_route.FlowService.GetPeerInfo:input_type -> peerdb_route.PeerInfoRequest
-	65,  // 108: peerdb_route.FlowService.GetPeerType:input_type -> peerdb_route.PeerInfoRequest
-	69,  // 109: peerdb_route.FlowService.ListPeers:input_type -> peerdb_route.ListPeersRequest
-	102, // 110: peerdb_route.FlowService.GetVersion:input_type -> peerdb_route.PeerDBVersionRequest
-	105, // 111: peerdb_route.FlowService.GetInstanceInfo:input_type -> peerdb_route.InstanceInfoRequest
-	107, // 112: peerdb_route.FlowService.Maintenance:input_type -> peerdb_route.MaintenanceRequest
-	109, // 113: peerdb_route.FlowService.GetMaintenanceStatus:input_type -> peerdb_route.MaintenanceStatusRequest
-	112, // 114: peerdb_route.FlowService.SkipSnapshotWaitFlows:input_type -> peerdb_route.SkipSnapshotWaitFlowsRequest
-	115, // 115: peerdb_route.FlowService.CreateOrReplaceFlowTags:input_type -> peerdb_route.CreateOrReplaceFlowTagsRequest
-	117, // 116: peerdb_route.FlowService.GetFlowTags:input_type -> peerdb_route.GetFlowTagsRequest
-	47,  // 117: peerdb_route.FlowService.TotalRowsSyncedByMirror:input_type -> peerdb_route.TotalRowsSyncedByMirrorRequest
-	119, // 118: peerdb_route.FlowService.CancelTableAddition:input_type -> peerdb_route.CancelTableAdditionInput
-	121, // 119: peerdb_route.FlowService.CancelTableResync:input_type -> peerdb_route.CancelTableResyncRequest
-	123, // 120: peerdb_route.FlowService.ResetMirrorSequences:input_type -> peerdb_route.ResetMirrorSequencesRequest
-	49,  // 121: peerdb_route.FlowService.GetMirrorRowCounts:input_type -> peerdb_route.RowCountRequest
-	34,  // 122: peerdb_route.FlowService.ValidatePeer:output_type -> peerdb_route.ValidatePeerResponse
-	94,  // 123: peerdb_route.FlowService.ValidateCDCMirror:output_type -> peerdb_route.ValidateCDCMirrorResponse
-	35,  // 124: peerdb_route.FlowService.CreatePeer:output_type -> peerdb_route.CreatePeerResponse
-	33,  // 125: peerdb_route.FlowService.DropPeer:output_type -> peerdb_route.DropPeerResponse
-	8,   // 126: peerdb_route.FlowService.CreateCDCFlow:output_type -> peerdb_route.CreateCDCFlowResponse
-	10,  // 127: peerdb_route.FlowService.CreateQRepFlow:output_type -> peerdb_route.CreateQRepFlowResponse
-	15,  // 128: peerdb_route.FlowService.GetAlertConfigs:output_type -> peerdb_route.GetAlertConfigsResponse
-	16,  // 129: peerdb_route.FlowService.PostAlertConfig:output_type -> peerdb_route.PostAlertConfigResponse
-	17,  // 130: peerdb_route.FlowService.DeleteAlertConfig:output_type -> peerdb_route.DeleteAlertConfigResponse
-	20,  // 131: peerdb_route.FlowService.GetDynamicSettings:output_type -> peerdb_route.GetDynamicSettingsResponse
-	22,  // 132: peerdb_route.FlowService.PostDynamicSetting:output_type -> peerdb_route.PostDynamicSettingResponse
-	25,  // 133: peerdb_route.FlowService.GetScripts:output_type -> peerdb_route.GetScriptsResponse
-	27,  // 134: peerdb_route.FlowService.PostScript:output_type -> peerdb_route.PostScriptResponse
-	29,  // 135: peerdb_route.FlowService.DeleteScript:output_type -> peerdb_route.DeleteScriptResponse
-	43,  // 136: peerdb_route.FlowService.CDCTableTotalCounts:output_type -> peerdb_route.CDCTableTotalCountsResponse
-	46,  // 137: peerdb_route.FlowService.GetQueryCDCReplicationState:output_type -> peerdb_route.GetQueryCDCReplicationStateResponse
-	52,  // 138: peerdb_route.FlowService.GetSchemas:output_type -> peerdb_route.PeerSchemasResponse
-	53,  // 139: peerdb_route.FlowService.GetPublications:output_type -> peerdb_route.PeerPublicationsResponse
-	55,  // 140: peerdb_route.FlowService.GetTablesInSchema:output_type -> peerdb_route.SchemaTablesResponse
-	57,  // 141: peerdb_route.FlowService.GetAllTables:output_type -> peerdb_route.AllTablesResponse
-	60,  // 142: peerdb_route.FlowService.GetColumns:output_type -> peerdb_route.TableColumnsResponse
-	63,  // 143: peerdb_route.FlowService.GetColumnsTypeConversion:output_type -> peerdb_route.ColumnsTypeConversionResponse
-	76,  // 144: peerdb_route.FlowService.GetSlotInfo:output_type -> peerdb_route.PeerSlotResponse
-	74,  // 145: peerdb_route.FlowService.GetSlotLagHistory:output_type -> peerdb_route.GetSlotLagHistoryResponse
-	77,  // 146: peerdb_route.FlowService.GetStatInfo:output_type -> peerdb_route.PeerStatResponse
-	93,  // 147: peerdb_route.FlowService.ListMirrorLogs:output_type -> peerdb_route.ListMirrorLogsResponse
-	97,  // 148: peerdb_route.FlowService.ListMirrors:output_type -> peerdb_route.ListMirrorsResponse
-	99,  // 149: peerdb_route.FlowService.ListMirrorNames:output_type -> peerdb_route.ListMirrorNamesResponse
-	101, // 150: peerdb_route.FlowService.FlowStateChange:output_type -> peerdb_route.FlowStateChangeResponse
-	81,  // 151: peerdb_route.FlowService.MirrorStatus:output_type -> peerdb_route.MirrorStatusResponse
-	85,  // 152: peerdb_route.FlowService.GetCDCBatches:output_type -> peerdb_route.GetCDCBatchesResponse
-	85,  // 153: peerdb_route.FlowService.CDCBatches:output_type -> peerdb_route.GetCDCBatchesResponse
-	88,  // 154: peerdb_route.FlowService.CDCGraph:output_type -> peerdb_route.GraphResponse
-	90,  // 155: peerdb_route.FlowService.CDCLagGraph:output_type -> peerdb_route.LagGraphResponse
-	83,  // 156: peerdb_route.FlowService.InitialLoadSummary:output_type -> peerdb_route.InitialLoadSummaryResponse
-	66,  // 157: peerdb_route.FlowService.GetPeerInfo:output_type -> peerdb_route.PeerInfoResponse
-	67,  // 158: peerdb_route.FlowService.GetPeerType:output_type -> peerdb_route.PeerTypeResponse
-	70,  // 159: peerdb_route.FlowService.ListPeers:output_type -> peerdb_route.ListPeersResponse
-	103, // 160: peerdb_route.FlowService.GetVersion:output_type -> peerdb_route.PeerDBVersionResponse
-	106, // 161: peerdb_route.FlowService.GetInstanceInfo:output_type -> peerdb_route.InstanceInfoResponse
-	108, // 162: peerdb_route.FlowService.Maintenance:output_type -> peerdb_route.MaintenanceResponse
-	111, // 163: peerdb_route.FlowService.GetMaintenanceStatus:output_type -> peerdb_route.MaintenanceStatusResponse
-	113, // 164: peerdb_route.FlowService.SkipSnapshotWaitFlows:output_type -> peerdb_route.SkipSnapshotWaitFlowsResponse
-	116, // 165: peerdb_route.FlowService.CreateOrReplaceFlowTags:output_type -> peerdb_route.CreateOrReplaceFlowTagsResponse
-	118, // 166: peerdb_route.FlowService.GetFlowTags:output_type -> peerdb_route.GetFlowTagsResponse
-	48,  // 167: peerdb_route.FlowService.TotalRowsSyncedByMirror:output_type -> peerdb_route.TotalRowsSyncedByMirrorResponse
-	120, // 168: peerdb_route.FlowService.CancelTableAddition:output_type -> peerdb_route.CancelTableAdditionOutput
-	122, // 169: peerdb_route.FlowService.CancelTableResync:output_type -> peerdb_route.CancelTableResyncResponse
-	124, // 170: peerdb_route.FlowService.ResetMirrorSequences:output_type -> peerdb_route.ResetMirrorSequencesResponse
-	51,  // 171: peerdb_route.FlowService.GetMirrorRowCounts:output_type -> peerdb_route.RowCountResponse
-	122, // [122:172] is the sub-list for method output_type
-	72,  // [72:122] is the sub-list for method input_type
-	72,  // [72:72] is the sub-list for extension type_name
-	72,  // [72:72] is the sub-list for extension extendee
-	0,   // [0:72] is the sub-list for field type_name
+	134, // 30: peerdb_route.PostgresDDLCaptureCheckRequest.peer:type_name -> peerdb_peers.Peer
+	134, // 31: peerdb_route.PeerInfoResponse.peer:type_name -> peerdb_peers.Peer
+	136, // 32: peerdb_route.PeerListItem.type:type_name -> peerdb_peers.DBType
+	72,  // 33: peerdb_route.ListPeersResponse.items:type_name -> peerdb_route.PeerListItem
+	72,  // 34: peerdb_route.ListPeersResponse.source_items:type_name -> peerdb_route.PeerListItem
+	72,  // 35: peerdb_route.ListPeersResponse.destination_items:type_name -> peerdb_route.PeerListItem
+	76,  // 36: peerdb_route.GetSlotLagHistoryResponse.data:type_name -> peerdb_route.SlotLagPoint
+	75,  // 37: peerdb_route.PeerSlotResponse.slot_data:type_name -> peerdb_route.SlotInfo
+	79,  // 38: peerdb_route.PeerStatResponse.stat_data:type_name -> peerdb_route.StatInfo
+	135, // 39: peerdb_route.CloneTableSummary.start_time:type_name -> google.protobuf.Timestamp
+	82,  // 40: peerdb_route.SnapshotStatus.clones:type_name -> peerdb_route.CloneTableSummary
+	129, // 41: peerdb_route.CDCMirrorStatus.config:type_name -> peerdb_flow.FlowConnectionConfigs
+	83,  // 42: peerdb_route.CDCMirrorStatus.snapshot_status:type_name -> peerdb_route.SnapshotStatus
+	39,  // 43: peerdb_route.CDCMirrorStatus.cdc_batches:type_name -> peerdb_route.CDCBatch
+	136, // 44: peerdb_route.CDCMirrorStatus.source_type:type_name -> peerdb_peers.DBType
+	136, // 45: peerdb_route.CDCMirrorStatus.destination_type:type_name -> peerdb_peers.DBType
+	38,  // 46: peerdb_route.MirrorStatusResponse.qrep_status:type_name -> peerdb_route.QRepMirrorStatus
+	84,  // 47: peerdb_route.MirrorStatusResponse.cdc_status:type_name -> peerdb_route.CDCMirrorStatus
+	137, // 48: peerdb_route.MirrorStatusResponse.current_flow_state:type_name -> peerdb_flow.FlowStatus
+	135, // 49: peerdb_route.MirrorStatusResponse.created_at:type_name -> google.protobuf.Timestamp
+	82,  // 50: peerdb_route.InitialLoadSummaryResponse.tableSummaries:type_name -> peerdb_route.CloneTableSummary
+	39,  // 51: peerdb_route.GetCDCBatchesResponse.cdc_batches:type_name -> peerdb_route.CDCBatch
+	3,   // 52: peerdb_route.GraphRequest.aggregate_type:type_name -> peerdb_route.TimeAggregateType
+	2,   // 53: peerdb_route.GraphRequest.mode:type_name -> peerdb_route.GraphMode
+	91,  // 54: peerdb_route.GraphResponse.data:type_name -> peerdb_route.GraphResponseItem
+	93,  // 55: peerdb_route.LagGraphResponse.data:type_name -> peerdb_route.LagGraphResponseItem
+	95,  // 56: peerdb_route.ListMirrorLogsResponse.errors:type_name -> peerdb_route.MirrorLog
+	136, // 57: peerdb_route.ListMirrorsItem.source_type:type_name -> peerdb_peers.DBType
+	136, // 58: peerdb_route.ListMirrorsItem.destination_type:type_name -> peerdb_peers.DBType
+	137, // 59: peerdb_route.ListMirrorsItem.status:type_name -> peerdb_flow.FlowStatus
+	99,  // 60: peerdb_route.ListMirrorsResponse.mirrors:type_name -> peerdb_route.ListMirrorsItem
+	137, // 61: peerdb_route.FlowStateChangeRequest.requested_flow_state:type_name -> peerdb_flow.FlowStatus
+	138, // 62: peerdb_route.FlowStateChangeRequest.flow_config_update:type_name -> peerdb_flow.FlowConfigUpdate
+	4,   // 63: peerdb_route.InstanceInfoResponse.status:type_name -> peerdb_route.InstanceStatus
+	5,   // 64: peerdb_route.MaintenanceRequest.status:type_name -> peerdb_route.MaintenanceStatus
+	139, // 65: peerdb_route.MaintenanceActivityDetails.activity_duration:type_name -> google.protobuf.Duration
+	135, // 66: peerdb_route.MaintenanceActivityDetails.last_heartbeat:type_name -> google.protobuf.Timestamp
+	6,   // 67: peerdb_route.MaintenanceStatusResponse.phase:type_name -> peerdb_route.MaintenancePhase
+	114, // 68: peerdb_route.MaintenanceStatusResponse.pending_activities:type_name -> peerdb_route.MaintenanceActivityDetails
+	118, // 69: peerdb_route.CreateOrReplaceFlowTagsRequest.tags:type_name -> peerdb_route.FlowTag
+	118, // 70: peerdb_route.GetFlowTagsResponse.tags:type_name -> peerdb_route.FlowTag
+	140, // 71: peerdb_route.CancelTableAdditionInput.currently_replicating_tables:type_name -> peerdb_flow.TableMapping
+	140, // 72: peerdb_route.CancelTableAdditionOutput.tables_after_cancellation:type_name -> peerdb_flow.TableMapping
+	30,  // 73: peerdb_route.FlowService.ValidatePeer:input_type -> peerdb_route.ValidatePeerRequest
+	7,   // 74: peerdb_route.FlowService.ValidateCDCMirror:input_type -> peerdb_route.CreateCDCFlowRequest
+	31,  // 75: peerdb_route.FlowService.CreatePeer:input_type -> peerdb_route.CreatePeerRequest
+	32,  // 76: peerdb_route.FlowService.DropPeer:input_type -> peerdb_route.DropPeerRequest
+	7,   // 77: peerdb_route.FlowService.CreateCDCFlow:input_type -> peerdb_route.CreateCDCFlowRequest
+	9,   // 78: peerdb_route.FlowService.CreateQRepFlow:input_type -> peerdb_route.CreateQRepFlowRequest
+	12,  // 79: peerdb_route.FlowService.GetAlertConfigs:input_type -> peerdb_route.GetAlertConfigsRequest
+	13,  // 80: peerdb_route.FlowService.PostAlertConfig:input_type -> peerdb_route.PostAlertConfigRequest
+	14,  // 81: peerdb_route.FlowService.DeleteAlertConfig:input_type -> peerdb_route.DeleteAlertConfigRequest
+	19,  // 82: peerdb_route.FlowService.GetDynamicSettings:input_type -> peerdb_route.GetDynamicSettingsRequest
+	21,  // 83: peerdb_route.FlowService.PostDynamicSetting:input_type -> peerdb_route.PostDynamicSettingRequest
+	24,  // 84: peerdb_route.FlowService.GetScripts:input_type -> peerdb_route.GetScriptsRequest
+	26,  // 85: peerdb_route.FlowService.PostScript:input_type -> peerdb_route.PostScriptRequest
+	28,  // 86: peerdb_route.FlowService.DeleteScript:input_type -> peerdb_route.DeleteScriptRequest
+	42,  // 87: peerdb_route.FlowService.CDCTableTotalCounts:input_type -> peerdb_route.CDCTableTotalCountsRequest
+	45,  // 88: peerdb_route.FlowService.GetQueryCDCReplicationState:input_type -> peerdb_route.GetQueryCDCReplicationStateRequest
+	64,  // 89: peerdb_route.FlowService.GetSchemas:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
+	64,  // 90: peerdb_route.FlowService.GetPublications:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
+	65,  // 91: peerdb_route.FlowService.GetPostgresDDLCaptureScript:input_type -> peerdb_route.PostgresDDLCaptureScriptRequest
+	67,  // 92: peerdb_route.FlowService.CheckPostgresDDLCapture:input_type -> peerdb_route.PostgresDDLCaptureCheckRequest
+	54,  // 93: peerdb_route.FlowService.GetTablesInSchema:input_type -> peerdb_route.SchemaTablesRequest
+	64,  // 94: peerdb_route.FlowService.GetAllTables:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
+	58,  // 95: peerdb_route.FlowService.GetColumns:input_type -> peerdb_route.TableColumnsRequest
+	61,  // 96: peerdb_route.FlowService.GetColumnsTypeConversion:input_type -> peerdb_route.ColumnsTypeConversionRequest
+	64,  // 97: peerdb_route.FlowService.GetSlotInfo:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
+	77,  // 98: peerdb_route.FlowService.GetSlotLagHistory:input_type -> peerdb_route.GetSlotLagHistoryRequest
+	64,  // 99: peerdb_route.FlowService.GetStatInfo:input_type -> peerdb_route.PostgresPeerActivityInfoRequest
+	96,  // 100: peerdb_route.FlowService.ListMirrorLogs:input_type -> peerdb_route.ListMirrorLogsRequest
+	100, // 101: peerdb_route.FlowService.ListMirrors:input_type -> peerdb_route.ListMirrorsRequest
+	102, // 102: peerdb_route.FlowService.ListMirrorNames:input_type -> peerdb_route.ListMirrorNamesRequest
+	104, // 103: peerdb_route.FlowService.FlowStateChange:input_type -> peerdb_route.FlowStateChangeRequest
+	36,  // 104: peerdb_route.FlowService.MirrorStatus:input_type -> peerdb_route.MirrorStatusRequest
+	88,  // 105: peerdb_route.FlowService.GetCDCBatches:input_type -> peerdb_route.GetCDCBatchesRequest
+	88,  // 106: peerdb_route.FlowService.CDCBatches:input_type -> peerdb_route.GetCDCBatchesRequest
+	90,  // 107: peerdb_route.FlowService.CDCGraph:input_type -> peerdb_route.GraphRequest
+	90,  // 108: peerdb_route.FlowService.CDCLagGraph:input_type -> peerdb_route.GraphRequest
+	86,  // 109: peerdb_route.FlowService.InitialLoadSummary:input_type -> peerdb_route.InitialLoadSummaryRequest
+	69,  // 110: peerdb_route.FlowService.GetPeerInfo:input_type -> peerdb_route.PeerInfoRequest
+	69,  // 111: peerdb_route.FlowService.GetPeerType:input_type -> peerdb_route.PeerInfoRequest
+	73,  // 112: peerdb_route.FlowService.ListPeers:input_type -> peerdb_route.ListPeersRequest
+	106, // 113: peerdb_route.FlowService.GetVersion:input_type -> peerdb_route.PeerDBVersionRequest
+	109, // 114: peerdb_route.FlowService.GetInstanceInfo:input_type -> peerdb_route.InstanceInfoRequest
+	111, // 115: peerdb_route.FlowService.Maintenance:input_type -> peerdb_route.MaintenanceRequest
+	113, // 116: peerdb_route.FlowService.GetMaintenanceStatus:input_type -> peerdb_route.MaintenanceStatusRequest
+	116, // 117: peerdb_route.FlowService.SkipSnapshotWaitFlows:input_type -> peerdb_route.SkipSnapshotWaitFlowsRequest
+	119, // 118: peerdb_route.FlowService.CreateOrReplaceFlowTags:input_type -> peerdb_route.CreateOrReplaceFlowTagsRequest
+	121, // 119: peerdb_route.FlowService.GetFlowTags:input_type -> peerdb_route.GetFlowTagsRequest
+	47,  // 120: peerdb_route.FlowService.TotalRowsSyncedByMirror:input_type -> peerdb_route.TotalRowsSyncedByMirrorRequest
+	123, // 121: peerdb_route.FlowService.CancelTableAddition:input_type -> peerdb_route.CancelTableAdditionInput
+	125, // 122: peerdb_route.FlowService.CancelTableResync:input_type -> peerdb_route.CancelTableResyncRequest
+	127, // 123: peerdb_route.FlowService.ResetMirrorSequences:input_type -> peerdb_route.ResetMirrorSequencesRequest
+	49,  // 124: peerdb_route.FlowService.GetMirrorRowCounts:input_type -> peerdb_route.RowCountRequest
+	34,  // 125: peerdb_route.FlowService.ValidatePeer:output_type -> peerdb_route.ValidatePeerResponse
+	98,  // 126: peerdb_route.FlowService.ValidateCDCMirror:output_type -> peerdb_route.ValidateCDCMirrorResponse
+	35,  // 127: peerdb_route.FlowService.CreatePeer:output_type -> peerdb_route.CreatePeerResponse
+	33,  // 128: peerdb_route.FlowService.DropPeer:output_type -> peerdb_route.DropPeerResponse
+	8,   // 129: peerdb_route.FlowService.CreateCDCFlow:output_type -> peerdb_route.CreateCDCFlowResponse
+	10,  // 130: peerdb_route.FlowService.CreateQRepFlow:output_type -> peerdb_route.CreateQRepFlowResponse
+	15,  // 131: peerdb_route.FlowService.GetAlertConfigs:output_type -> peerdb_route.GetAlertConfigsResponse
+	16,  // 132: peerdb_route.FlowService.PostAlertConfig:output_type -> peerdb_route.PostAlertConfigResponse
+	17,  // 133: peerdb_route.FlowService.DeleteAlertConfig:output_type -> peerdb_route.DeleteAlertConfigResponse
+	20,  // 134: peerdb_route.FlowService.GetDynamicSettings:output_type -> peerdb_route.GetDynamicSettingsResponse
+	22,  // 135: peerdb_route.FlowService.PostDynamicSetting:output_type -> peerdb_route.PostDynamicSettingResponse
+	25,  // 136: peerdb_route.FlowService.GetScripts:output_type -> peerdb_route.GetScriptsResponse
+	27,  // 137: peerdb_route.FlowService.PostScript:output_type -> peerdb_route.PostScriptResponse
+	29,  // 138: peerdb_route.FlowService.DeleteScript:output_type -> peerdb_route.DeleteScriptResponse
+	43,  // 139: peerdb_route.FlowService.CDCTableTotalCounts:output_type -> peerdb_route.CDCTableTotalCountsResponse
+	46,  // 140: peerdb_route.FlowService.GetQueryCDCReplicationState:output_type -> peerdb_route.GetQueryCDCReplicationStateResponse
+	52,  // 141: peerdb_route.FlowService.GetSchemas:output_type -> peerdb_route.PeerSchemasResponse
+	53,  // 142: peerdb_route.FlowService.GetPublications:output_type -> peerdb_route.PeerPublicationsResponse
+	66,  // 143: peerdb_route.FlowService.GetPostgresDDLCaptureScript:output_type -> peerdb_route.PostgresDDLCaptureScriptResponse
+	68,  // 144: peerdb_route.FlowService.CheckPostgresDDLCapture:output_type -> peerdb_route.PostgresDDLCaptureCheckResponse
+	55,  // 145: peerdb_route.FlowService.GetTablesInSchema:output_type -> peerdb_route.SchemaTablesResponse
+	57,  // 146: peerdb_route.FlowService.GetAllTables:output_type -> peerdb_route.AllTablesResponse
+	60,  // 147: peerdb_route.FlowService.GetColumns:output_type -> peerdb_route.TableColumnsResponse
+	63,  // 148: peerdb_route.FlowService.GetColumnsTypeConversion:output_type -> peerdb_route.ColumnsTypeConversionResponse
+	80,  // 149: peerdb_route.FlowService.GetSlotInfo:output_type -> peerdb_route.PeerSlotResponse
+	78,  // 150: peerdb_route.FlowService.GetSlotLagHistory:output_type -> peerdb_route.GetSlotLagHistoryResponse
+	81,  // 151: peerdb_route.FlowService.GetStatInfo:output_type -> peerdb_route.PeerStatResponse
+	97,  // 152: peerdb_route.FlowService.ListMirrorLogs:output_type -> peerdb_route.ListMirrorLogsResponse
+	101, // 153: peerdb_route.FlowService.ListMirrors:output_type -> peerdb_route.ListMirrorsResponse
+	103, // 154: peerdb_route.FlowService.ListMirrorNames:output_type -> peerdb_route.ListMirrorNamesResponse
+	105, // 155: peerdb_route.FlowService.FlowStateChange:output_type -> peerdb_route.FlowStateChangeResponse
+	85,  // 156: peerdb_route.FlowService.MirrorStatus:output_type -> peerdb_route.MirrorStatusResponse
+	89,  // 157: peerdb_route.FlowService.GetCDCBatches:output_type -> peerdb_route.GetCDCBatchesResponse
+	89,  // 158: peerdb_route.FlowService.CDCBatches:output_type -> peerdb_route.GetCDCBatchesResponse
+	92,  // 159: peerdb_route.FlowService.CDCGraph:output_type -> peerdb_route.GraphResponse
+	94,  // 160: peerdb_route.FlowService.CDCLagGraph:output_type -> peerdb_route.LagGraphResponse
+	87,  // 161: peerdb_route.FlowService.InitialLoadSummary:output_type -> peerdb_route.InitialLoadSummaryResponse
+	70,  // 162: peerdb_route.FlowService.GetPeerInfo:output_type -> peerdb_route.PeerInfoResponse
+	71,  // 163: peerdb_route.FlowService.GetPeerType:output_type -> peerdb_route.PeerTypeResponse
+	74,  // 164: peerdb_route.FlowService.ListPeers:output_type -> peerdb_route.ListPeersResponse
+	107, // 165: peerdb_route.FlowService.GetVersion:output_type -> peerdb_route.PeerDBVersionResponse
+	110, // 166: peerdb_route.FlowService.GetInstanceInfo:output_type -> peerdb_route.InstanceInfoResponse
+	112, // 167: peerdb_route.FlowService.Maintenance:output_type -> peerdb_route.MaintenanceResponse
+	115, // 168: peerdb_route.FlowService.GetMaintenanceStatus:output_type -> peerdb_route.MaintenanceStatusResponse
+	117, // 169: peerdb_route.FlowService.SkipSnapshotWaitFlows:output_type -> peerdb_route.SkipSnapshotWaitFlowsResponse
+	120, // 170: peerdb_route.FlowService.CreateOrReplaceFlowTags:output_type -> peerdb_route.CreateOrReplaceFlowTagsResponse
+	122, // 171: peerdb_route.FlowService.GetFlowTags:output_type -> peerdb_route.GetFlowTagsResponse
+	48,  // 172: peerdb_route.FlowService.TotalRowsSyncedByMirror:output_type -> peerdb_route.TotalRowsSyncedByMirrorResponse
+	124, // 173: peerdb_route.FlowService.CancelTableAddition:output_type -> peerdb_route.CancelTableAdditionOutput
+	126, // 174: peerdb_route.FlowService.CancelTableResync:output_type -> peerdb_route.CancelTableResyncResponse
+	128, // 175: peerdb_route.FlowService.ResetMirrorSequences:output_type -> peerdb_route.ResetMirrorSequencesResponse
+	51,  // 176: peerdb_route.FlowService.GetMirrorRowCounts:output_type -> peerdb_route.RowCountResponse
+	125, // [125:177] is the sub-list for method output_type
+	73,  // [73:125] is the sub-list for method input_type
+	73,  // [73:73] is the sub-list for extension type_name
+	73,  // [73:73] is the sub-list for extension extendee
+	0,   // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_route_proto_init() }
@@ -7871,21 +8135,22 @@ func file_route_proto_init() {
 	file_flow_proto_init()
 	file_route_proto_msgTypes[11].OneofWrappers = []any{}
 	file_route_proto_msgTypes[14].OneofWrappers = []any{}
-	file_route_proto_msgTypes[64].OneofWrappers = []any{}
-	file_route_proto_msgTypes[74].OneofWrappers = []any{
+	file_route_proto_msgTypes[59].OneofWrappers = []any{}
+	file_route_proto_msgTypes[68].OneofWrappers = []any{}
+	file_route_proto_msgTypes[78].OneofWrappers = []any{
 		(*MirrorStatusResponse_QrepStatus)(nil),
 		(*MirrorStatusResponse_CdcStatus)(nil),
 	}
-	file_route_proto_msgTypes[82].OneofWrappers = []any{}
-	file_route_proto_msgTypes[93].OneofWrappers = []any{}
-	file_route_proto_msgTypes[96].OneofWrappers = []any{}
+	file_route_proto_msgTypes[86].OneofWrappers = []any{}
+	file_route_proto_msgTypes[97].OneofWrappers = []any{}
+	file_route_proto_msgTypes[100].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_route_proto_rawDesc), len(file_route_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   118,
+			NumMessages:   122,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
