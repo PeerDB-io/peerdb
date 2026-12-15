@@ -191,8 +191,7 @@ func (d *tableDiff) diffColumns() {
 	all := maps.Clone(preBy)
 	maps.Copy(all, postBy)
 
-	type rename struct{ from, to string }
-	var renames []rename
+	var renames []columnRename
 	var dropped []*Column
 	var altered [][2]*Column
 	// comments are local to each relation, so inherited columns and those of typed tables have
@@ -243,7 +242,7 @@ func (d *tableDiff) diffColumns() {
 				continue
 			}
 			if a.Name != b.Name {
-				renames = append(renames, rename{a.Name, b.Name})
+				renames = append(renames, columnRename{a.Name, b.Name})
 			}
 			altered = append(altered, [2]*Column{a, b})
 			commented = append(commented, [2]*Column{a, b})
@@ -252,10 +251,7 @@ func (d *tableDiff) diffColumns() {
 	d.renamedColumns = len(renames) > 0
 
 	// A rename or an added column can take the name of a column that is dropped in the same
-	// statement, and renames can swap names: drop those columns first, and rename through
-	// temporary names when a target name is still in use. Each rename runs only while its old
-	// name exists and its new name does not. A swap cannot be told apart from its result by
-	// names alone, so it is the one rename that is not idempotent.
+	// statement: drop those columns first.
 	newNames := make(map[string]bool)
 	for _, r := range renames {
 		newNames[r.to] = true
@@ -270,22 +266,8 @@ func (d *tableDiff) diffColumns() {
 			d.alter(phaseDropColumn, "DROP COLUMN IF EXISTS "+qi(c.Name))
 		}
 	}
-	inUse := make(map[string]bool, len(renames))
-	for _, r := range renames {
-		inUse[r.from] = true
-	}
-	renameColumn := func(from, to string) {
-		d.alterGuarded(phaseRename, d.colRef(from), d.colRef(to), "RENAME COLUMN "+qi(from)+" TO "+qi(to))
-	}
-	if slices.ContainsFunc(renames, func(r rename) bool { return inUse[r.to] }) {
-		for i := range renames {
-			tmp := "_peerdb_ddl_rename_" + strconv.Itoa(i)
-			renameColumn(renames[i].from, tmp)
-			renames[i].from = tmp
-		}
-	}
-	for _, r := range renames {
-		renameColumn(r.from, r.to)
+	for _, r := range renameSteps(renames) {
+		d.alterGuarded(phaseRename, d.colRef(r.from), d.colRef(r.to), "RENAME COLUMN "+qi(r.from)+" TO "+qi(r.to))
 	}
 
 	for _, ab := range altered {
@@ -306,6 +288,30 @@ func (d *tableDiff) diffColumns() {
 			d.commentColumn(c.Name, c.Comment)
 		}
 	}
+}
+
+type columnRename struct{ from, to string }
+
+// renameSteps orders the column renames of one statement. Renames can swap names: when a target
+// name is still in use, every rename goes through a temporary name. Each step runs only while its
+// old name exists and its new name does not. A swap cannot be told apart from its result by names
+// alone, so it is the one rename that is not idempotent.
+func renameSteps(renames []columnRename) []columnRename {
+	inUse := make(map[string]bool, len(renames))
+	for _, r := range renames {
+		inUse[r.from] = true
+	}
+	if !slices.ContainsFunc(renames, func(r columnRename) bool { return inUse[r.to] }) {
+		return renames
+	}
+	steps := make([]columnRename, 0, 2*len(renames))
+	for i, r := range renames {
+		steps = append(steps, columnRename{r.from, "_peerdb_ddl_rename_" + strconv.Itoa(i)})
+	}
+	for i, r := range renames {
+		steps = append(steps, columnRename{"_peerdb_ddl_rename_" + strconv.Itoa(i), r.to})
+	}
+	return steps
 }
 
 func (d *tableDiff) commentColumn(name string, comment *string) {

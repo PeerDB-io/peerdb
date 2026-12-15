@@ -595,3 +595,31 @@ func TestReplayRevokeCascade(t *testing.T) {
 	require.Equal(t, []string{owner + "=arwdDxtm/" + owner}, acl(r.dst))
 	require.Equal(t, acl(r.src), acl(r.dst))
 }
+
+// A column renamed in a view that another view reads is renamed in place on the destination:
+// recreating the view would fail on the view that depends on it.
+func TestReplayViewColumnRename(t *testing.T) {
+	r, _ := newReplica(t)
+	r.setup(t, `CREATE SCHEMA "App"; CREATE TABLE "App"."T" (id int, b int)`)
+	r.start(t, `App.T`)
+	r.replay(t, `CREATE VIEW "App"."Base" AS SELECT id, b FROM "App"."T"`)
+	r.replay(t, `CREATE VIEW "App"."Dependent" AS SELECT id FROM "App"."Base"`)
+	r.replay(t, `CREATE MATERIALIZED VIEW "App"."Counts" AS SELECT count(*) AS n FROM "App"."Base"`)
+	r.replay(t, `CREATE VIEW "App"."CountsView" AS SELECT n FROM "App"."Counts"`)
+	plans := r.replay(t, `ALTER VIEW "App"."Base" RENAME COLUMN id TO "Renamed"`)
+	require.Len(t, plans, 1)
+	require.Equal(t, `ALTER VIEW "App"."Base" RENAME COLUMN "id" TO "Renamed"`, plans[0].Statements[0].SQL)
+	plans = r.replay(t, `ALTER MATERIALIZED VIEW "App"."Counts" RENAME COLUMN n TO "Total"`)
+	require.Len(t, plans, 1)
+	require.Equal(t, []string{`ALTER MATERIALIZED VIEW "App"."Counts" RENAME COLUMN "n" TO "Total"`}, sqls(plans[0]))
+
+	def := func(conn *pgx.Conn, view string) string {
+		var d string
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT pg_get_viewdef($1::regclass)`, view).Scan(&d))
+		return d
+	}
+	for _, view := range []string{`"App"."Base"`, `"App"."Dependent"`, `"App"."Counts"`, `"App"."CountsView"`} {
+		require.Equal(t, def(r.src, view), def(r.dst, view), view)
+	}
+	require.Equal(t, " SELECT \"Renamed\" AS id\n   FROM \"App\".\"Base\";", def(r.dst, `"App"."Dependent"`))
+}

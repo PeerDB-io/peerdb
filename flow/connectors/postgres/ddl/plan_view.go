@@ -59,6 +59,25 @@ func (p *planner) planView(tc *TableChange) {
 		}
 	}
 
+	// a column rename keeps its attnum; recreating the view to rename it would fail on the views
+	// that depend on it
+	var renames []columnRename
+	if pre != nil {
+		postBy := columnsByAttnum(post.Columns)
+		for i := range pre.Columns {
+			if b, ok := postBy[pre.Columns[i].Attnum]; ok && b.Name != pre.Columns[i].Name {
+				renames = append(renames, columnRename{pre.Columns[i].Name, b.Name})
+			}
+		}
+	}
+	for _, r := range renameSteps(renames) {
+		emit(Statement{
+			SQL:           fmt.Sprintf("ALTER %s %s RENAME COLUMN %s TO %s", kw, post.QName, qi(r.from), qi(r.to)),
+			OnlyIfExists:  subRef(KindColumn, post.QName, r.from),
+			OnlyIfMissing: subRef(KindColumn, post.QName, r.to),
+		})
+	}
+
 	if post.ViewDef == nil {
 		return
 	}
@@ -68,6 +87,11 @@ func (p *planner) planView(tc *TableChange) {
 		with = " WITH (" + opts + ")"
 	}
 	defChanged := pre == nil || !eqPtr(pre.ViewDef, post.ViewDef) || !slices.Equal(pre.Reloptions, post.Reloptions)
+	// only RENAME COLUMN renames a view's columns, and it changes the definition text only by
+	// the new names: a materialized view keeps its data
+	if post.Relkind == "m" && len(renames) > 0 && slices.Equal(pre.Reloptions, post.Reloptions) {
+		defChanged = false
+	}
 	if defChanged {
 		switch {
 		case post.Relkind == "m" && pre == nil:
@@ -90,14 +114,14 @@ func (p *planner) planView(tc *TableChange) {
 	}
 }
 
-// viewColumnsIncompatible reports whether CREATE OR REPLACE VIEW cannot turn pre into post: it
-// can only add columns at the end.
+// viewColumnsIncompatible reports whether CREATE OR REPLACE VIEW cannot turn pre, with its
+// columns renamed, into post: it can only add columns at the end.
 func viewColumnsIncompatible(pre, post *TableState) bool {
 	postBy := columnsByAttnum(post.Columns)
 	for i := range pre.Columns {
 		a := &pre.Columns[i]
 		b, ok := postBy[a.Attnum]
-		if !ok || a.Name != b.Name || a.Type != b.Type {
+		if !ok || a.Type != b.Type {
 			return true
 		}
 	}
