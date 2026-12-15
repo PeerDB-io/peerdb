@@ -241,6 +241,13 @@ lose DDL.
   matches inserts: the primary key if there is one, else the previous key.
 - **Commit points.** `ALTER TYPE ... ADD VALUE` is hoisted into a commit point, because the value
   cannot be used in the transaction that added it. `peerdb_ddl_progress` lets a retry resume there.
+- **Trigger modes.** Under `session_replication_role = replica`, `ENABLE REPLICA` and
+  `ENABLE ALWAYS` triggers fire, and the stream already has what the source's trigger did, so
+  firing it again would do it twice. Replicated DDL gives an `ENABLE ALWAYS` trigger `ENABLE` on
+  the destination, which still fires for the destination's own writes as on the source, and an
+  `ENABLE REPLICA` trigger `DISABLE`, as the source does not fire it for its own writes either.
+  Each such statement logs a notice. Triggers the schema dump created keep the source's mode: an
+  operator sets them the same way before the mirror starts.
 - **Drift check.** Before DDL on a table is applied, normalize checks that the destination has the
   columns the source had before it.
 

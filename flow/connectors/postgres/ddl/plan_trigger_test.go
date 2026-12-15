@@ -14,6 +14,9 @@ func TestPlanTriggers(t *testing.T) {
 		{OID: 3, Name: "t_drop", Def: "CREATE TRIGGER t_drop BEFORE INSERT ON app.t1 FOR EACH ROW EXECUTE FUNCTION f()", Enabled: "O"},
 		{OID: 4, Name: "t_toggle", Def: "CREATE TRIGGER t_toggle BEFORE INSERT ON app.t1 FOR EACH ROW EXECUTE FUNCTION f()", Enabled: "O"},
 		{OID: 7, Name: "t_same", Def: trigDef("t_same", "BEFORE UPDATE OF a", "app.t1"), Enabled: "O"},
+		{OID: 10, Name: "t_off", Def: trigDef("t_off", "BEFORE INSERT", "app.t1"), Enabled: "A"},
+		{OID: 11, Name: "t_on", Def: trigDef("t_on", "BEFORE INSERT", "app.t1"), Enabled: "R"},
+		{OID: 12, Name: "t_origin", Def: trigDef("t_origin", "BEFORE INSERT", "app.t1"), Enabled: "A"},
 	}
 	post := table(col(1, "a", "int"))
 	post.QName = "app.t1_renamed" // the table itself was renamed earlier: definitions name it differently
@@ -25,17 +28,32 @@ func TestPlanTriggers(t *testing.T) {
 		{OID: 4, Name: "t_toggle", Def: trigDef("t_toggle", "BEFORE INSERT", "app.t1_renamed"), Enabled: "A"},
 		{OID: 5, Name: "t_new", Def: trigDef("t_new", "AFTER UPDATE OF a", "app.t1_renamed"), Enabled: "R"},
 		{OID: 6, Name: "t_inherited", Def: "CREATE TRIGGER x ON app.t1_renamed", InheritedFrom: ptr(OID(60)), Enabled: "O"},
+		{OID: 10, Name: "t_off", Def: trigDef("t_off", "BEFORE INSERT", "app.t1_renamed"), Enabled: "D"},
+		{OID: 11, Name: "t_on", Def: trigDef("t_on", "BEFORE INSERT", "app.t1_renamed"), Enabled: "O"},
+		{OID: 12, Name: "t_origin", Def: trigDef("t_origin", "BEFORE INSERT", "app.t1_renamed"), Enabled: "O"},
 	}
 	plan := planDiff(t, pre, post)
+	// normalize runs as a replica, where REPLICA and ALWAYS triggers fire: on the destination, they
+	// are DISABLE and ENABLE, so the rows replicated to it do not fire them again
 	require.Equal(t, []string{
 		`DROP TRIGGER IF EXISTS "t_change" ON "dst"."T1"`,
 		`DROP TRIGGER IF EXISTS "t_drop" ON "dst"."T1"`,
 		`CREATE TRIGGER t_change AFTER INSERT ON "dst"."T1" FOR EACH ROW EXECUTE FUNCTION f()`,
 		`CREATE TRIGGER t_new AFTER UPDATE OF a ON "dst"."T1" FOR EACH ROW EXECUTE FUNCTION f()`,
-		`ALTER TABLE "dst"."T1" ENABLE REPLICA TRIGGER "t_new"`,
+		`ALTER TABLE "dst"."T1" DISABLE TRIGGER "t_new"`,
+		`ALTER TABLE "dst"."T1" DISABLE TRIGGER "t_off"`,
+		`ALTER TABLE "dst"."T1" ENABLE TRIGGER "t_on"`,
 		`ALTER TRIGGER "t_rename" ON "dst"."T1" RENAME TO "t_renamed"`,
-		`ALTER TABLE "dst"."T1" ENABLE ALWAYS TRIGGER "t_toggle"`,
 	}, sqls(plan))
+	require.Empty(t, pages(plan))
+	require.ElementsMatch(t, []Notice{
+		{Object: "app.t1_renamed", Message: `app.t1 was renamed or moved to app.t1_renamed on the source; ` +
+			`the destination table "dst"."T1" keeps its name`},
+		{Object: "app.t1_renamed", Message: "trigger t_new is ENABLE REPLICA on the source and DISABLE on the destination, " +
+			"so that rows replicated to it do not fire it again"},
+		{Object: "app.t1_renamed", Message: "trigger t_toggle is ENABLE ALWAYS on the source and ENABLE on the destination, " +
+			"so that rows replicated to it do not fire it again"},
+	}, plan.Notices)
 
 	// a trigger definition that does not name the table pages
 	post2 := table(col(1, "a", "int"))

@@ -162,12 +162,12 @@ func TestPlanGuards(t *testing.T) {
 				s.Triggers = []Trigger{trg(1, "old", "O"), trg(2, "gone", "O"), trg(3, "toggled", "O")}
 			}),
 			post: state(func(s *TableState) {
-				s.Triggers = []Trigger{trg(1, "new", "O"), trg(3, "toggled", "D"), trg(4, "added", "R")}
+				s.Triggers = []Trigger{trg(1, "new", "O"), trg(3, "toggled", "D"), trg(4, "added", "D")}
 			}),
 			want: []Statement{
 				{SQL: `DROP TRIGGER IF EXISTS "gone" ON "dst"."T1"`},
 				{SQL: `CREATE TRIGGER added BEFORE INSERT ON "dst"."T1" FOR EACH ROW EXECUTE FUNCTION f()`, OnlyIfMissing: trgRef("added")},
-				{SQL: `ALTER TABLE "dst"."T1" ENABLE REPLICA TRIGGER "added"`, OnlyIfExists: trgRef("added")},
+				{SQL: `ALTER TABLE "dst"."T1" DISABLE TRIGGER "added"`, OnlyIfExists: trgRef("added")},
 				{SQL: `ALTER TRIGGER "old" ON "dst"."T1" RENAME TO "new"`, OnlyIfExists: trgRef("old"), OnlyIfMissing: trgRef("new")},
 				{SQL: `ALTER TABLE "dst"."T1" DISABLE TRIGGER "toggled"`, OnlyIfExists: trgRef("toggled")},
 			},

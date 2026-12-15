@@ -1207,3 +1207,76 @@ func TestNormalizeRecordsReplicaIdentityIndex(t *testing.T) {
 		common.QuoteIdentifier(job)+`."Ri"`).Scan(&identity))
 	require.Equal(t, "i:"+job+`."Ri_alt_key"`, identity)
 }
+
+// A trigger the source enables ALWAYS fires there for every write, and the stream carries what it
+// did. Normalize runs under session_replication_role = replica, where ALWAYS triggers fire: on the
+// destination the trigger stays ENABLE, so replaying the counter update and the insert that fired
+// it counts the insert once, in either order.
+func TestNormalizeRecordsEnableAlwaysTrigger(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create table %[1]s."Tg"(id int primary key);
+		create table %[1]s."Counter"(id int primary key, n int not null);
+		insert into %[1]s."Counter" values (1, 0);
+		create function %[1]s.bump() returns trigger language plpgsql as $$
+		begin update %[1]s."Counter" set n = n + 1 where id = 1; return null; end $$;
+		create trigger bump after insert on %[1]s."Tg" for each row execute function %[1]s.bump()`, job))
+	require.NoError(t, err)
+
+	const tgOID, counterOID = 900, 910
+	tgState := func(enabled string) *ddl.TableState {
+		return &ddl.TableState{
+			OID: tgOID, Schema: "src", Name: "Tg", QName: `src."Tg"`, Relkind: "r", Persistence: "p", ReplicaIdentity: "d",
+			Owner:   "app",
+			Columns: []ddl.Column{{Attnum: 1, Name: "id", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true}},
+			Indexes: []ddl.Index{{
+				OID: 901, Name: "Tg_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+				Def: `CREATE UNIQUE INDEX "Tg_pkey" ON src."Tg" USING btree (id)`,
+			}},
+			Triggers: []ddl.Trigger{{
+				OID: 902, Name: "bump", Enabled: enabled, FunctionOID: 903,
+				Def: `CREATE TRIGGER bump AFTER INSERT ON src."Tg" FOR EACH ROW EXECUTE FUNCTION src.bump()`,
+			}},
+		}
+	}
+	storeDDLBatch(t, c, job, map[uint32]string{tgOID: "src.Tg"},
+		ddl.Message{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: tgOID, Post: tgState("O")}}},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Tg" ENABLE ALWAYS TRIGGER bump`,
+			Tables: []ddl.TableChange{{OID: tgOID, Post: tgState("A")}},
+		},
+	)
+	insertSegmentRaw(t, c, job, []segmentRaw{
+		{"Counter", `{"id":"1","n":"1"}`, `{}`, 2, 1, 1},
+		{"Tg", `{"id":"1"}`, `{}`, 2, 2, 0},
+	})
+
+	tg := applyCase{table: "Tg", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}}, expect: "1"}
+	counter := applyCase{table: "Counter", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"n", "int4"}}, expect: "1:1"}
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{
+			job + ".Tg": withTableOID(applySchema(tg), tgOID), job + ".Counter": withTableOID(applySchema(counter), counterOID),
+		},
+		TableMappings: []*protos.TableMapping{
+			{SourceTableIdentifier: "src.Tg", DestinationTableIdentifier: job + ".Tg"},
+			{SourceTableIdentifier: "src.Counter", DestinationTableIdentifier: job + ".Counter"},
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.DDLNotices)
+	for _, ac := range []applyCase{tg, counter} {
+		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+	}
+	var enabled string
+	require.NoError(t, c.conn.QueryRow(ctx, `select tgenabled::text from pg_trigger where tgrelid = to_regclass($1) and tgname = 'bump'`,
+		common.QuoteIdentifier(job)+`."Tg"`).Scan(&enabled))
+	require.Equal(t, "O", enabled)
+
+	// the destination's own writes fire it, as the source's do
+	_, err = c.conn.Exec(ctx, fmt.Sprintf(`insert into %[1]s."Tg" values (2)`, job))
+	require.NoError(t, err)
+	counter.expect = "1:2"
+	checkApplyCase(t, c, job, counter)
+}

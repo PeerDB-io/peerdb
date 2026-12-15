@@ -33,7 +33,21 @@ func normTriggerDef(def, name, qname string) string {
 	return strings.Replace(def, " ON "+qname+" ", " ON ? ", 1)
 }
 
-var triggerEnable = map[string]string{"O": "ENABLE", "D": "DISABLE", "R": "ENABLE REPLICA", "A": "ENABLE ALWAYS"}
+// destinationTriggerMode is the destination's enable mode for a source trigger's. Normalize runs
+// under session_replication_role = replica, where ENABLE REPLICA and ENABLE ALWAYS triggers fire,
+// and the stream already has what a source trigger did: firing it again would do it twice. So
+// ALWAYS becomes ENABLE, which still fires for the destination's own writes as on the source, and
+// REPLICA becomes DISABLE, as the source does not fire it for its own writes either.
+func destinationTriggerMode(enabled string) (string, bool) {
+	switch enabled {
+	case "O", "A":
+		return "ENABLE", true
+	case "D", "R":
+		return "DISABLE", true
+	default:
+		return "", false
+	}
+}
 
 func (d *tableDiff) diffTriggers() {
 	keep := func(t *Trigger) bool { return t.InheritedFrom == nil }
@@ -59,7 +73,7 @@ func (d *tableDiff) diffTriggers() {
 					"ALTER TRIGGER "+qi(a.Name)+" ON "+d.dest+" RENAME TO "+qi(b.Name))
 			}
 			if a.Enabled != b.Enabled {
-				d.enableTrigger(b)
+				d.enableTrigger(b, a.Enabled)
 			}
 		}
 	}
@@ -76,13 +90,26 @@ func (d *tableDiff) createTrigger(t *Trigger) {
 		return
 	}
 	d.guarded(phaseOther, nil, d.trgRef(t.Name), strings.Replace(t.Def, on, " ON "+d.dest+" ", 1))
-	if t.Enabled != "O" {
-		d.enableTrigger(t)
-	}
+	d.enableTrigger(t, "O") // CREATE TRIGGER enables it
 }
 
-func (d *tableDiff) enableTrigger(t *Trigger) {
-	if kw, ok := triggerEnable[t.Enabled]; ok {
-		d.alterGuarded(phaseOther, d.trgRef(t.Name), nil, kw+" TRIGGER "+qi(t.Name))
+// enableTrigger sets a trigger's destination mode for its new source mode, when it differs from
+// the one for the trigger's mode before.
+func (d *tableDiff) enableTrigger(t *Trigger, before string) {
+	mode, ok := destinationTriggerMode(t.Enabled)
+	if !ok {
+		d.page("trigger %s has an unknown enabled state %q; not applied", t.Name, t.Enabled)
+		return
+	}
+	if was, _ := destinationTriggerMode(before); mode != was {
+		d.alterGuarded(phaseOther, d.trgRef(t.Name), nil, mode+" TRIGGER "+qi(t.Name))
+	}
+	switch t.Enabled {
+	case "A":
+		d.p.notice(d.post.QName, false, "trigger %s is ENABLE ALWAYS on the source and ENABLE on the destination, "+
+			"so that rows replicated to it do not fire it again", t.Name)
+	case "R":
+		d.p.notice(d.post.QName, false, "trigger %s is ENABLE REPLICA on the source and DISABLE on the destination, "+
+			"so that rows replicated to it do not fire it again", t.Name)
 	}
 }
