@@ -2614,6 +2614,7 @@ type CreateRawTableInput struct {
 	FlowJobName      string                 `protobuf:"bytes,2,opt,name=flow_job_name,json=flowJobName,proto3" json:"flow_job_name,omitempty"`
 	TableNameMapping map[string]string      `protobuf:"bytes,3,rep,name=table_name_mapping,json=tableNameMapping,proto3" json:"table_name_mapping,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	PeerName         string                 `protobuf:"bytes,4,opt,name=peer_name,json=peerName,proto3" json:"peer_name,omitempty"`
+	ReplicateDdl     bool                   `protobuf:"varint,5,opt,name=replicate_ddl,json=replicateDdl,proto3" json:"replicate_ddl,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2667,6 +2668,13 @@ func (x *CreateRawTableInput) GetPeerName() string {
 		return x.PeerName
 	}
 	return ""
+}
+
+func (x *CreateRawTableInput) GetReplicateDdl() bool {
+	if x != nil {
+		return x.ReplicateDdl
+	}
+	return false
 }
 
 type CreateRawTableOutput struct {
@@ -6395,11 +6403,12 @@ const file_flow_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"`\n" +
 	"\x16SetupReplicationOutput\x12\x1b\n" +
 	"\tslot_name\x18\x01 \x01(\tR\bslotName\x12#\n" +
-	"\rsnapshot_name\x18\x02 \x01(\tR\fsnapshotNameJ\x04\b\x03\x10\x04\"\x81\x02\n" +
+	"\rsnapshot_name\x18\x02 \x01(\tR\fsnapshotNameJ\x04\b\x03\x10\x04\"\xa6\x02\n" +
 	"\x13CreateRawTableInput\x12\"\n" +
 	"\rflow_job_name\x18\x02 \x01(\tR\vflowJobName\x12d\n" +
 	"\x12table_name_mapping\x18\x03 \x03(\v26.peerdb_flow.CreateRawTableInput.TableNameMappingEntryR\x10tableNameMapping\x12\x1b\n" +
-	"\tpeer_name\x18\x04 \x01(\tR\bpeerName\x1aC\n" +
+	"\tpeer_name\x18\x04 \x01(\tR\bpeerName\x12#\n" +
+	"\rreplicate_ddl\x18\x05 \x01(\bR\freplicateDdl\x1aC\n" +
 	"\x15TableNameMappingEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"A\n" +
