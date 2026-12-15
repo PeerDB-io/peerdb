@@ -10,7 +10,7 @@ func (p *planner) planStandaloneFunctions() {
 	seen := make(map[OID]bool)
 	for i := range p.msg.Functions {
 		f := &p.msg.Functions[i]
-		if seen[f.OID] || f.Def == nil {
+		if _, managed := p.msg.managedFunctions[f.OID]; seen[f.OID] || f.Def == nil || !managed {
 			continue
 		}
 		seen[f.OID] = true

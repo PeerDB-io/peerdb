@@ -623,3 +623,32 @@ func TestReplayViewColumnRename(t *testing.T) {
 	}
 	require.Equal(t, " SELECT \"Renamed\" AS id\n   FROM \"App\".\"Base\";", def(r.dst, `"App"."Dependent"`))
 }
+
+// Only the functions replicated relations depend on are replaced and dropped on the destination:
+// it can have an unrelated function of the same signature.
+func TestReplayStandaloneFunctions(t *testing.T) {
+	r, _ := newReplica(t)
+	r.setup(t, `CREATE SCHEMA "App";
+		CREATE FUNCTION "App".used() RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+		CREATE TABLE "App"."T" (id int DEFAULT "App".used())`)
+	mustExec(t, r.src, `CREATE FUNCTION "App".helper() RETURNS text LANGUAGE sql AS $$SELECT 'source'$$`)
+	mustExec(t, r.dst, `CREATE FUNCTION "App".helper() RETURNS text LANGUAGE sql AS $$SELECT 'destination'$$`)
+	r.start(t, `App.T`)
+	call := func(f string) string {
+		var out string
+		require.NoError(t, r.dst.QueryRow(t.Context(), `SELECT "App".`+f+`()::text`).Scan(&out))
+		return out
+	}
+
+	r.replay(t, `CREATE OR REPLACE FUNCTION "App".helper() RETURNS text LANGUAGE sql AS $$SELECT 'replaced'$$`)
+	require.Equal(t, "destination", call("helper"))
+	r.replay(t, `DROP FUNCTION "App".helper()`)
+	require.Equal(t, "destination", call("helper"))
+
+	r.replay(t, `CREATE OR REPLACE FUNCTION "App".used() RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 2'`)
+	require.Equal(t, "2", call("used"))
+	r.replay(t, `DROP FUNCTION "App".used() CASCADE`)
+	var exists bool
+	require.NoError(t, r.dst.QueryRow(t.Context(), `SELECT to_regprocedure('"App".used()') IS NOT NULL`).Scan(&exists))
+	require.False(t, exists)
+}

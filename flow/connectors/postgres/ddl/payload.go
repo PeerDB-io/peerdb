@@ -32,6 +32,10 @@ func (o *OID) UnmarshalJSON(b []byte) error {
 
 // Message is one captured DDL statement (or one capture failure, when Error is set).
 type Message struct {
+	// managedFunctions are the functions among those the message changes or drops that
+	// replication manages, by their stored state (see prepareMessage). The source does not send it.
+	managedFunctions map[OID]struct{}
+
 	Event     string          `json:"event"` // ddl_command_end or sql_drop
 	Tag       string          `json:"tag"`   // command tag, e.g. ALTER TABLE
 	Error     string          `json:"error,omitempty"`
