@@ -64,7 +64,9 @@ func PlanMessage(msg *Message, targets map[OID]Target) (Plan, error) {
 		p.planRelation(tc)
 	}
 	p.planDeps()
+	p.ensureFunctions()
 	p.planStandaloneTypes()
+	p.planStandaloneFunctions()
 	p.planDroppedObjects()
 
 	var plan Plan
@@ -163,6 +165,11 @@ func (p *planner) planDroppedObjects() {
 		}
 		var st Statement
 		switch d.ObjectType {
+		case "function", "procedure":
+			st = Statement{
+				SQL:          "DROP " + strings.ToUpper(d.ObjectType) + " IF EXISTS " + d.Identity,
+				OnlyIfExists: &ObjectRef{Kind: KindFunction, Name: d.Identity},
+			}
 		case "type", "domain":
 			// an array type goes with its element type, and dropping it first fails
 			if _, ok := arrays[d.ObjID]; ok {
