@@ -286,3 +286,6 @@ lose DDL.
 - **Rows inserted by `CREATE TABLE AS`.** They are decoded before the DDL message. New tables
   aren't added to the mirror automatically.
 - **Renaming or moving a mirrored table.** It is not applied, because table mappings are by name.
+  The mapping keeps the table's former name, so normalize finds a stored table's mapping by the
+  source OID its destination table's schema records (`TableSchema.table_oid`), never by the stored
+  name, and later DDL and enum label rewrites still reach the table.

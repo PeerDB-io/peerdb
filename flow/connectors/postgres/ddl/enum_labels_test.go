@@ -19,13 +19,19 @@ func TestEnumRenameRewrites(t *testing.T) {
 	states := make(objectStates)
 	_, err := setState(states, classType, 50, mood("sad", "ok"))
 	require.NoError(t, err)
+	// renamed on the source since the mirror started: the mapping keeps its former name
 	_, err = setState(states, classRelation, 100, &TableState{
-		Schema: "app", Name: "t1", QName: "app.t1",
+		Schema: "app", Name: "t1_renamed", QName: "app.t1_renamed",
 		Columns: []Column{{Name: "id", TypeOID: 20}, {Name: "m", TypeOID: 50}, {Name: "hidden", TypeOID: 50}},
 	})
 	require.NoError(t, err)
-	mappings := []*protos.TableMapping{
-		{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1", Exclude: []string{"hidden"}},
+	// a table outside the mirror, under the mapped table's former name
+	_, err = setState(states, classRelation, 101, &TableState{
+		Schema: "app", Name: "t1", QName: "app.t1", Columns: []Column{{Name: "m", TypeOID: 50}},
+	})
+	require.NoError(t, err)
+	mappings := map[OID]*protos.TableMapping{
+		100: {SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1", Exclude: []string{"hidden"}},
 	}
 
 	rewrites, err := enumRewrites(states, mappings)
@@ -134,7 +140,7 @@ func TestEnumRenameRewritesArraysAndDomains(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	mappings := []*protos.TableMapping{{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1"}}
+	mappings := map[OID]*protos.TableMapping{100: {SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1"}}
 
 	_, err = prepareMessage(&Message{Types: []TypeChange{{OID: moodOID, Post: mood("blue")}}}, states)
 	require.NoError(t, err)

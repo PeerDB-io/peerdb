@@ -141,8 +141,8 @@ func enumOf(types map[OID]*TypeState, elements map[OID]OID, oid OID) (OID, bool,
 }
 
 // enumRewrites lists the rewrites the raw rows of a segment merged with these states need: one per
-// former label of the enum type of each mirrored column.
-func enumRewrites(states objectStates, mappings []*protos.TableMapping) ([]labelRewrite, error) {
+// former label of the enum type of each mirrored column, with the table mappings by source relid.
+func enumRewrites(states objectStates, byOID map[OID]*protos.TableMapping) ([]labelRewrite, error) {
 	renamed := make(map[OID]formerLabels)
 	types := make(map[OID]*TypeState)
 	elements := make(map[OID]OID)
@@ -173,17 +173,14 @@ func enumRewrites(states objectStates, mappings []*protos.TableMapping) ([]label
 		if key.class != classRelation {
 			continue
 		}
+		mapping, ok := byOID[key.oid]
+		if !ok {
+			continue
+		}
 		table, err := getState[TableState](states, classRelation, key.oid)
 		if err != nil {
 			return nil, err
 		}
-		idx := slices.IndexFunc(mappings, func(tm *protos.TableMapping) bool {
-			return tm.SourceTableIdentifier == table.Schema+"."+table.Name
-		})
-		if idx < 0 {
-			continue
-		}
-		mapping := mappings[idx]
 		for i := range table.Columns {
 			col := &table.Columns[i]
 			enum, array, ok := enumOf(types, elements, col.TypeOID)

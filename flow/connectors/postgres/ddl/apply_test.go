@@ -60,8 +60,9 @@ func TestDeriveTableSchema(t *testing.T) {
 // A DROP INDEX names no table: its table change comes from the stored state, and the table is
 // still a target although the puller saw no mirrored relid in the message.
 func TestDropIndexFromStoredState(t *testing.T) {
+	// renamed on the source since the mirror started: the mapping keeps its former name
 	table := &TableState{
-		Schema: "app", Name: "t1", QName: "app.t1", Relkind: "r", ReplicaIdentity: "d", Persistence: "p",
+		Schema: "app", Name: "t1_renamed", QName: "app.t1_renamed", Relkind: "r", ReplicaIdentity: "d", Persistence: "p",
 		Columns: []Column{{Name: "id", Type: "bigint", Attnum: 1}},
 		Indexes: []Index{{OID: 900, Name: "t1_b_idx", Valid: true, Def: "CREATE INDEX t1_b_idx ON app.t1 USING btree (id)"}},
 	}
@@ -83,7 +84,9 @@ func TestDropIndexFromStoredState(t *testing.T) {
 	req := &NormalizeRequest{TableMappings: []*protos.TableMapping{
 		{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "app.t1"},
 	}}
-	targets, _, err := newDDLTargets(req, withStoredTables(nil, msg, nil))
+	byOID, err := mappingsBySourceOID(req.TableMappings, map[string]*protos.TableSchema{"app.t1": {TableOid: 100}})
+	require.NoError(t, err)
+	targets, _, err := newDDLTargets(req, withStoredTables(nil, msg, nil, byOID))
 	require.NoError(t, err)
 	plan, err := PlanMessage(msg, targets)
 	require.NoError(t, err)
@@ -119,7 +122,9 @@ func TestGrandchildTargetFromStoredState(t *testing.T) {
 	req := &NormalizeRequest{TableMappings: []*protos.TableMapping{
 		{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.T1"},
 	}}
-	planTargets, targets, err := newDDLTargets(req, withStoredTables(nil, msg, ancestors))
+	byOID, err := mappingsBySourceOID(req.TableMappings, map[string]*protos.TableSchema{"dst.T1": {TableOid: uint32(t1OID)}})
+	require.NoError(t, err)
+	planTargets, targets, err := newDDLTargets(req, withStoredTables(nil, msg, ancestors, byOID))
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "only the mirrored table has a table mapping")
 	plan, err := PlanMessage(msg, withDescendants(planTargets, ancestors))
@@ -130,6 +135,24 @@ func TestGrandchildTargetFromStoredState(t *testing.T) {
 	plan, err = PlanMessage(msg, planTargets)
 	require.NoError(t, err)
 	require.Empty(t, plan.Statements)
+}
+
+// A table schema without the source table's OID cannot be matched to the source's DDL: normalize
+// stops instead of skipping the table.
+func TestMappingsBySourceOID(t *testing.T) {
+	mappings := []*protos.TableMapping{
+		{SourceTableIdentifier: "app.t1", DestinationTableIdentifier: "dst.t1"},
+		{SourceTableIdentifier: "app.t2", DestinationTableIdentifier: "dst.t2"},
+	}
+	byOID, err := mappingsBySourceOID(mappings, map[string]*protos.TableSchema{"dst.t1": {TableOid: 7}})
+	require.NoError(t, err)
+	require.Equal(t, map[OID]*protos.TableMapping{7: mappings[0]}, byOID)
+
+	_, err = mappingsBySourceOID(mappings, map[string]*protos.TableSchema{"dst.t1": {TableOid: 7}, "dst.t2": {}})
+	ddlErr, ok := errors.AsType[*exceptions.DDLReplicationError](err)
+	require.True(t, ok, "%v", err)
+	require.True(t, ddlErr.Blocking)
+	require.Equal(t, "app.t2", ddlErr.Object)
 }
 
 // execTx is a transaction whose Exec fails with err.

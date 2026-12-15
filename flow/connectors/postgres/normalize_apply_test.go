@@ -976,7 +976,7 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
 		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
 		TableNameSchemaMapping: map[string]*protos.TableSchema{
-			job + ".Tr": applySchema(tr), job + ".Mv": applySchema(mv), job + ".Sw": applySchema(sw),
+			job + ".Tr": withTableOID(applySchema(tr), trOID), job + ".Mv": applySchema(mv), job + ".Sw": applySchema(sw),
 		},
 		TableMappings: []*protos.TableMapping{{SourceTableIdentifier: "src.Tr", DestinationTableIdentifier: job + ".Tr"}},
 		Env:           map[string]string{"PEERDB_POSTGRES_NORMALIZE_PARALLELISM": "4"},
@@ -1003,6 +1003,11 @@ func setupDDLJob(t *testing.T, c *PostgresConnector) string {
 	_, err = c.conn.Exec(ctx, "create schema "+job)
 	require.NoError(t, err)
 	return job
+}
+
+func withTableOID(schema *protos.TableSchema, oid uint32) *protos.TableSchema {
+	schema.TableOid = oid
+	return schema
 }
 
 // segmentRaw is a raw change of batch 1 for table, in the job's schema, in DDL segment seq.
@@ -1045,7 +1050,8 @@ func storeDDLBatch(t *testing.T, c *PostgresConnector, job string, mirrored map[
 
 // Rows written with an enum label before ALTER TYPE ... RENAME VALUE and committed after it are
 // decoded with the old label, in plain, array and domain columns alike: normalize renames it in
-// all of them, and leaves the rows before the rename as they are. Once ADD VALUE makes the old name
+// all of them, and leaves the rows before the rename as they are. The table was renamed on the
+// source first, and its mapping keeps its former name. Once ADD VALUE makes the old name
 // a label again, rows with it keep it, and normalize pages because a row from before the rename
 // can no longer be told apart.
 func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
@@ -1085,11 +1091,17 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 			Def: `CREATE UNIQUE INDEX "Moods_pkey" ON src."Moods" USING btree (id)`,
 		}},
 	}
+	renamed := *table
+	renamed.Name, renamed.QName = "Moods2", `src."Moods2"`
 	storeDDLBatch(t, c, job, map[uint32]string{tableOID: "src.Moods"},
 		ddl.Message{
 			Event: ddl.EventBaseline, Tag: "BASELINE",
 			Types:  []ddl.TypeChange{{OID: moodOID, Post: mood("old")}, {OID: domainOID, Post: domain}},
 			Tables: []ddl.TableChange{{OID: tableOID, Post: table}},
+		},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Moods" RENAME TO "Moods2"`,
+			Tables: []ddl.TableChange{{OID: tableOID, Post: &renamed}},
 		},
 		ddl.Message{
 			Event: "ddl_command_end", Tag: "ALTER TYPE", Query: "ALTER TYPE mood RENAME VALUE 'old' TO 'new'",
@@ -1101,13 +1113,13 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 		},
 	)
 	insertSegmentRaw(t, c, job, []segmentRaw{
-		{"Moods", `{"id":"1","m":"old","Ms":"{old,ok}","d":"old","ds":"{old}"}`, `{}`, 1, 1, 0},
-		{"Moods", `{"id":"2","m":"ok","Ms":"{{ok,NULL},{old,old}}","d":null,"ds":"{}"}`, `{}`, 2, 2, 0},
-		{"Moods", `{"id":"3","m":"ok","Ms":"{ok}","d":"ok","ds":"{ok}"}`, `{}`, 2, 3, 0},
-		{"Moods", `{"id":"3","m":"old","Ms":"{ok,old}","d":"old","ds":"{old,ok}"}`, `{}`, 2, 4, 1},
-		{"Moods", `{"id":"4","m":"old","Ms":"{old}","d":"old","ds":"{new,old}"}`, `{}`, 3, 5, 0},
+		{"Moods", `{"id":"1","m":"old","Ms":"{old,ok}","d":"old","ds":"{old}"}`, `{}`, 2, 1, 0},
+		{"Moods", `{"id":"2","m":"ok","Ms":"{{ok,NULL},{old,old}}","d":null,"ds":"{}"}`, `{}`, 3, 2, 0},
+		{"Moods", `{"id":"3","m":"ok","Ms":"{ok}","d":"ok","ds":"{ok}"}`, `{}`, 3, 3, 0},
+		{"Moods", `{"id":"3","m":"old","Ms":"{ok,old}","d":"old","ds":"{old,ok}"}`, `{}`, 3, 4, 1},
+		{"Moods", `{"id":"4","m":"old","Ms":"{old}","d":"old","ds":"{new,old}"}`, `{}`, 4, 5, 0},
 		// another table's column of the same name is not an array, and keeps its value
-		{"other", `{"id":"1","Ms":"old"}`, `{}`, 2, 5, 0},
+		{"other", `{"id":"1","Ms":"old"}`, `{}`, 3, 5, 0},
 	})
 
 	cols := [][2]string{{"id", "int4"}, {"m", job + ".mood"}, {"Ms", job + ".mood[]"}, {"d", job + ".mood_d"}, {"ds", job + ".mood_d[]"}}
@@ -1115,7 +1127,9 @@ func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
 	other := applyCase{table: "other", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"Ms", "text"}}, expect: "1:old"}
 	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
 		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
-		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".Moods": applySchema(moods), job + ".other": applySchema(other)},
+		TableNameSchemaMapping: map[string]*protos.TableSchema{
+			job + ".Moods": withTableOID(applySchema(moods), tableOID), job + ".other": withTableOID(applySchema(other), 700),
+		},
 		TableMappings: []*protos.TableMapping{
 			{SourceTableIdentifier: "src.Moods", DestinationTableIdentifier: job + ".Moods"},
 			{SourceTableIdentifier: "src.other", DestinationTableIdentifier: job + ".other"},
