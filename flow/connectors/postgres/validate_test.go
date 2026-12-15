@@ -44,3 +44,17 @@ func TestValidateMirrorDestinationRequiresPG15(t *testing.T) {
 		}, nil))
 	})
 }
+
+func TestValidateMirrorDestinationSchemaDumpRejectsRename(t *testing.T) {
+	c := &PostgresConnector{pgVersion: shared.POSTGRES_17}
+	err := c.ValidateMirrorDestination(t.Context(), &protos.FlowConnectionConfigsCore{
+		System: protos.TypeSystem_PG,
+		Env:    map[string]string{"PEERDB_PG_AUTOMATED_SCHEMA_DUMP": "true"},
+		TableMappings: []*protos.TableMapping{
+			{SourceTableIdentifier: "public.same", DestinationTableIdentifier: "public.same"},
+			{SourceTableIdentifier: "public.src", DestinationTableIdentifier: "other.src"},
+		},
+	}, nil)
+	require.EqualError(t, err, "automated schema dump cannot map public.src to other.src, "+
+		"disable PEERDB_PG_AUTOMATED_SCHEMA_DUMP to rename tables")
+}
