@@ -90,7 +90,8 @@ func TestFollowHierarchy(t *testing.T) {
 	inheritance := false
 	follow := func(tables string) map[uint32]byte {
 		t.Helper()
-		decoded, err := Decode(fmt.Appendf(nil, `{"v": %d, "tag": "ALTER TABLE", "tables": %s}`, Version, tables))
+		payload := fmt.Appendf(nil, `{"v": %d, "tag": "ALTER TABLE", "tables": %s}`, Version, tables)
+		decoded, err := Decode(t.Context(), nil, payload, nil)
 		require.NoError(t, err)
 		var relkinds map[uint32]byte
 		childToParent, relkinds = decoded.FollowHierarchy(childToParent, mirrored, inheritance)
@@ -126,7 +127,8 @@ func TestFollowHierarchy(t *testing.T) {
 
 	// the map passed in is left as it was
 	before := map[uint32]uint32{13: 10}
-	decoded, err := Decode(fmt.Appendf(nil, `{"v": %d, "tag": "DROP TABLE", "tables": [{"oid": "13", "post": null}]}`, Version))
+	payload := fmt.Appendf(nil, `{"v": %d, "tag": "DROP TABLE", "tables": [{"oid": "13", "post": null}]}`, Version)
+	decoded, err := Decode(t.Context(), nil, payload, nil)
 	require.NoError(t, err)
 	after, _ := decoded.FollowHierarchy(before, mirrored, inheritance)
 	require.Empty(t, after)
