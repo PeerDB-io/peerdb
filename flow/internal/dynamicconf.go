@@ -647,7 +647,8 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 	{
 		Name: "PEERDB_POSTGRES_NORMALIZE_PARALLELISM",
 		Description: "How many destination tables of a CDC batch are normalized at once, each on its own connection. " +
-			"Above 1, tables commit separately and the batch counts as normalized once all have. 1 applies a batch in one transaction",
+			"Above 1, tables commit separately and the batch counts as normalized once all have. 1 applies a batch in one transaction, " +
+			"as mirrors that replicate DDL always do",
 		DefaultValue:     "1",
 		ValueType:        protos.DynconfValueType_INT,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_IMMEDIATE,
