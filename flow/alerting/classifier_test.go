@@ -1524,6 +1524,33 @@ func TestMongoNonExistentPathWithoutSocketIOErrorStaysOther(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestMongoConnectionClosedShouldBeRecoverable(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    36,
+		Message: "Connection closed",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorRetryRecoverable, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "36",
+	}, errInfo)
+}
+
+func TestMongoRemoteChangeDetectedWithoutConnectionClosedStaysOther(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    36,
+		Name:    "RemoteChangeDetected",
+		Message: "remote change detected",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorOther, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "36",
+	}, errInfo)
+}
+
 func TestMongoMaxTimeMSExpiredWaitingForSnapshotShouldBeRecoverable(t *testing.T) {
 	// the driver wraps every MaxTimeMSExpired error with context.DeadlineExceeded
 	err := mongo.CommandError{

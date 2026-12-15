@@ -52,6 +52,7 @@ const (
 	MongoInvalidResumeToken              = "Invalid resume token"
 	MongoTooManyCursorsOpened            = "Cannot open a new cursor since too many cursors are already opened"
 	MongoSocketIOError                   = "Socket IO error"
+	MongoConnectionClosed                = "Connection closed"
 	MongoWaitingForSnapshot              = "Error waiting for snapshot not less than"
 
 	// mysqlGeometryLinearRingNotClosedError is the specific WKB parse failure raised by the
@@ -1074,6 +1075,12 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		case 29: // NonExistentPath
 			// observed with message "Socket IO error" on change streams, recovers on retry
 			if mongoCmdErr.HasErrorMessage(MongoSocketIOError) {
+				return ErrorRetryRecoverable, mongoErrorInfo
+			}
+			return ErrorOther, mongoErrorInfo
+		case 36: // RemoteChangeDetected
+			// Amazon DocumentDB reuses this code for "Connection closed" on change streams, recovers on retry
+			if mongoCmdErr.HasErrorMessage(MongoConnectionClosed) {
 				return ErrorRetryRecoverable, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
