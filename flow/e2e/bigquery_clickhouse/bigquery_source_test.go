@@ -766,7 +766,7 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow() {
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 
-	e2e.EnvWaitForEqualTablesWithNames(
+	e2e.EnvWaitForEqualTablesWithNamesStaticSource(
 		env,
 		s,
 		"initial load to match",
@@ -840,7 +840,7 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow_Small_Partitions() {
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 
-	e2e.EnvWaitForEqualTablesWithNames(
+	e2e.EnvWaitForEqualTablesWithNamesStaticSource(
 		env,
 		s,
 		"initial load to match",
@@ -1062,6 +1062,7 @@ func (s BigQueryClickhouseSuite) Test_Types() {
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 
+	// Streaming inserts can take seconds to become visible to queries, so keep re-reading the source.
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "all types replicated", srcTable, dstTable, "id")
 
 	t.Log("Verifying data in ClickHouse")
@@ -1292,6 +1293,7 @@ func (s BigQueryClickhouseSuite) Test_JSON_Support() {
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 
+	// Streaming inserts can take seconds to become visible to queries, so keep re-reading the source.
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "JSON data replicated", srcTable, dstTable, "id,name")
 
 	t.Log("Verifying JSON data in ClickHouse")
@@ -1395,6 +1397,7 @@ func (s BigQueryClickhouseSuite) Test_GCS_Cleanup_After_Initial_Load() {
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 
+	// Streaming inserts can take seconds to become visible to queries, so keep re-reading the source.
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "data replicated", srcTable, dstTable, "id")
 
 	t.Log("Verifying data in ClickHouse")
