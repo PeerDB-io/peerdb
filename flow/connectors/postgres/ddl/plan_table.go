@@ -195,6 +195,9 @@ func (d *tableDiff) diffColumns() {
 	var renames []rename
 	var dropped []*Column
 	var altered [][2]*Column
+	// comments are local to each relation, so inherited columns and those of typed tables have
+	// their own too
+	var commented [][2]*Column
 	for _, attnum := range slices.Sorted(maps.Keys(all)) {
 		a, b := preBy[attnum], postBy[attnum]
 		switch {
@@ -236,12 +239,14 @@ func (d *tableDiff) diffColumns() {
 					d.alterDefaultAndNotNull(a, b, false)
 					d.alterColumnSettings(a, b, a.Type != b.Type)
 				}
+				commented = append(commented, [2]*Column{a, b})
 				continue
 			}
 			if a.Name != b.Name {
 				renames = append(renames, rename{a.Name, b.Name})
 			}
 			altered = append(altered, [2]*Column{a, b})
+			commented = append(commented, [2]*Column{a, b})
 		}
 	}
 	d.renamedColumns = len(renames) > 0
@@ -289,8 +294,9 @@ func (d *tableDiff) diffColumns() {
 	for _, c := range d.added {
 		d.addColumn(c)
 	}
-	// comments go by the post names, which the renames above give the destination's columns
-	for _, ab := range altered {
+	// comments go by the post names, which the renames above (or the parent's or the type's
+	// own) give the destination's columns
+	for _, ab := range commented {
 		if !eqPtr(ab[0].Comment, ab[1].Comment) {
 			d.commentColumn(ab[1].Name, ab[1].Comment)
 		}
