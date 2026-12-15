@@ -22,27 +22,27 @@ func TestValidateColumns(t *testing.T) {
 	require.NoError(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "team", DestinationType: "String"},
 		{SourceName: "pts", DestinationType: "Nullable(Int64)"},
-	}))
-	// the document key is typed by the source connector, so a sorting key on it needs no type
+	}, nil))
+	// a column typed by the source connector, such as a document key, needs no type
 	require.NoError(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "_id", Ordering: 1},
 		{SourceName: "team", DestinationType: "String", Ordering: 2},
-	}))
+	}, []string{"_id"}))
 
-	require.ErrorContains(t, ValidateColumns("db.coll", nil),
+	require.ErrorContains(t, ValidateColumns("db.coll", nil, nil),
 		"no columns are specified for table db.coll")
 	require.ErrorContains(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "_id", Ordering: 1},
-	}), "no columns are specified for table db.coll")
+	}, []string{"_id"}), "no columns are specified for table db.coll")
 	require.ErrorContains(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "_id", DestinationType: "Int64 NOT NULL"},
 		{SourceName: "team", DestinationType: "String"},
-	}), "invalid column type")
+	}, []string{"_id"}), "invalid column type")
 	require.ErrorContains(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "pts", DestinationType: "Int64 NOT NULL"},
-	}), "invalid column type")
+	}, nil), "invalid column type")
 	require.ErrorContains(t, ValidateColumns("db.coll", []*protos.ColumnSetting{
 		{SourceName: "team", DestinationType: "Nullable(String)"},
 		{SourceName: "pts"},
-	}), "no destination type specified for table db.coll: [pts]")
+	}, nil), "no destination type specified for table db.coll: [pts]")
 }
