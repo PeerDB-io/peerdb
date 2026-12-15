@@ -371,18 +371,21 @@ func bqCdcFlowConnectionConfig(
 	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
 	flowConnConfig.DoInitialSnapshot = true
 	flowConnConfig.InitialSnapshotOnly = false
-	flowConnConfig.SnapshotStagingPath = bigQueryTestStagingPath(s, srcTable)
+	configureBigQueryCdcFlow(flowConnConfig, params.replicationMethod)
+	return flowConnConfig
+}
+
+func configureBigQueryCdcFlow(flowConnConfig *protos.FlowConnectionConfigs, replicationMethod protos.BigQueryReplicationMethod) {
+	flowConnConfig.SnapshotStagingPath = fmt.Sprintf("%s/%s", stagingTestBucket, flowConnConfig.FlowJobName)
 	flowConnConfig.SourceConnectorConfig = &protos.FlowConnectionConfigs_BigqueryCdcConfig{
 		BigqueryCdcConfig: &protos.BigqueryCdcConfig{
-			ReplicationMethod: params.replicationMethod,
+			ReplicationMethod: replicationMethod,
 		},
 	}
 	flowConnConfig.IdleTimeoutSeconds = 5
 	flowConnConfig.Env = map[string]string{
 		"PEERDB_QUERY_CDC_SAFETY_LAG_SECONDS": "5",
 	}
-
-	return flowConnConfig
 }
 
 func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_To_CDC_Handoff() {
@@ -1814,6 +1817,51 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Addition_Skip_Initial_S
 
 	env.Cancel(ctx)
 	e2e.RequireEnvCanceled(t, env)
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Add_Remove_Resync() {
+	e2e.RunTableAddRemoveResync(s.GenericSuite.(e2e.ClickHouseSuite), s.tableChangesSource())
+}
+
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Table_Resync_Skips_Pending_Batches() {
+	e2e.RunTableResyncSkipsPendingBatches(s.GenericSuite.(e2e.ClickHouseSuite), s.tableChangesSource())
+}
+
+func (s BigQueryClickhouseSuite) tableChangesSource() e2e.TableChangesSource {
+	t := s.T()
+	source := s.Source().(*bigQuerySource)
+	changes := protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_CHANGES
+	tableFQN := func(table string) string {
+		return fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, e2e.AddSuffix(s, table))
+	}
+	return e2e.TableChangesSource{
+		CreateTable: func(table string) string {
+			createBigQueryCdcSourceTable(t.Context(), t, source, e2e.AddSuffix(s, table), true)
+			return fmt.Sprintf("%s.%s", source.config.DatasetId, e2e.AddSuffix(s, table))
+		},
+		Mapping: func(sourceTableIdentifier string, dstTable string) *protos.TableMapping {
+			return &protos.TableMapping{
+				SourceTableIdentifier:      sourceTableIdentifier,
+				DestinationTableIdentifier: dstTable,
+				BigqueryCdcEventsFunction:  changes,
+			}
+		},
+		Exclude: func(mapping *protos.TableMapping) *protos.TableMapping {
+			mapping = proto.CloneOf(mapping)
+			mapping.Exclude = []string{"updated_at"}
+			return mapping
+		},
+		Configure: func(flowConnConfig *protos.FlowConnectionConfigs) {
+			configureBigQueryCdcFlow(flowConnConfig, protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS)
+		},
+		Insert: func(table string, id int, val string) {
+			bqInsertRows(t.Context(), t, source, tableFQN(table), []bqCdcRow{{ID: int64(id), Val: val}})
+		},
+		Delete: func(table string, id int) {
+			bqDeleteRow(t.Context(), t, source, tableFQN(table), int64(id))
+		},
+		ExcludedColumn: "updated_at",
+	}
 }
 
 // Test_BigQuery_CDC_Replication_State_Handler checks that the

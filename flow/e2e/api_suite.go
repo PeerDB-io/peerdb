@@ -2640,151 +2640,82 @@ func (s APITestSuite) TestTableLevelResyncRevertsColumnSettings() {
 // resync those batches must not be normalized into the new table, but still be normalized into the
 // other table.
 func (s APITestSuite) TestTableLevelResyncSkipsPendingBatches() {
-	if _, ok := s.source.(*MongoSource); ok {
-		s.t.Skip("test uses a SQL source")
-	}
-	if s.ch.cluster {
-		s.t.Skip("slow materialized view helper is not cluster-aware")
-	}
+	RunTableResyncSkipsPendingBatches(s.ch, s.tableChangesSource())
+}
 
+func (s APITestSuite) TestTableAddRemoveResync() {
+	if mySource, isMysql := s.source.(*MySqlSource); isMysql {
+		cmp, err := mySource.CompareServerVersion(s.t.Context(), mysql_validation.MySQLMinVersionForBinlogRowMetadata)
+		require.NoError(s.t, err)
+		if cmp < 0 {
+			s.t.Skip("column exclusion requires binlog_row_metadata, not supported by this mysql version")
+		}
+	}
+	RunTableAddRemoveResync(s.ch, s.tableChangesSource())
+}
+
+func (s APITestSuite) tableChangesSource() TableChangesSource {
 	ctx := s.t.Context()
-	resyncSource := AttachSchema(s, "table_resync_pending_a")
-	retainedSource := AttachSchema(s, "table_resync_pending_b")
-	resyncDestination := AddSuffix(s, "table_resync_pending_a")
-	retainedDestination := AddSuffix(s, "table_resync_pending_b")
-	for _, table := range []string{resyncSource, retainedSource} {
-		require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf("CREATE TABLE %s(id int primary key, val text)", table)))
-		require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf("INSERT INTO %s(id, val) VALUES (1, 'initial')", table)))
+	source := TableChangesSource{ExcludedColumn: "note"}
+	switch src := s.source.(type) {
+	case *MongoSource:
+		database := src.AdminClient().Database(Schema(s))
+		structuredColumns := []*protos.ColumnSetting{
+			{SourceName: "val", DestinationType: "Nullable(String)"},
+			{SourceName: "note", DestinationType: "Nullable(String)"},
+		}
+		source.CreateTable = func(table string) string {
+			require.NoError(s.t, database.CreateCollection(ctx, table))
+			return AttachSchema(s, table)
+		}
+		source.Mapping = func(sourceTableIdentifier string, dstTable string) *protos.TableMapping {
+			return &protos.TableMapping{
+				SourceTableIdentifier:      sourceTableIdentifier,
+				DestinationTableIdentifier: dstTable,
+				StructuredIngestionConfig:  &protos.StructuredIngestionTableConfig{Enabled: true},
+				Columns:                    structuredColumns,
+			}
+		}
+		source.Exclude = func(mapping *protos.TableMapping) *protos.TableMapping {
+			mapping = proto.CloneOf(mapping)
+			mapping.Columns = structuredColumns[:1]
+			return mapping
+		}
+		source.Insert = func(table string, id int, val string) {
+			_, err := database.Collection(table).InsertOne(ctx,
+				bson.D{{Key: "_id", Value: id}, {Key: "val", Value: val}, {Key: "note", Value: "n"}})
+			require.NoError(s.t, err)
+		}
+		source.Delete = func(table string, id int) {
+			res, err := database.Collection(table).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+			require.NoError(s.t, err)
+			require.Equal(s.t, int64(1), res.DeletedCount)
+		}
+	case *PostgresSource, *MySqlSource:
+		source.CreateTable = func(table string) string {
+			require.NoError(s.t, s.source.Exec(ctx,
+				fmt.Sprintf("CREATE TABLE %s(id int primary key, val text, note text)", AttachSchema(s, table))))
+			return AttachSchema(s, table)
+		}
+		source.Mapping = func(sourceTableIdentifier string, dstTable string) *protos.TableMapping {
+			return &protos.TableMapping{SourceTableIdentifier: sourceTableIdentifier, DestinationTableIdentifier: dstTable}
+		}
+		source.Exclude = func(mapping *protos.TableMapping) *protos.TableMapping {
+			mapping = proto.CloneOf(mapping)
+			mapping.Exclude = []string{"note"}
+			return mapping
+		}
+		source.Insert = func(table string, id int, val string) {
+			require.NoError(s.t, s.source.Exec(ctx,
+				fmt.Sprintf("INSERT INTO %s(id, val, note) VALUES (%d, '%s', 'n')", AttachSchema(s, table), id, val)))
+		}
+		source.Delete = func(table string, id int) {
+			require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE id = %d", AttachSchema(s, table), id)))
+		}
+	default:
+		require.Fail(s.t, fmt.Sprintf("unknown source type %T", s.source))
 	}
-
-	connectionGen := FlowConnectionGenerationConfig{
-		FlowJobName: "table_level_resync_pending_" + s.suffix,
-		TableMappings: []*protos.TableMapping{
-			{SourceTableIdentifier: resyncSource, DestinationTableIdentifier: resyncDestination},
-			{SourceTableIdentifier: retainedSource, DestinationTableIdentifier: retainedDestination},
-		},
-		Destination: s.ch.Peer().Name,
-	}
-	flowConfig := connectionGen.GenerateFlowConnectionConfigs(s)
-	flowConfig.DoInitialSnapshot = true
-	// one record per batch, so every insert below is its own batch
-	flowConfig.MaxBatchSize = 1
-	flowConfig.IdleTimeoutSeconds = 1
-
-	response, err := s.CreateCDCFlow(ctx, &protos.CreateCDCFlowRequest{ConnectionConfigs: flowConfig})
-	require.NoError(s.t, err)
-	require.NotNil(s.t, response)
-
-	tc := NewTemporalClient(s.t)
-	env, err := GetPeerflow(ctx, s.catalog, tc, flowConfig.FlowJobName)
-	require.NoError(s.t, err)
-	SetupCDCFlowStatusQuery(s.t, env, flowConfig)
-	EnvWaitFor(s.t, env, 3*time.Minute, "wait for table-resync mirror to enter CDC", func() bool {
-		return env.GetFlowStatus(s.t) == protos.FlowStatus_STATUS_RUNNING
-	})
-	EnvWaitForEqualTablesWithNames(env, s.ch, "initial resynced table", "table_resync_pending_a", resyncDestination, "id,val")
-	EnvWaitForEqualTablesWithNames(env, s.ch, "initial retained table", "table_resync_pending_b", retainedDestination, "id,val")
-
-	ch, err := connclickhouse.Connect(ctx, nil, s.ch.Peer().GetClickhouseConfig())
-	require.NoError(s.t, err)
-	defer ch.Close()
-
-	getBatchIDs := func() (int64, int64) {
-		var syncBatchID, normalizeBatchID pgtype.Int8
-		require.NoError(s.t, s.catalog.QueryRow(ctx,
-			"SELECT sync_batch_id, normalize_batch_id FROM metadata_last_sync_state WHERE job_name = $1",
-			flowConfig.FlowJobName,
-		).Scan(&syncBatchID, &normalizeBatchID))
-		return syncBatchID.Int64, normalizeBatchID.Int64
-	}
-	rawTable := s.ch.connector.GetRawTableName(flowConfig.FlowJobName)
-	countRawRows := func(maxBatchID int64) uint64 {
-		var count uint64
-		require.NoError(s.t, ch.QueryRow(ctx, fmt.Sprintf(
-			"SELECT count() FROM %s WHERE _peerdb_destination_table_name = %s AND _peerdb_batch_id <= %d",
-			clickhouse.QuoteIdentifier(rawTable), clickhouse.QuoteLiteral(resyncDestination), maxBatchID,
-		)).Scan(&count))
-		return count
-	}
-
-	// Block normalize of the resynced table. The first batch is copied into the raw table before
-	// normalize gets stuck on its INSERT, later batches stay in S3 stages.
-	cleanupSlowInsert, err := s.ch.CreateSlowInsertViaMV(resyncDestination, 600)
-	require.NoError(s.t, err)
-	cleanupSlowInsertOnce := sync.OnceFunc(cleanupSlowInsert)
-	defer cleanupSlowInsertOnce()
-
-	require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf(
-		"INSERT INTO %s(id, val) VALUES (2, 'raw-table')", resyncSource)))
-	EnvWaitFor(s.t, env, 3*time.Minute, "normalize insert into resynced table to be stuck", func() bool {
-		var count uint64
-		err := ch.QueryRow(ctx, fmt.Sprintf(
-			`SELECT count() FROM system.processes WHERE current_database = currentDatabase() AND query ILIKE '%s'`,
-			"INSERT INTO%"+resyncDestination+"%")).Scan(&count)
-		return err == nil && count > 0
-	})
-	rawTableBatchID, _ := getBatchIDs()
-	require.Equal(s.t, uint64(1), countRawRows(rawTableBatchID))
-
-	require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf(
-		"INSERT INTO %s(id, val) VALUES (3, 's3-stage')", resyncSource)))
-	require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf(
-		"INSERT INTO %s(id, val) VALUES (2, 'pending')", retainedSource)))
-	EnvWaitFor(s.t, env, 3*time.Minute, "wait for batches synced after normalize got stuck", func() bool {
-		syncBatchID, _ := getBatchIDs()
-		return syncBatchID >= rawTableBatchID+2
-	})
-
-	_, err = s.FlowStateChange(ctx, &protos.FlowStateChangeRequest{
-		FlowJobName:        flowConfig.FlowJobName,
-		RequestedFlowState: protos.FlowStatus_STATUS_PAUSED,
-	})
-	require.NoError(s.t, err)
-	EnvWaitFor(s.t, env, 3*time.Minute, "wait for pause before table resync", func() bool {
-		return env.GetFlowStatus(s.t) == protos.FlowStatus_STATUS_PAUSED
-	})
-	cleanupSlowInsertOnce()
-	syncBatchAtPause, normalizeBatchAtPause := getBatchIDs()
-	require.Less(s.t, normalizeBatchAtPause, syncBatchAtPause, "mirror must be paused with pending batches")
-
-	_, err = s.FlowStateChange(ctx, &protos.FlowStateChangeRequest{
-		FlowJobName:        flowConfig.FlowJobName,
-		RequestedFlowState: protos.FlowStatus_STATUS_RUNNING,
-		FlowConfigUpdate: &protos.FlowConfigUpdate{
-			Update: &protos.FlowConfigUpdate_CdcFlowConfigUpdate{
-				CdcFlowConfigUpdate: &protos.CDCFlowConfigUpdate{
-					ResyncTables: []*protos.TableMapping{proto.CloneOf(flowConfig.TableMappings[0])},
-				},
-			},
-		},
-	})
-	require.NoError(s.t, err)
-	EnvWaitFor(s.t, env, 5*time.Minute, "wait for table-level resync to finish", func() bool {
-		return env.GetFlowStatus(s.t) == protos.FlowStatus_STATUS_RUNNING
-	})
-
-	// Normalize only runs after a new batch is synced, which also normalizes the pending batches.
-	require.NoError(s.t, s.source.Exec(ctx, fmt.Sprintf(
-		"INSERT INTO %s(id, val) VALUES (4, 'after-resync')", resyncSource)))
-	EnvWaitFor(s.t, env, 5*time.Minute, "wait for pending batches to be normalized", func() bool {
-		_, normalizeBatchID := getBatchIDs()
-		return normalizeBatchID > syncBatchAtPause
-	})
-	EnvWaitForEqualTablesWithNames(env, s.ch, "resynced table after resync", "table_resync_pending_a", resyncDestination, "id,val")
-	EnvWaitForEqualTablesWithNames(env, s.ch, "retained table after resync", "table_resync_pending_b", retainedDestination, "id,val")
-
-	// Snapshot rows have _peerdb_version 0, normalized CDC rows have their commit timestamp. Rows 2 and 3
-	// must only come from the resync snapshot, not from the pending batches; row 4 comes from CDC.
-	var pendingRowsNormalized, cdcRowsNormalized uint64
-	require.NoError(s.t, ch.QueryRow(ctx, fmt.Sprintf(
-		"SELECT countIf(_peerdb_version > 0 AND id < 4), countIf(_peerdb_version > 0 AND id = 4) FROM %s FINAL",
-		clickhouse.QuoteIdentifier(resyncDestination))).Scan(&pendingRowsNormalized, &cdcRowsNormalized))
-	require.Zero(s.t, pendingRowsNormalized, "pending batches must not be normalized into the resynced table")
-	require.Equal(s.t, uint64(1), cdcRowsNormalized, "CDC after the resync must be normalized into the resynced table")
-	require.Zero(s.t, countRawRows(rawTableBatchID), "pending raw rows of the resynced table must be removed")
-
-	env.Cancel(ctx)
-	RequireEnvCanceled(s.t, env)
+	return source
 }
 
 func (s APITestSuite) TestResyncSourceTableMissing() {
