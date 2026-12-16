@@ -58,7 +58,7 @@ func TestNumericSampleToInt64(t *testing.T) {
 		{id: math.Inf(-1)},
 		{id: 1e300},
 		{id: float64(math.MaxInt64)}, // rounds up to 2^63, which overflows int64
-		{id: "flipboard.app"},
+		{id: "invalid"},
 	} {
 		v, ok := numericSampleToInt64(rawValueOf(t, tc.id))
 		require.Equal(t, tc.ok, ok, "id %v", tc.id)
@@ -199,11 +199,12 @@ func TestComputeSampledBoundaries(t *testing.T) {
 	})
 
 	t.Run("outlier does not skew boundaries", func(t *testing.T) {
-		// Nearly all _ids are below 1,000; one outlier stretches the range.
-		samples := make([]int64, 0, 99)
+		// Nearly all _ids are below 1,000; a sampled outlier and the max stretch the range.
+		samples := make([]int64, 0, 100)
 		for v := int64(10); v < 1_000; v += 10 {
 			samples = append(samples, v)
 		}
+		samples = append(samples, 8_000_000_000)
 		ranges := computeSampledBoundaries(1, 9_000_000_000, samples, 4, cmp.Compare[int64])
 		require.Len(t, ranges, 4)
 		assertContiguous(t, ranges, 1, 9_000_000_000)

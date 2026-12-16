@@ -32,7 +32,8 @@ const (
 // default _id index) and dispatches to a type-specific partitioner:
 //   - ObjectID  -> sampling-based quantile boundaries when sampleObjectIDs is set (default),
 //     or uniform division of the 12-byte ObjectID keyspace
-//   - Int32/64  -> sampling-based quantile boundaries
+//   - Int32/64  -> sampling-based quantile boundaries, or uniform division of the
+//     numeric range when sampling fails or yields too few boundaries
 //   - String    -> sampling-based quantile boundaries
 //
 // Mixed-type _id, Double, or any other type fall back to a full-table partition.
