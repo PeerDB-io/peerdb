@@ -48,6 +48,7 @@ const (
 	MongoShutdownInProgress              = "(ShutdownInProgress)"
 	MongoInterruptedDueToReplStateChange = "(InterruptedDueToReplStateChange) operation was interrupted"
 	MongoIncompleteReadOfMessageHeader   = "incomplete read of message header"
+	MongoUnableToWriteWireMessage        = "unable to write wire message to network"
 	MongoTLSInvalidServerCertSignature   = "tls: invalid signature by the server certificate"
 	MongoInvalidResumeToken              = "Invalid resume token"
 	MongoTooManyCursorsOpened            = "Cannot open a new cursor since too many cursors are already opened"
@@ -1032,6 +1033,12 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		}
 
 		if mongoCmdErr.HasErrorMessage(MongoIncompleteReadOfMessageHeader) {
+			return ErrorRetryRecoverable, mongoErrorInfo
+		}
+
+		// The driver closes a connection whose socket write failed, so the retry runs on a new one.
+		// https://github.com/mongodb/mongo-go-driver/blob/v2.10.1/x/mongo/driver/topology/connection.go#L420-L429
+		if mongoCmdErr.HasErrorMessage(MongoUnableToWriteWireMessage) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 

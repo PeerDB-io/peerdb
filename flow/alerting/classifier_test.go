@@ -1392,6 +1392,35 @@ func TestMongosShutdownInProgressDuringHandshakeShouldBeIgnored(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestMongoPingWriteTimeoutShouldBeRecoverable(t *testing.T) {
+	connErr := topology.ConnectionError{
+		ConnectionID: "newcomer-shard-00-01.hilcj.mongodb.net:27017[-9]",
+		Wrapped: fmt.Errorf("%w: client timed out waiting for server response: "+
+			"write tcp 192.0.2.78:60758->198.51.100.212:27017: write: connection timed out", context.DeadlineExceeded),
+	}
+	// the driver wraps network errors without a code and copies the connection error text into the message
+	networkErr := driver.Error{
+		//nolint:lll // production error text
+		Message: "connection(newcomer-shard-00-01.hilcj.mongodb.net:27017[-9]) unable to write wire message to network: context deadline exceeded: client timed out waiting for server response: write tcp 192.0.2.78:60758->198.51.100.212:27017: write: connection timed out",
+		Labels:  []string{driver.NetworkError},
+		Wrapped: connErr,
+	}
+	cmdErr := mongo.CommandError{
+		Code:    networkErr.Code,
+		Message: networkErr.Message,
+		Labels:  networkErr.Labels,
+		Name:    networkErr.Name,
+		Wrapped: networkErr,
+	}
+	err := fmt.Errorf("connection to source down: %w", fmt.Errorf("failed to ping MongoDB: %w", cmdErr))
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorRetryRecoverable, errorClass, "Unexpected error class")
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "0",
+	}, errInfo, "Unexpected error info")
+}
+
 func TestMongoPoolErrorShouldBeRecoverable(t *testing.T) {
 	//nolint:lll
 	err := fmt.Errorf("change stream error: connection pool for abc.123.mongodb.net:27017 was cleared because another operation failed with: (InterruptedDueToReplStateChange) operation was interrupted")
