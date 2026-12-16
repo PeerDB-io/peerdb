@@ -813,7 +813,7 @@ func (s CockroachDBSuite) Test_CDC_Exactly_Once_Across_Batches() {
 			LastOffset:             offset,
 			MaxBatchSize:           1000,
 			InternalVersion:        shared.InternalVersion_Latest,
-			IdleTimeout:            5 * time.Second,
+			IdleTimeout:            10 * time.Second,
 		}
 	}
 
