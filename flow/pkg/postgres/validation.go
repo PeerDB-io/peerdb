@@ -111,3 +111,53 @@ func CheckTablesNotExcludedFromPublication(
 	}
 	return nil
 }
+
+// CheckChildTablesReadable rejects descendants of tables that a CTID-partitioned snapshot reads directly,
+// where a parent's SELECT grant doesn't apply, and that lack schema USAGE or table-level SELECT.
+func CheckChildTablesReadable(ctx context.Context, conn *pgx.Conn, tables []*common.QualifiedTable) error {
+	if len(tables) == 0 {
+		return nil
+	}
+	schemas := make([]string, 0, len(tables))
+	names := make([]string, 0, len(tables))
+	for _, table := range tables {
+		schemas = append(schemas, table.Namespace)
+		names = append(names, table.Table)
+	}
+	// Only tables with relhassubclass are expanded.
+	rows, err := conn.Query(ctx, `
+		WITH RECURSIVE descendants(oid) AS (
+			SELECT i.inhrelid
+			FROM unnest($1::text[], $2::text[]) AS selected(schema_name, table_name)
+			JOIN pg_namespace n ON n.nspname = selected.schema_name
+			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = selected.table_name
+			JOIN pg_inherits i ON i.inhparent = c.oid
+			WHERE c.relhassubclass
+			UNION
+			SELECT i.inhrelid FROM descendants d JOIN pg_inherits i ON i.inhparent = d.oid
+		)
+		SELECT ch.nspname, ch.relname
+		FROM descendants d
+		-- the recursive CTE's row count is guessed, and a high guess makes the planner seq scan pg_class;
+		-- OFFSET 0 keeps this an index lookup per descendant
+		CROSS JOIN LATERAL (
+			SELECT c.relname, c.relkind, c.relnamespace, n.nspname
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.oid = d.oid
+			OFFSET 0
+		) ch
+		WHERE ch.relkind = 'r'
+		AND (NOT has_schema_privilege(ch.relnamespace, 'USAGE') OR NOT has_table_privilege(d.oid, 'SELECT'))
+		ORDER BY ch.nspname, ch.relname`, schemas, names)
+	if err != nil {
+		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
+	}
+	unreadable, err := pgx.CollectRows(rows, pgx.RowToStructByPos[common.QualifiedTable])
+	if err != nil {
+		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
+	}
+	if len(unreadable) != 0 {
+		return common.NewChildTablesNotReadableError(unreadable)
+	}
+	return nil
+}

@@ -90,7 +90,7 @@ func (c *PostgresConnector) CheckSourceTables(
 	if len(missingTables) > 0 {
 		return common.NewSourceTablesMissingError(missingTables)
 	}
-	if err := c.checkChildTablesReadable(ctx, tables); err != nil {
+	if err := pkg_pg.CheckChildTablesReadable(ctx, c.conn, tables); err != nil {
 		return err
 	}
 
@@ -171,57 +171,6 @@ func (c *PostgresConnector) ctidSnapshotTables(
 		}
 	}
 	return tables, nil
-}
-
-// Snapshots read child tables directly, and a parent's SELECT grant doesn't cover them. Each child needs schema USAGE
-// and table-level SELECT; column grants are not accepted, as they don't restrict CDC and rarely cover ctid.
-func (c *PostgresConnector) checkChildTablesReadable(ctx context.Context, tables []*common.QualifiedTable) error {
-	if len(tables) == 0 {
-		return nil
-	}
-	schemas := make([]string, 0, len(tables))
-	names := make([]string, 0, len(tables))
-	for _, table := range tables {
-		schemas = append(schemas, table.Namespace)
-		names = append(names, table.Table)
-	}
-	// Only tables with relhassubclass are expanded. Partitioned children hold no rows, and foreign children have no
-	// local blocks, so the snapshot reads neither.
-	rows, err := c.conn.Query(ctx, `
-		WITH RECURSIVE descendants(oid) AS (
-			SELECT i.inhrelid
-			FROM unnest($1::text[], $2::text[]) AS selected(schema_name, table_name)
-			JOIN pg_namespace n ON n.nspname = selected.schema_name
-			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = selected.table_name
-			JOIN pg_inherits i ON i.inhparent = c.oid
-			WHERE c.relhassubclass
-			UNION
-			SELECT i.inhrelid FROM descendants d JOIN pg_inherits i ON i.inhparent = d.oid
-		)
-		SELECT ch.nspname, ch.relname
-		FROM descendants d
-		-- the recursive CTE's row count is guessed, and a high guess makes the planner seq scan pg_class;
-		-- OFFSET 0 keeps this an index lookup per descendant
-		CROSS JOIN LATERAL (
-			SELECT c.relname, c.relkind, c.relnamespace, n.nspname
-			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.oid = d.oid
-			OFFSET 0
-		) ch
-		WHERE ch.relkind = 'r'
-		AND (NOT has_schema_privilege(ch.relnamespace, 'USAGE') OR NOT has_table_privilege(d.oid, 'SELECT'))
-		ORDER BY ch.nspname, ch.relname`, schemas, names)
-	if err != nil {
-		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
-	}
-	unreadable, err := pgx.CollectRows(rows, pgx.RowToStructByPos[common.QualifiedTable])
-	if err != nil {
-		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
-	}
-	if len(unreadable) != 0 {
-		return common.NewChildTablesNotReadableError(unreadable)
-	}
-	return nil
 }
 
 func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, username string) error {
