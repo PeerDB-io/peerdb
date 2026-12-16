@@ -74,7 +74,9 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 			CREATE TABLE {schema}.unreadable_2023 PARTITION OF {schema}.unreadable
 				FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');
 			CREATE TABLE {schema}.unreadable_2024 PARTITION OF {schema}.unreadable
-				FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+				FOR VALUES FROM ('2024-01-01') TO ('2025-01-01') PARTITION BY RANGE (created_at);
+			CREATE TABLE {schema}.unreadable_2024h1 PARTITION OF {schema}.unreadable_2024
+				FOR VALUES FROM ('2024-01-01') TO ('2024-07-01');
 			GRANT SELECT ON {schema}.unreadable, {schema}.unreadable_2023 TO `+role)
 
 		err := connector.CheckSourceTables(t.Context(),
@@ -82,7 +84,7 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 			[]*protos.TableMapping{snapshotMapping("unreadable")}, "", true, ctidSnapshot("unreadable"))
 		unreadable, ok := errors.AsType[*common.ChildTablesNotReadableError](err)
 		require.True(t, ok, err)
-		require.Equal(t, []common.QualifiedTable{{Namespace: schema, Table: "unreadable_2024"}}, unreadable.Tables)
+		require.Equal(t, []common.QualifiedTable{{Namespace: schema, Table: "unreadable_2024h1"}}, unreadable.Tables)
 	})
 
 	t.Run("child in a schema without usage", func(t *testing.T) {
@@ -114,6 +116,26 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 			[]*common.QualifiedTable{{Namespace: schema, Table: "columns"}},
 			[]*protos.TableMapping{mapping}, "", true, ctidSnapshot("columns"))
 		require.ErrorContains(t, err, schema+".columns_archive")
+	})
+
+	t.Run("names differing only in case are distinct", func(t *testing.T) {
+		setup(t, `
+			CREATE TABLE {schema}."Cased" (id INT NOT NULL) PARTITION BY HASH (id);
+			CREATE TABLE {schema}."Cased_p0" PARTITION OF {schema}."Cased" FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+			CREATE TABLE {schema}.cased (id INT NOT NULL) PARTITION BY HASH (id);
+			CREATE TABLE {schema}.cased_p0 PARTITION OF {schema}.cased FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+			GRANT SELECT ON {schema}."Cased", {schema}.cased, {schema}.cased_p0 TO `+role)
+
+		require.NoError(t, connector.CheckSourceTables(t.Context(),
+			[]*common.QualifiedTable{{Namespace: schema, Table: "cased"}},
+			[]*protos.TableMapping{snapshotMapping("cased")}, "", true, ctidSnapshot("cased")))
+
+		err := connector.CheckSourceTables(t.Context(),
+			[]*common.QualifiedTable{{Namespace: schema, Table: "Cased"}},
+			[]*protos.TableMapping{snapshotMapping("Cased")}, "", true, ctidSnapshot("Cased"))
+		unreadable, ok := errors.AsType[*common.ChildTablesNotReadableError](err)
+		require.True(t, ok, err)
+		require.Equal(t, []common.QualifiedTable{{Namespace: schema, Table: "Cased_p0"}}, unreadable.Tables)
 	})
 
 	t.Run("only tables in the ctid snapshot set are checked", func(t *testing.T) {
