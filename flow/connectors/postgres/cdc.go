@@ -163,7 +163,7 @@ func (c *PostgresConnector) NewPostgresCDCSource(ctx context.Context, cdcConfig 
 	if err != nil {
 		return nil, fmt.Errorf("error getting major version: %w", err)
 	}
-	if majorVersion >= shared.POSTGRES_13 {
+	if majorVersion >= pkg_pg.POSTGRES_13 {
 		if err := c.conn.QueryRow(ctx,
 			"SELECT COALESCE(pubviaroot, false) FROM pg_publication WHERE pubname=$1",
 			cdcConfig.Publication,

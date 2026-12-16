@@ -190,7 +190,7 @@ func (c *PostgresConnector) MaybeStartReplication(
 	slotName string,
 	publicationName string,
 	lastOffset int64,
-	pgVersion shared.PGVersion,
+	pgVersion pkg_pg.PGVersion,
 ) error {
 	if c.replState != nil && (c.replState.Offset != lastOffset ||
 		c.replState.Slot != slotName ||
@@ -234,7 +234,7 @@ func (c *PostgresConnector) MaybeStartReplication(
 	return nil
 }
 
-func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion shared.PGVersion,
+func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion pkg_pg.PGVersion,
 ) (pglogrepl.StartReplicationOptions, error) {
 	pluginArguments := append(make([]string, 0, 3), "proto_version '1'")
 
@@ -245,7 +245,7 @@ func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion
 		return pglogrepl.StartReplicationOptions{}, fmt.Errorf("publication name is not set")
 	}
 
-	if pgVersion >= shared.POSTGRES_14 {
+	if pgVersion >= pkg_pg.POSTGRES_14 {
 		pluginArguments = append(pluginArguments, "messages 'true'")
 	}
 

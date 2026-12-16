@@ -14,6 +14,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
@@ -36,11 +37,11 @@ type execer interface {
 // capture, by doing what TrackTables does in a transaction that is rolled back. Logical decoding
 // messages reach pgoutput only from Postgres 14 on.
 func CheckCapture(ctx context.Context, conn *pgx.Conn, sourceTables []string) error {
-	pgVersion, err := shared.GetMajorVersion(ctx, conn)
+	pgVersion, err := pkg_pg.GetMajorVersion(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("failed to get Postgres version: %w", err)
 	}
-	if pgVersion < shared.POSTGRES_14 {
+	if pgVersion < pkg_pg.POSTGRES_14 {
 		return fmt.Errorf("DDL replication requires Postgres 14 or later on the source, found %d", pgVersion)
 	}
 	installed, err := InstalledVersion(ctx, conn)

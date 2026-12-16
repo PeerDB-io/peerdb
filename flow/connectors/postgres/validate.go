@@ -19,7 +19,6 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
-	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
 func (c *PostgresConnector) ValidateCheck(ctx context.Context) error {
@@ -32,7 +31,7 @@ func (c *PostgresConnector) ValidateCheck(ctx context.Context) error {
 		return err
 	}
 
-	if pgversion < shared.POSTGRES_12 {
+	if pgversion < pkg_pg.POSTGRES_12 {
 		return fmt.Errorf("postgres must be of PG12 or above. Current version: %d", pgversion)
 	}
 	return nil
@@ -144,7 +143,7 @@ func (c *PostgresConnector) CheckSourceTables(
 			if err != nil {
 				return err
 			}
-			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
+			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, pgVersion, pubName, tableNames); err != nil {
 				return err
 			}
 		}
@@ -280,7 +279,7 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 		return fmt.Errorf("check replication permissions: conn is nil")
 	}
 
-	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
+	serverVersion, err := pkg_pg.GetMajorVersion(ctx, c.conn)
 	if err != nil {
 		return fmt.Errorf("failed to get server version: %w", err)
 	}
@@ -329,7 +328,7 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 	}
 
 	if inRecovery {
-		if serverVersion < shared.POSTGRES_16 {
+		if serverVersion < pkg_pg.POSTGRES_16 {
 			return fmt.Errorf("cannot create replication slots on a standby server with version <16")
 		}
 
@@ -449,7 +448,7 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 	if err != nil {
 		return fmt.Errorf("failed to get destination Postgres version: %w", err)
 	}
-	if pgVersion < shared.POSTGRES_15 {
+	if pgVersion < pkg_pg.POSTGRES_15 {
 		return fmt.Errorf("destination Postgres version %d is not supported, Postgres 15 or later is required "+
 			"so that unchanged TOAST values are preserved during CDC", pgVersion/10000)
 	}

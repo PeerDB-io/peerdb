@@ -15,7 +15,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
-	"github.com/PeerDB-io/peerdb/flow/shared"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 func createSchema(t *testing.T, conn *pgx.Conn) string {
@@ -228,7 +228,7 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 	t.Cleanup(func() { connector.Close() })
 	version, err := connector.MajorVersion(ctx)
 	require.NoError(t, err)
-	if version < shared.POSTGRES_19 {
+	if version < pkg_pg.POSTGRES_19 {
 		t.Skip("FOR ALL TABLES EXCEPT needs Postgres 19")
 	}
 
@@ -254,7 +254,7 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 			qualified = append(qualified, &common.QualifiedTable{Namespace: schema, Table: table})
 			mappings = append(mappings, &protos.TableMapping{SourceTableIdentifier: schema + "." + table})
 		}
-		return connector.CheckSourceTables(ctx, qualified, mappings, pubName, false)
+		return connector.CheckSourceTables(ctx, qualified, mappings, pubName, false, nil)
 	}
 
 	require.NoError(t, check("kept"))

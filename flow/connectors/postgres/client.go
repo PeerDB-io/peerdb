@@ -18,6 +18,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
@@ -297,19 +298,19 @@ func getSlotInfo(
 	peerdbManagedOnly bool,
 	customSlotNames []string,
 ) ([]*protos.SlotInfo, error) {
-	pgversion, err := shared.GetMajorVersion(ctx, conn)
+	pgversion, err := pkg_pg.GetMajorVersion(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
 	walStatusSelect := "prs.wal_status"
 	safeWalSizeSelect := "prs.safe_wal_size"
-	if pgversion < shared.POSTGRES_13 {
+	if pgversion < pkg_pg.POSTGRES_13 {
 		walStatusSelect = "'unknown'"
 		safeWalSizeSelect = "NULL::bigint"
 	}
 
 	ldwMBSelect := "NULL::bigint"
-	if pgversion >= shared.POSTGRES_13 {
+	if pgversion >= pkg_pg.POSTGRES_13 {
 		ldwMBSelect = `(
 			SELECT (pg_size_bytes(setting || COALESCE(unit,'')) / 1024 / 1024)::bigint
 			FROM pg_settings WHERE name='logical_decoding_work_mem'
@@ -323,7 +324,7 @@ func getSlotInfo(
 		NULL::bigint
 	`
 	statsJoin := ""
-	if pgversion >= shared.POSTGRES_14 {
+	if pgversion >= pkg_pg.POSTGRES_14 {
 		statsSelect = `
 			EXTRACT(EPOCH FROM psrs.stats_reset)::bigint,
 			psrs.spill_txns,
@@ -553,7 +554,7 @@ func (c *PostgresConnector) CreatePublication(
 		return fmt.Errorf("[publication-creation] error checking Postgres version: %w", err)
 	}
 	var pubViaRootString string
-	if pgversion >= shared.POSTGRES_13 {
+	if pgversion >= pkg_pg.POSTGRES_13 {
 		pubViaRootString = " WITH(publish_via_partition_root=true)"
 	}
 	// Create the publication to help filter changes only for the given tables
@@ -629,7 +630,7 @@ func (c *PostgresConnector) createSlotAndPublication(
 				return model.SetupReplicationResult{}, fmt.Errorf("[slot] error checking if in recovery: %w", err)
 			}
 
-			if pgversion >= shared.POSTGRES_17 && !isInRecovery {
+			if pgversion >= pkg_pg.POSTGRES_17 && !isInRecovery {
 				optionsString = " (FAILOVER 'true')"
 			}
 		}
@@ -652,14 +653,14 @@ func (c *PostgresConnector) createSlotAndPublication(
 				Conn:             nil,
 				SlotName:         res.SlotName,
 				SnapshotName:     "",
-				SupportsTIDScans: pgversion >= shared.POSTGRES_13,
+				SupportsTIDScans: pgversion >= pkg_pg.POSTGRES_13,
 			}, nil
 		}
 		return model.SetupReplicationResult{
 			Conn:             conn,
 			SlotName:         res.SlotName,
 			SnapshotName:     res.SnapshotName,
-			SupportsTIDScans: pgversion >= shared.POSTGRES_13,
+			SupportsTIDScans: pgversion >= pkg_pg.POSTGRES_13,
 		}, nil
 	} else {
 		c.logger.Info("Replication slot already exists", slog.String("slot", slot))
@@ -783,9 +784,9 @@ func (c *PostgresConnector) jobMetadataExists(ctx context.Context, jobName strin
 	return result.Bool, nil
 }
 
-func (c *PostgresConnector) MajorVersion(ctx context.Context) (shared.PGVersion, error) {
+func (c *PostgresConnector) MajorVersion(ctx context.Context) (pkg_pg.PGVersion, error) {
 	if c.pgVersion == 0 {
-		pgVersion, err := shared.GetMajorVersion(ctx, c.conn)
+		pgVersion, err := pkg_pg.GetMajorVersion(ctx, c.conn)
 		if err != nil {
 			return 0, err
 		}

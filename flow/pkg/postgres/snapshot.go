@@ -19,11 +19,11 @@ func DefaultSnapshotPartitionKeys(
 ) (map[string]string, error) {
 	keys := make(map[string]string, len(tables))
 
-	var serverVersion int
-	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&serverVersion); err != nil {
-		return nil, fmt.Errorf("failed to determine server version: %w", err)
+	serverVersion, err := GetMajorVersion(ctx, conn)
+	if err != nil {
+		return nil, err
 	}
-	if serverVersion < 140000 {
+	if serverVersion < POSTGRES_14 {
 		// older versions fall back to full table partitions anyway; nothing more to do
 		logger.Warn("Postgres version does not support TID scans, falling back to full table partitions")
 		return keys, nil

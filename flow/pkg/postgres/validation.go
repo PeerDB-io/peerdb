@@ -30,15 +30,13 @@ func CheckUnsupportedDatabase(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-const postgres19 = 190000
-
 // CheckWalLevel checks that the server's WAL level allows logical decoding.
 // From PG19 a primary with wal_level=replica enables logical decoding on the first logical slot,
 // and a standby can decode only once its primary has.
 func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
-	var serverVersion int32
-	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::INTEGER").Scan(&serverVersion); err != nil {
-		return fmt.Errorf("failed to get server version: %w", err)
+	serverVersion, err := GetMajorVersion(ctx, conn)
+	if err != nil {
+		return err
 	}
 	var inRecovery bool
 	if err := conn.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&inRecovery); err != nil {
@@ -49,7 +47,7 @@ func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
 		return err
 	}
 	var effectiveWalLevel string
-	if serverVersion >= postgres19 && inRecovery {
+	if serverVersion >= POSTGRES_19 && inRecovery {
 		if err := conn.QueryRow(ctx, "SHOW effective_wal_level").Scan(&effectiveWalLevel); err != nil {
 			return err
 		}
@@ -57,8 +55,8 @@ func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
 	return checkWalLevel(serverVersion, inRecovery, walLevel, effectiveWalLevel)
 }
 
-func checkWalLevel(serverVersion int32, inRecovery bool, walLevel string, effectiveWalLevel string) error {
-	pg19AndAbove := serverVersion >= postgres19
+func checkWalLevel(serverVersion PGVersion, inRecovery bool, walLevel string, effectiveWalLevel string) error {
+	pg19AndAbove := serverVersion >= POSTGRES_19
 	switch {
 	case !pg19AndAbove && walLevel != "logical":
 		return errors.New("wal_level is not logical")
@@ -74,9 +72,9 @@ func checkWalLevel(serverVersion int32, inRecovery bool, walLevel string, effect
 // CheckTablesNotExcludedFromPublication rejects tables that a FOR ALL TABLES publication leaves out
 // with EXCEPT, which Postgres 19 added. Excluding a partitioned table also excludes its partitions.
 func CheckTablesNotExcludedFromPublication(
-	ctx context.Context, conn *pgx.Conn, serverVersion int32, pubName string, tables []*common.QualifiedTable,
+	ctx context.Context, conn *pgx.Conn, serverVersion PGVersion, pubName string, tables []*common.QualifiedTable,
 ) error {
-	if serverVersion < postgres19 {
+	if serverVersion < POSTGRES_19 {
 		return nil
 	}
 
