@@ -3,6 +3,7 @@
 package connpostgres
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 func TestCheckSourceTablesChildTables(t *testing.T) {
@@ -78,7 +80,9 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 		err := connector.CheckSourceTables(t.Context(),
 			[]*common.QualifiedTable{{Namespace: schema, Table: "unreadable"}},
 			[]*protos.TableMapping{snapshotMapping("unreadable")}, "", true, ctidSnapshot("unreadable"))
-		require.ErrorContains(t, err, fmt.Sprintf("%[1]s.unreadable (%[1]s.unreadable_2024)", schema))
+		unreadable, ok := errors.AsType[*common.ChildTablesNotReadableError](err)
+		require.True(t, ok, err)
+		require.Equal(t, []common.QualifiedTable{{Namespace: schema, Table: "unreadable_2024"}}, unreadable.Tables)
 	})
 
 	t.Run("child in a schema without usage", func(t *testing.T) {
@@ -97,7 +101,7 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 		require.ErrorContains(t, err, schema+"_other.other_child")
 	})
 
-	t.Run("column grants cover selected columns only", func(t *testing.T) {
+	t.Run("column grants on a child are not enough", func(t *testing.T) {
 		setup(t, `
 			CREATE TABLE {schema}.columns (id INT NOT NULL, secret TEXT);
 			CREATE TABLE {schema}.columns_archive () INHERITS ({schema}.columns);
@@ -106,13 +110,9 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 
 		mapping := snapshotMapping("columns")
 		mapping.Exclude = []string{"secret"}
-		require.NoError(t, connector.CheckSourceTables(t.Context(),
-			[]*common.QualifiedTable{{Namespace: schema, Table: "columns"}},
-			[]*protos.TableMapping{mapping}, "", true, ctidSnapshot("columns")))
-
 		err := connector.CheckSourceTables(t.Context(),
 			[]*common.QualifiedTable{{Namespace: schema, Table: "columns"}},
-			[]*protos.TableMapping{snapshotMapping("columns")}, "", true, ctidSnapshot("columns"))
+			[]*protos.TableMapping{mapping}, "", true, ctidSnapshot("columns"))
 		require.ErrorContains(t, err, schema+".columns_archive")
 	})
 
@@ -128,6 +128,13 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 	})
 
 	t.Run("ctid snapshot tables", func(t *testing.T) {
+		version, err := connector.MajorVersion(t.Context())
+		require.NoError(t, err)
+		// Before PG 14 the default is a full-table snapshot, even with a partition count override.
+		defaultTables := map[string]struct{}{}
+		if version >= pkg_pg.POSTGRES_14 {
+			defaultTables = ctidSnapshot("default_key")
+		}
 		customKey := snapshotMapping("custom_key")
 		customKey.PartitionKey = "id"
 		mappings := []*protos.TableMapping{snapshotMapping("default_key"), customKey}
@@ -140,7 +147,7 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 			},
 			"default key only": {
 				cfg:      &protos.FlowConnectionConfigsCore{DoInitialSnapshot: true, TableMappings: mappings},
-				expected: ctidSnapshot("default_key"),
+				expected: defaultTables,
 			},
 			"single partition": {
 				cfg: &protos.FlowConnectionConfigsCore{
@@ -152,7 +159,7 @@ func TestCheckSourceTablesChildTables(t *testing.T) {
 				cfg: &protos.FlowConnectionConfigsCore{
 					DoInitialSnapshot: true, TableMappings: mappings, SnapshotNumPartitionsOverride: 4,
 				},
-				expected: ctidSnapshot("default_key"),
+				expected: defaultTables,
 			},
 		} {
 			tables, err := connector.ctidSnapshotTables(t.Context(), tc.cfg)

@@ -3,7 +3,6 @@ package connpostgres
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -52,7 +51,7 @@ func (c *PostgresConnector) CheckSourceTables(
 	// Check that we can select from all tables
 	tableArr := make([]string, 0, len(tableNames))
 	var missingTables []common.QualifiedTable
-	var childCheck childTablesCheck
+	var tables []*common.QualifiedTable
 	for idx, parsedTable := range tableNames {
 		var row pgx.Row
 		tableArr = append(tableArr, fmt.Sprintf(`(%s::text,%s::text)`,
@@ -68,9 +67,7 @@ func (c *PostgresConnector) CheckSourceTables(
 			}
 		}
 		if _, ok := ctidSnapshotTables[tableMappings[idx].SourceTableIdentifier]; ok {
-			if err := childCheck.add(parsedTable, selectedColumns); err != nil {
-				return err
-			}
+			tables = append(tables, parsedTable)
 		}
 		if len(selectedColumns) != 0 {
 			for i, col := range selectedColumns {
@@ -93,7 +90,7 @@ func (c *PostgresConnector) CheckSourceTables(
 	if len(missingTables) > 0 {
 		return common.NewSourceTablesMissingError(missingTables)
 	}
-	if err := c.checkChildTablesReadable(ctx, childCheck); err != nil {
+	if err := c.checkChildTablesReadable(ctx, tables); err != nil {
 		return err
 	}
 
@@ -176,58 +173,33 @@ func (c *PostgresConnector) ctidSnapshotTables(
 	return tables, nil
 }
 
-// Columns are a JSON array per table because Postgres arrays can't be ragged; empty means all columns.
-type childTablesCheck struct {
-	schemas []string
-	tables  []string
-	columns []string
-}
-
-func (ct *childTablesCheck) add(table *common.QualifiedTable, selectedColumns []string) error {
-	columnsJSON := ""
-	if len(selectedColumns) != 0 {
-		encoded, err := json.Marshal(selectedColumns)
-		if err != nil {
-			return fmt.Errorf("failed to encode selected columns of %s: %w", table, err)
-		}
-		columnsJSON = string(encoded)
-	}
-	ct.schemas = append(ct.schemas, table.Namespace)
-	ct.tables = append(ct.tables, table.Table)
-	ct.columns = append(ct.columns, columnsJSON)
-	return nil
-}
-
-const maxUnreadableChildTablesInError = 5
-
-// Snapshots read child tables directly, and a parent's SELECT grant doesn't cover them. Only tables with relhassubclass
-// are expanded.
-func (c *PostgresConnector) checkChildTablesReadable(ctx context.Context, check childTablesCheck) error {
-	if len(check.tables) == 0 {
+// Snapshots read child tables directly, and a parent's SELECT grant doesn't cover them. Each child needs schema USAGE
+// and table-level SELECT; column grants are not accepted, as they don't restrict CDC and rarely cover ctid.
+func (c *PostgresConnector) checkChildTablesReadable(ctx context.Context, tables []*common.QualifiedTable) error {
+	if len(tables) == 0 {
 		return nil
 	}
-	// Mirrors the snapshot's reads: each non-partitioned descendant needs schema USAGE and SELECT on the table or read columns.
+	schemas := make([]string, 0, len(tables))
+	names := make([]string, 0, len(tables))
+	for _, table := range tables {
+		schemas = append(schemas, table.Namespace)
+		names = append(names, table.Table)
+	}
+	// Only tables with relhassubclass are expanded. Partitioned children hold no rows, and foreign children have no
+	// local blocks, so the snapshot reads neither.
 	rows, err := c.conn.Query(ctx, `
-		WITH RECURSIVE selected(schema_name, table_name, columns_json) AS (
-			SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
-		), roots AS (
-			SELECT c.oid, s.schema_name, s.table_name,
-				CASE WHEN s.columns_json = '' THEN NULL
-				ELSE ARRAY(SELECT jsonb_array_elements_text(s.columns_json::jsonb)) END AS columns
-			FROM selected s
-			JOIN pg_namespace n ON n.nspname = s.schema_name
-			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = s.table_name
+		WITH RECURSIVE descendants(oid) AS (
+			SELECT i.inhrelid
+			FROM unnest($1::text[], $2::text[]) AS selected(schema_name, table_name)
+			JOIN pg_namespace n ON n.nspname = selected.schema_name
+			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = selected.table_name
+			JOIN pg_inherits i ON i.inhparent = c.oid
 			WHERE c.relhassubclass
-		), descendants(root_oid, oid) AS (
-			SELECT r.oid, i.inhrelid FROM roots r JOIN pg_inherits i ON i.inhparent = r.oid
 			UNION
-			SELECT d.root_oid, i.inhrelid FROM descendants d JOIN pg_inherits i ON i.inhparent = d.oid
+			SELECT i.inhrelid FROM descendants d JOIN pg_inherits i ON i.inhparent = d.oid
 		)
-		SELECT format('%I.%I', r.schema_name, r.table_name) AS parent_name,
-			count(*)::int AS unreadable_count,
-			(array_agg(format('%I.%I', ch.nspname, ch.relname) ORDER BY ch.nspname, ch.relname))[1:$4] AS unreadable_sample
+		SELECT ch.nspname, ch.relname
 		FROM descendants d
-		JOIN roots r ON r.oid = d.root_oid
 		-- the recursive CTE's row count is guessed, and a high guess makes the planner seq scan pg_class;
 		-- OFFSET 0 keeps this an index lookup per descendant
 		CROSS JOIN LATERAL (
@@ -236,40 +208,18 @@ func (c *PostgresConnector) checkChildTablesReadable(ctx context.Context, check 
 			WHERE c.oid = d.oid
 			OFFSET 0
 		) ch
-		WHERE ch.relkind <> 'p'
-		AND (
-			NOT has_schema_privilege(ch.relnamespace, 'USAGE')
-			OR NOT has_table_privilege(d.oid, 'SELECT') AND EXISTS (
-				SELECT 1
-				FROM pg_attribute a
-				WHERE a.attrelid = d.oid AND a.attnum > 0 AND NOT a.attisdropped
-				AND (r.columns IS NULL OR a.attname = ANY(r.columns))
-				AND NOT has_column_privilege(d.oid, a.attnum, 'SELECT')
-			)
-		)
-		GROUP BY r.schema_name, r.table_name
-		ORDER BY r.schema_name, r.table_name`,
-		check.schemas, check.tables, check.columns, maxUnreadableChildTablesInError)
+		WHERE ch.relkind = 'r'
+		AND (NOT has_schema_privilege(ch.relnamespace, 'USAGE') OR NOT has_table_privilege(d.oid, 'SELECT'))
+		ORDER BY ch.nspname, ch.relname`, schemas, names)
 	if err != nil {
 		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
 	}
-	var parentName string
-	var unreadableCount int
-	var unreadableSample []string
-	var problems []string
-	if _, err := pgx.ForEachRow(rows, []any{&parentName, &unreadableCount, &unreadableSample}, func() error {
-		problem := fmt.Sprintf("%s (%s", parentName, strings.Join(unreadableSample, ", "))
-		if more := unreadableCount - len(unreadableSample); more > 0 {
-			problem += fmt.Sprintf(" and %d more", more)
-		}
-		problems = append(problems, problem+")")
-		return nil
-	}); err != nil {
+	unreadable, err := pgx.CollectRows(rows, pgx.RowToStructByPos[common.QualifiedTable])
+	if err != nil {
 		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
 	}
-	if len(problems) > 0 {
-		return fmt.Errorf("missing permissions on child tables of %s. The initial load reads them directly and they don't "+
-			"inherit the parent's grants, please grant SELECT on each and USAGE on their schemas", strings.Join(problems, "; "))
+	if len(unreadable) != 0 {
+		return common.NewChildTablesNotReadableError(unreadable)
 	}
 	return nil
 }

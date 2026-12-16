@@ -17,6 +17,7 @@ func TestTableErrorsLimitDisplayedTables(t *testing.T) {
 	for _, err := range []error{
 		NewSourceTablesMissingError(tables),
 		NewTablesNotInPublicationError("publication", tables),
+		NewChildTablesNotReadableError(tables),
 	} {
 		message := err.Error()
 		require.Contains(t, message, "public.table_19")
