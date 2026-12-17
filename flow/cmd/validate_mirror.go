@@ -347,11 +347,11 @@ func checkSourceTableConfig(
 	structuredIngestion := maybeStructuredIngestionConfig.GetEnabled()
 
 	if structuredIngestion {
-		var sourceTypedColumns []string
+		var ignoredColumns []string
 		if peer.GetMongoConfig() != nil {
-			sourceTypedColumns = []string{connmongo.DefaultDocumentKeyColumnName}
+			ignoredColumns = []string{connmongo.DefaultDocumentKeyColumnName}
 		}
-		if err := structured.ValidateColumns(tableIdentifier, columns, sourceTypedColumns); err != nil {
+		if err := structured.ValidateColumns(tableIdentifier, columns, ignoredColumns); err != nil {
 			return NewInvalidArgumentApiError(err)
 		}
 		return nil
