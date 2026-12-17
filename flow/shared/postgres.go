@@ -3,7 +3,6 @@ package shared
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -17,18 +16,6 @@ import (
 	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
-)
-
-type PGVersion int32
-
-const (
-	POSTGRES_12 PGVersion = 120000
-	POSTGRES_13 PGVersion = 130000
-	POSTGRES_14 PGVersion = 140000
-	POSTGRES_15 PGVersion = 150000
-	POSTGRES_16 PGVersion = 160000
-	POSTGRES_17 PGVersion = 170000
-	POSTGRES_19 PGVersion = 190000
 )
 
 // ConnectPostgres creates a connection with timestamp decoding in UTC.
@@ -107,15 +94,6 @@ func RegisterExtensions(ctx context.Context, conn *pgx.Conn, version uint32) err
 	}
 
 	return nil
-}
-
-func GetMajorVersion(ctx context.Context, conn *pgx.Conn) (PGVersion, error) {
-	var version int32
-	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::INTEGER").Scan(&version); err != nil {
-		return 0, fmt.Errorf("failed to get server version: %w", err)
-	}
-
-	return PGVersion(version), nil
 }
 
 func RollbackTx(tx pgx.Tx, logger log.Logger) {

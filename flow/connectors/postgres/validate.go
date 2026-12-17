@@ -1,6 +1,7 @@
 package connpostgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
-	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
 func (c *PostgresConnector) ValidateCheck(ctx context.Context) error {
@@ -30,7 +30,7 @@ func (c *PostgresConnector) ValidateCheck(ctx context.Context) error {
 		return err
 	}
 
-	if pgversion < shared.POSTGRES_12 {
+	if pgversion < pkg_pg.POSTGRES_12 {
 		return fmt.Errorf("postgres must be of PG12 or above. Current version: %d", pgversion)
 	}
 	return nil
@@ -42,6 +42,7 @@ func (c *PostgresConnector) CheckSourceTables(
 	tableMappings []*protos.TableMapping,
 	pubName string,
 	noCDC bool,
+	ctidSnapshotTables map[string]struct{},
 ) error {
 	if c.conn == nil {
 		return fmt.Errorf("check tables: conn is nil")
@@ -50,18 +51,25 @@ func (c *PostgresConnector) CheckSourceTables(
 	// Check that we can select from all tables
 	tableArr := make([]string, 0, len(tableNames))
 	var missingTables []common.QualifiedTable
+	var tables []*common.QualifiedTable
 	for idx, parsedTable := range tableNames {
 		var row pgx.Row
 		tableArr = append(tableArr, fmt.Sprintf(`(%s::text,%s::text)`,
 			utils.QuoteLiteral(parsedTable.Namespace), utils.QuoteLiteral(parsedTable.Table)))
 
 		selectedColumnsStr := "*"
+		var selectedColumns []string
 		if excludedColumns := tableMappings[idx].Exclude; len(excludedColumns) != 0 {
-			selectedColumns, err := c.GetSelectedColumns(ctx, parsedTable, excludedColumns)
+			var err error
+			selectedColumns, err = c.GetSelectedColumns(ctx, parsedTable, excludedColumns)
 			if err != nil {
 				return fmt.Errorf("failed to get selected columns for SELECT check: %w", err)
 			}
-
+		}
+		if _, ok := ctidSnapshotTables[tableMappings[idx].SourceTableIdentifier]; ok {
+			tables = append(tables, parsedTable)
+		}
+		if len(selectedColumns) != 0 {
 			for i, col := range selectedColumns {
 				selectedColumns[i] = common.QuoteIdentifier(col)
 			}
@@ -81,6 +89,9 @@ func (c *PostgresConnector) CheckSourceTables(
 	}
 	if len(missingTables) > 0 {
 		return common.NewSourceTablesMissingError(missingTables)
+	}
+	if err := pkg_pg.CheckChildTablesReadable(ctx, c.conn, tables); err != nil {
+		return err
 	}
 
 	if pubName != "" && !noCDC {
@@ -129,7 +140,7 @@ func (c *PostgresConnector) CheckSourceTables(
 			if err != nil {
 				return err
 			}
-			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, int32(pgVersion), pubName, tableNames); err != nil {
+			if err := pkg_pg.CheckTablesNotExcludedFromPublication(ctx, c.conn, pgVersion, pubName, tableNames); err != nil {
 				return err
 			}
 		}
@@ -138,12 +149,36 @@ func (c *PostgresConnector) CheckSourceTables(
 	return nil
 }
 
+// ctidSnapshotTables resolves partition keys like the snapshot flow and GetQRepPartitions do.
+func (c *PostgresConnector) ctidSnapshotTables(
+	ctx context.Context, cfg *protos.FlowConnectionConfigsCore,
+) (map[string]struct{}, error) {
+	if !cfg.DoInitialSnapshot {
+		return nil, nil
+	}
+	defaults, err := c.GetDefaultPartitionKeyForTables(ctx, &protos.GetDefaultPartitionKeyForTablesInput{
+		TableMappings: cfg.TableMappings,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get default partition keys: %w", err)
+	}
+	tables := make(map[string]struct{})
+	for _, tm := range cfg.TableMappings {
+		partitionKey := cmp.Or(tm.PartitionKey, defaults.TableDefaultPartitionKeyMapping[tm.SourceTableIdentifier])
+		// a single partition is read in full through the parent
+		if partitionKey == ctidColumnName && cfg.SnapshotNumPartitionsOverride != 1 {
+			tables[tm.SourceTableIdentifier] = struct{}{}
+		}
+	}
+	return tables, nil
+}
+
 func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, username string) error {
 	if c.conn == nil {
 		return fmt.Errorf("check replication permissions: conn is nil")
 	}
 
-	serverVersion, err := shared.GetMajorVersion(ctx, c.conn)
+	serverVersion, err := pkg_pg.GetMajorVersion(ctx, c.conn)
 	if err != nil {
 		return fmt.Errorf("failed to get server version: %w", err)
 	}
@@ -192,7 +227,7 @@ func (c *PostgresConnector) CheckReplicationPermissions(ctx context.Context, use
 	}
 
 	if inRecovery {
-		if serverVersion < shared.POSTGRES_16 {
+		if serverVersion < pkg_pg.POSTGRES_16 {
 			return fmt.Errorf("cannot create replication slots on a standby server with version <16")
 		}
 
@@ -263,9 +298,14 @@ func (c *PostgresConnector) ValidateMirrorSource(ctx context.Context, cfg *proto
 		sourceTableIdentifiers = append(sourceTableIdentifiers, tableMapping.SourceTableIdentifier)
 	}
 
+	ctidSnapshotTables, err := c.ctidSnapshotTables(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
 	pubName := cfg.PublicationName
 	// Check source tables before the publication, for better errors
-	if err := c.CheckSourceTables(ctx, sourceTables, cfg.TableMappings, pubName, noCDC); err != nil {
+	if err := c.CheckSourceTables(ctx, sourceTables, cfg.TableMappings, pubName, noCDC, ctidSnapshotTables); err != nil {
 		return fmt.Errorf("provided source tables invalidated: %w", err)
 	}
 
@@ -307,7 +347,7 @@ func (c *PostgresConnector) ValidateMirrorDestination(
 	if err != nil {
 		return fmt.Errorf("failed to get destination Postgres version: %w", err)
 	}
-	if pgVersion < shared.POSTGRES_15 {
+	if pgVersion < pkg_pg.POSTGRES_15 {
 		return fmt.Errorf("destination Postgres version %d is not supported, Postgres 15 or later is required "+
 			"so that unchanged TOAST values are preserved during CDC", pgVersion/10000)
 	}

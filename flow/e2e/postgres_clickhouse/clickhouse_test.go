@@ -16,7 +16,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/e2eshared"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
-	"github.com/PeerDB-io/peerdb/flow/shared"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 func TestPeerFlowE2ETestSuitePG_CH(t *testing.T) {
@@ -67,7 +67,7 @@ func TestPG_CH_WalLevelReplica(t *testing.T) {
 	client, err := e2e.NewApiClient()
 	require.NoError(t, err)
 	_, err = client.ValidateCDCMirror(ctx, &protos.CreateCDCFlowRequest{ConnectionConfigs: flowConnConfig})
-	if version < shared.POSTGRES_19 {
+	if version < pkg_pg.POSTGRES_19 {
 		st, ok := status.FromError(err)
 		require.True(t, ok)
 		require.Equal(t, codes.FailedPrecondition, st.Code())

@@ -20,6 +20,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
@@ -363,7 +364,7 @@ func (c *PostgresConnector) NormalizeRecords(
 			SoftDeleteColName: req.SoftDeleteColName,
 			SyncedAtColName:   req.SyncedAtColName,
 		},
-		supportsMerge:         pgversion >= shared.POSTGRES_15,
+		supportsMerge:         pgversion >= pkg_pg.POSTGRES_15,
 		metadataSchema:        c.metadataSchema,
 		alwaysIdentityColumns: alwaysIdentityColumns,
 	}

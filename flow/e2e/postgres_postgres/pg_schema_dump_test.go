@@ -14,7 +14,7 @@ import (
 	e2e "github.com/PeerDB-io/peerdb/flow/e2e"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
-	"github.com/PeerDB-io/peerdb/flow/shared"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 // skipIfPgDumpOlderThanServer skips on PG19+ sources: the flow-worker image
@@ -22,9 +22,9 @@ import (
 // PG19 client package yet.
 // TODO(DBI-1391): remove once the flow-worker image ships pg_dump 19.
 func skipIfPgDumpOlderThanServer(s PeerFlowE2ETestSuitePG) {
-	version, err := shared.GetMajorVersion(s.t.Context(), s.Conn())
+	version, err := pkg_pg.GetMajorVersion(s.t.Context(), s.Conn())
 	require.NoError(s.t, err)
-	if version >= 190000 {
+	if version >= pkg_pg.POSTGRES_19 {
 		s.t.Skip("flow-worker pg_dump 18 cannot dump PG19+ servers")
 	}
 }
