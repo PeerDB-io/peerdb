@@ -98,7 +98,10 @@ func (c *MongoConnector) uniformObjectIDPartitions(
 		slog.String("maxID", maxID.Hex()),
 		slog.Int64("numPartitions", numPartitions))
 
-	step := shared.BigIntDivCeil(intRange, big.NewInt(numPartitions))
+	// [minID, maxID] is closed, so it holds intRange+1 values; sizing the step from intRange
+	// alone yields an extra partition whenever numPartitions divides intRange evenly
+	numValues := new(big.Int).Add(intRange, big.NewInt(1))
+	step := shared.BigIntDivCeil(numValues, big.NewInt(numPartitions))
 
 	partitions := make([]*protos.QRepPartition, 0, numPartitions)
 	for start := new(big.Int).Set(minInt); start.Cmp(maxInt) <= 0; start.Add(start, step) {
