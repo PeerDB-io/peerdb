@@ -16,6 +16,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
 func createSchema(t *testing.T, conn *pgx.Conn) string {
@@ -182,7 +183,7 @@ func TestSourceTableMetadataProbesUseOnly(t *testing.T) {
 	check := func(name string, exclude ...string) error {
 		return connector.CheckSourceTables(ctx,
 			[]*common.QualifiedTable{{Namespace: schema, Table: name}},
-			[]*protos.TableMapping{{SourceTableIdentifier: schema + "." + name, Exclude: exclude}}, "", true)
+			[]*protos.TableMapping{{SourceTableIdentifier: schema + "." + name, Exclude: exclude}}, "", true, nil)
 	}
 
 	for _, tc := range []struct {
