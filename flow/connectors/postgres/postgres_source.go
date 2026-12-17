@@ -605,9 +605,9 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		selectedColumnsStr = strings.Join(selectedColumns, ",")
 	}
 
-	// Get the column names and types
+	// Get the column names and types without planning scans of descendants.
 	rows, err := c.conn.Query(ctx,
-		fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
+		fmt.Sprintf(`SELECT %s FROM ONLY %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
 		pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("error getting table schema for table %s: %w", schemaTable, err)

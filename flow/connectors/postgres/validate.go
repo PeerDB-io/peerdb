@@ -68,8 +68,9 @@ func (c *PostgresConnector) CheckSourceTables(
 
 			selectedColumnsStr = strings.Join(selectedColumns, ", ")
 		}
+		// Even LIMIT 0 plans and locks descendants without ONLY.
 		if err := c.conn.QueryRow(ctx,
-			fmt.Sprintf("SELECT %s FROM %s LIMIT 0", selectedColumnsStr, parsedTable),
+			fmt.Sprintf("SELECT %s FROM ONLY %s LIMIT 0", selectedColumnsStr, parsedTable),
 		).Scan(&row); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgerrcode.UndefinedTable {
 				missingTables = append(missingTables, *parsedTable)
