@@ -145,7 +145,7 @@ func (u *MongoUpstream) Cancel(ctx context.Context) error {
 	currentOpCmd := bson.D{
 		{Key: "currentOp", Value: 1},
 		{Key: "$ownOps", Value: true},
-		{Key: "comment", Value: u.commentTag},
+		{Key: "command.comment", Value: u.commentTag},
 	}
 
 	adminDB := u.conn.Client().Database("admin")
