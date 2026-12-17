@@ -475,9 +475,8 @@ flowchart TD
 
 | Strategy | Description |
 |----------|-------------|
-| CTID Range | Default for PostgreSQL snapshots — uses NTILE to group rows into buckets by CTID |
-| MinMaxRange | Computes min/max of a custom partitioning key and divides into ranges |
-| CTIDBlock | Planned future default — block-based CTID ranges, avoids expensive NTILE query |
+| CTIDBlock | Default for PostgreSQL snapshots — divides the table's blocks into uniform CTID ranges |
+| NTileBucket | Custom partitioning key — uses NTILE to group rows into equal-sized buckets |
 
 ### 7.4 Write Modes
 

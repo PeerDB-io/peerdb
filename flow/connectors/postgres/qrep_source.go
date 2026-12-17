@@ -214,22 +214,12 @@ func (c *PostgresConnector) getPartitions(
 		partitionParams.numPartitions = computedNumPartitions
 	}
 
-	isCTIDWatermarkCol := config.WatermarkColumn == ctidColumnName
-	hasPartitionOverride := config.NumPartitionsOverride > 0 // backwards-compatibility with old behavior
-	hasCTIDOverride, err := internal.PeerDBPostgresApplyCtidBlockPartitioning(ctx, config.Env)
-	if err != nil {
-		c.logger.Warn("failed to get CTID partitioning config", slog.Any("error", err))
-	}
-
 	var partitionFunc PartitioningFunc
 	var partitionFuncName string
-	switch {
-	case isCTIDWatermarkCol && (hasCTIDOverride || hasPartitionOverride):
+	switch config.WatermarkColumn {
+	case ctidColumnName:
 		partitionFunc = CTIDBlockPartitioningFunc
 		partitionFuncName = "CTIDBlockPartitioningFunc"
-	case hasPartitionOverride:
-		partitionFunc = MinMaxRangePartitioningFunc
-		partitionFuncName = "MinMaxRangePartitioningFunc"
 	default:
 		partitionFunc = NTileBucketPartitioningFunc
 		partitionFuncName = "NTileBucketPartitioningFunc"
