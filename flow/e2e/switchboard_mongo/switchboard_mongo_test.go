@@ -381,11 +381,7 @@ func (s SwitchboardMongoSuite) Test_Guardrails_ResumeAfterByteLimit() {
 
 func (s SwitchboardMongoSuite) Test_CancelRequest() {
 	collection := s.source.AdminClient().Database(s.testDatabase()).Collection("cancel_test")
-	docs := make([]any, 10000)
-	for i := range 10000 {
-		docs[i] = bson.D{{Key: "_id", Value: i}, {Key: "data", Value: strings.Repeat("x", 100)}}
-	}
-	_, err := collection.InsertMany(s.t.Context(), docs)
+	_, err := collection.InsertMany(s.t.Context(), []any{bson.D{{Key: "_id", Value: 0}}, bson.D{{Key: "_id", Value: 1}}})
 	require.NoError(s.t, err)
 
 	dsn := e2e.SwitchboardDSN(s.peer.Name, nil)
@@ -397,32 +393,45 @@ func (s SwitchboardMongoSuite) Test_CancelRequest() {
 	require.NoError(s.t, err)
 	defer conn.Close(s.t.Context())
 
-	errCh := make(chan error, 1)
-	go func() {
-		rows, err := conn.Query(s.t.Context(),
-			`{"aggregate": "cancel_test", "pipeline": [{"$sort": {"data": 1}}, {"$group": {"_id": "$data"}}], "cursor": {}}`,
-		)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		for rows.Next() {
-		}
-		errCh <- rows.Err()
-	}()
+	// a second session of the same MongoDB user, whose query the cancel must leave alone
+	bystanderConn, err := pgx.ConnectConfig(s.t.Context(), cfg)
+	require.NoError(s.t, err)
+	defer bystanderConn.Close(s.t.Context())
 
-	time.Sleep(100 * time.Millisecond)
+	runQuery := func(conn *pgx.Conn, query string) <-chan error {
+		errCh := make(chan error, 1)
+		go func() {
+			rows, err := conn.Query(s.t.Context(), query)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			rows.Close()
+			errCh <- rows.Err()
+		}()
+		return errCh
+	}
+	canceledCh := runQuery(conn, `{"find": "cancel_test", "filter": {"_id": 0, "$where": "sleep(60000) || true"}}`)
+	bystanderCh := runQuery(bystanderConn, `{"find": "cancel_test", "filter": {"_id": 1, "$where": "sleep(5000) || true"}}`)
+
+	// wait for both queries to be running on MongoDB before sending the cancel
+	time.Sleep(time.Second)
 
 	err = conn.PgConn().CancelRequest(s.t.Context())
 	require.NoError(s.t, err, "Cancel request should be sent")
 
 	select {
-	case queryErr := <-errCh:
-		if queryErr != nil {
-			s.t.Logf("Query error (expected if canceled): %v", queryErr)
-		}
+	case queryErr := <-canceledCh:
+		require.ErrorContains(s.t, queryErr, "Interrupted")
 	case <-time.After(10 * time.Second):
-		s.t.Fatal("Query should have completed or been canceled within 10 seconds")
+		s.t.Fatal("Query should have been canceled within 10 seconds")
+	}
+
+	select {
+	case queryErr := <-bystanderCh:
+		require.NoError(s.t, queryErr, "cancel must not interrupt another session's query")
+	case <-time.After(30 * time.Second):
+		s.t.Fatal("Bystander query should have completed within 30 seconds")
 	}
 }
 
