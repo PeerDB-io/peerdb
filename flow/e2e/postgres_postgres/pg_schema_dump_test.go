@@ -93,7 +93,6 @@ func setupDedicatedPgDumpSource(t *testing.T, suffix string) (*pgx.Conn, string,
 }
 
 func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_And_CDC() {
-	skipIfPgDumpOlderThanServer(s)
 	srcConn, srcPeerName, srcSchema := setupDedicatedPgDumpSource(s.t, s.suffix)
 
 	dstDBName := "e2e_pgdump_" + s.suffix
@@ -351,7 +350,6 @@ func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_And_CDC() {
 // Also verifies initial load + CDC into the dumped table on the destination
 // cluster, so we know the table is usable end-to-end.
 func (s PeerFlowE2ETestSuitePG) Test_PG_Schema_Dump_No_Owner_No_Privileges() {
-	skipIfPgDumpOlderThanServer(s)
 	srcConn, srcPeerName, srcSchema := setupDedicatedPgDumpSource(s.t, s.suffix)
 
 	dstCfg := internal.GetSecondaryPostgresConfigFromEnv()
