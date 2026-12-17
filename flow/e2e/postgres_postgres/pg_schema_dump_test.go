@@ -14,20 +14,7 @@ import (
 	e2e "github.com/PeerDB-io/peerdb/flow/e2e"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
-	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
-
-// skipIfPgDumpOlderThanServer skips on PG19+ sources: the flow-worker image
-// ships pg_dump 18, which refuses to dump newer servers, and Alpine has no
-// PG19 client package yet.
-// TODO(DBI-1391): remove once the flow-worker image ships pg_dump 19.
-func skipIfPgDumpOlderThanServer(s PeerFlowE2ETestSuitePG) {
-	version, err := pkg_pg.GetMajorVersion(s.t.Context(), s.Conn())
-	require.NoError(s.t, err)
-	if version >= pkg_pg.POSTGRES_19 {
-		s.t.Skip("flow-worker pg_dump 18 cannot dump PG19+ servers")
-	}
-}
 
 // createDatabase drops database on cleanup over its own connection, as a timed out query closes the pgx conn
 func createDatabase(t *testing.T, dbName string) {
