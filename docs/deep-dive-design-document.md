@@ -542,7 +542,7 @@ PostgreSQL CTID (physical row ID) is used for efficient parallel reads:
 - Guaranteed unique within a snapshot
 - Better distribution than sequential PKs (avoids hotspots)
 
-**Partition calculation**: The partition count is calculated based on estimated row count, then an NTILE query groups rows into buckets. The projected min and max CTIDs from this query are used as partition ranges for each bucket. A separate `MinMaxRangePartitioning` strategy exists but is only triggered when users select custom partitioning keys. There are plans to migrate to `CTIDBlockPartitioning` as the default strategy since NTILE can be slow/expensive on large tables.
+**Partition calculation**: The partition count is `SnapshotNumPartitionsOverride` when set, otherwise it is calculated from the estimated row count. `CTIDBlockPartitioning` then divides the table's blocks uniformly, per child table for partitioned and inherited tables. A custom (non-CTID) partitioning key uses `NTileBucketPartitioning`, which sorts the table by the key and groups rows into buckets of equal row count.
 
 **Note** (`postgres/qrep.go`):
 > NOTE: it appears that the hypercore 'TAM' may give us access to ctid scans, but that's to be removed in Timescale 2.22

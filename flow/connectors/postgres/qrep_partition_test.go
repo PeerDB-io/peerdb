@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -53,28 +54,6 @@ func newTestCaseForNumRowsWithNulls(schema string, name string, rows uint32, exp
 	tc := newTestCaseForNumRows(schema, name, rows, expectedNum)
 	tc.config.AddNullPartition = true
 	return tc
-}
-
-func newTestCaseForCTID(schema string, name string, rows uint32, expectedNum int) *testCase {
-	schemaQualifiedTable := schema + ".test"
-	query := fmt.Sprintf(
-		`SELECT * FROM %s WHERE "from" >= {{.start}} AND "from" < {{.end}}`,
-		schemaQualifiedTable)
-	return &testCase{
-		name: name,
-		config: &protos.QRepConfig{
-			FlowJobName:         "test_flow_job",
-			NumRowsPerPartition: rows,
-			Query:               query,
-			WatermarkTable:      schemaQualifiedTable,
-			WatermarkColumn:     ctidColumnName,
-			// The test table fits in a single 8 KB page, so block-based CTID partitioning only emit 1 partition.
-			// Override with PEERDB_POSTGRES_APPLY_CTID_BLOCK_PARTITIONING_OVERRIDE = false to test legacy behavior
-			// with NTileBucketPartitioning. We have separate tests below for testing CtidBlockPartitioning logic.
-			Env: map[string]string{"PEERDB_POSTGRES_APPLY_CTID_BLOCK_PARTITIONING_OVERRIDE": "false"},
-		},
-		expectedNumPartitions: expectedNum,
-	}
 }
 
 func setupTestSchema(t *testing.T) (string, *pgx.Conn, string) {
@@ -165,31 +144,6 @@ func TestGetQRepPartitions(t *testing.T) {
 			uint32(numRows)/4,
 			5,
 		),
-		newTestCaseForCTID(
-			schemaName,
-			"ensure all rows are in 1 partition if num_rows_per_partition is size of table",
-			uint32(numRows),
-			1,
-		),
-		newTestCaseForCTID(
-			schemaName,
-			"ensure all rows are in 2 partitions if num_rows_per_partition is half the size of table",
-			uint32(numRows)/2,
-			2,
-		),
-		newTestCaseForCTID(
-			schemaName,
-			"ensure all rows are in 3 partitions if num_rows_per_partition is 1/3 the size of table",
-			uint32(numRows)/3,
-			3,
-		),
-		// 30 rows / 7 rows per partition = DivCeil(30, 7) = 5 partitions
-		newTestCaseForCTID(
-			schemaName,
-			"ensure all rows are in 5 partitions if num_rows_per_partition is 1/4 the size of table",
-			uint32(numRows)/4,
-			5,
-		),
 	}
 
 	c := &PostgresConnector{
@@ -211,6 +165,28 @@ func TestGetQRepPartitions(t *testing.T) {
 			assert.Len(t, got, expected)
 		})
 	}
+
+	t.Run("custom key with num_partitions_override gets equal row counts", func(t *testing.T) {
+		// widen the id range so that equal value ranges would not hold equal row counts
+		_, err := conn.Exec(t.Context(), fmt.Sprintf(`INSERT INTO %s.test (id, value) VALUES (300, 0)`, schemaName))
+		require.NoError(t, err)
+
+		partitions, err := c.GetQRepPartitions(t.Context(), &protos.QRepConfig{
+			FlowJobName:           "test_flow_job",
+			NumRowsPerPartition:   uint32(numRows),
+			NumPartitionsOverride: 3,
+			WatermarkTable:        schemaName + ".test",
+			WatermarkColumn:       "id",
+		}, nil)
+		require.NoError(t, err)
+
+		ranges := make([][2]int64, 0, len(partitions))
+		for _, p := range partitions {
+			r := p.Range.GetIntRange()
+			ranges = append(ranges, [2]int64{r.Start, r.End})
+		}
+		require.Equal(t, [][2]int64{{1, 11}, {12, 21}, {22, 300}}, ranges)
+	})
 }
 
 func TestGetQRepPartitionsWithNulls(t *testing.T) {
@@ -265,6 +241,61 @@ func TestGetQRepPartitionsWithNulls(t *testing.T) {
 			}
 
 			assert.Len(t, got, tc.expectedNumPartitions)
+		})
+	}
+}
+
+func TestCTIDPartitioningOnTable(t *testing.T) {
+	t.Parallel()
+	schemaName, conn := setupTestSchemaAndTable(t)
+	table := schemaName + ".test"
+
+	const numRows = 20000
+	_, err := conn.Exec(t.Context(), fmt.Sprintf(
+		`INSERT INTO %s (value, "from") SELECT i, now() FROM generate_series(1, %d) i`, table, numRows))
+	require.NoError(t, err)
+	_, err = conn.Exec(t.Context(), "ANALYZE "+table)
+	require.NoError(t, err)
+
+	var totalBlocks uint32
+	require.NoError(t, conn.QueryRow(t.Context(),
+		"SELECT pg_relation_size($1::regclass) / current_setting('block_size')::int", table).Scan(&totalBlocks))
+	require.Greater(t, totalBlocks, uint32(4))
+
+	c := &PostgresConnector{
+		conn:   conn,
+		logger: log.NewStructuredLogger(slog.With(slog.String(string(shared.FlowNameKey), "testCTIDTable"))),
+	}
+	for _, tc := range []struct {
+		name                  string
+		numRowsPerPartition   uint32
+		numPartitionsOverride uint32
+	}{
+		{name: "partition count from row estimate", numRowsPerPartition: numRows / 4},
+		{name: "partition count from override", numRowsPerPartition: numRows, numPartitionsOverride: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			partitions, err := c.GetQRepPartitions(t.Context(), &protos.QRepConfig{
+				FlowJobName:           "test_ctid_table",
+				NumRowsPerPartition:   tc.numRowsPerPartition,
+				NumPartitionsOverride: tc.numPartitionsOverride,
+				WatermarkTable:        table,
+				WatermarkColumn:       "ctid",
+			}, nil)
+			require.NoError(t, err)
+
+			ranges := make([]*protos.TIDPartitionRange, 0, len(partitions))
+			for _, p := range partitions {
+				ranges = append(ranges, p.Range.GetTidRange())
+			}
+			expected := make([]*protos.TIDPartitionRange, 0, 4)
+			for i := range uint32(4) {
+				expected = append(expected, &protos.TIDPartitionRange{
+					Start: &protos.TID{BlockNumber: i * totalBlocks / 4, OffsetNumber: 0},
+					End:   &protos.TID{BlockNumber: (i+1)*totalBlocks/4 - 1, OffsetNumber: math.MaxUint16},
+				})
+			}
+			require.Equal(t, expected, ranges)
 		})
 	}
 }
@@ -800,7 +831,6 @@ func TestCTIDPartitioningSkipsChildDroppedAfterSnapshot(t *testing.T) {
 					WatermarkTable:        parentTable,
 					WatermarkColumn:       "ctid",
 					SnapshotName:          snapshot,
-					Env:                   map[string]string{"PEERDB_POSTGRES_APPLY_CTID_BLOCK_PARTITIONING_OVERRIDE": "true"},
 				}, nil)
 				require.NoError(t, err)
 
