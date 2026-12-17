@@ -2486,6 +2486,19 @@ func TestMySQLBinlogIncidentErrorShouldBeNotifyBinlogInvalid(t *testing.T) {
 	}, errInfo)
 }
 
+func TestMySQLGTIDGapErrorShouldBeNotifyBinlogInvalid(t *testing.T) {
+	t.Parallel()
+
+	err := exceptions.NewMySQLGTIDGapError("mysql-bin-changelog.001672",
+		"3e11fa47-71ca-11e1-9e33-c80aa9429562:1-94871", "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-94870:94872-94900")
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("pulling records failed: %w", err))
+	assert.Equal(t, ErrorNotifyBinlogInvalid, errorClass)
+	assert.Equal(t, ErrorInfo{
+		Source: ErrorSourceMySQL,
+		Code:   "GTID_GAP",
+	}, errInfo)
+}
+
 func TestMySQLUnsupportedPartialRowEventShouldBeNotifyPartialRowEventUnsupported(t *testing.T) {
 	t.Parallel()
 
