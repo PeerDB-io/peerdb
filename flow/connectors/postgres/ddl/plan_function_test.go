@@ -22,19 +22,32 @@ func TestPlanFunctions(t *testing.T) {
 	require.Len(t, pages(plan), 1)
 	require.Contains(t, pages(plan)[0], "app.agg(integer)")
 
-	// a standalone function is redefined only where it exists, and dropped functions are dropped
+	// a standalone function is redefined and dropped only when replication manages it, because
+	// a replicated relation depended on it: the destination can have an unrelated function of
+	// the same signature
+	states := make(objectStates)
+	managed := table(col(1, "a", "int"))
+	managed.DependsOn.Functions = []FunctionState{
+		{OID: 1, Identity: "app.f()", Def: ptr("old")}, {OID: 3, Identity: "app.g(integer)"}, {OID: 4, Identity: "app.p()", Kind: "p"},
+	}
+	_, err := prepareMessage(&Message{Event: EventBaseline, Tables: []TableChange{{OID: t1OID, Post: managed}}}, states)
+	require.NoError(t, err)
+	f := FunctionState{OID: 1, Identity: "app.f()", Def: ptr("CREATE OR REPLACE FUNCTION app.f() ...")}
 	msg := &Message{
 		Functions: []FunctionState{
-			{OID: 1, Identity: "app.f()", Def: ptr("CREATE OR REPLACE FUNCTION app.f() ...")},
-			{OID: 1, Identity: "app.f()", Def: ptr("CREATE OR REPLACE FUNCTION app.f() ...")},
+			f, f,
 			{OID: 2, Identity: "app.agg(integer)", Kind: "a"},
+			{OID: 5, Identity: "app.helper()", Def: ptr("CREATE OR REPLACE FUNCTION app.helper() ...")},
 		},
 		Dropped: []DroppedObject{
-			{ObjectType: "function", Identity: "app.g(integer)", Normal: true},
-			{ObjectType: "procedure", Identity: "app.p()", Original: true},
+			{ClassID: "pg_proc", ObjID: 3, ObjectType: "function", Identity: "app.g(integer)", Normal: true},
+			{ClassID: "pg_proc", ObjID: 6, ObjectType: "function", Identity: "app.helper2()", Original: true},
+			{ClassID: "pg_proc", ObjID: 4, ObjectType: "procedure", Identity: "app.p()", Original: true},
 		},
 	}
-	plan, err := PlanMessage(msg, t1Targets)
+	_, err = prepareMessage(msg, states)
+	require.NoError(t, err)
+	plan, err = PlanMessage(msg, t1Targets)
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"CREATE OR REPLACE FUNCTION app.f() ...",
@@ -43,4 +56,21 @@ func TestPlanFunctions(t *testing.T) {
 	}, sqls(plan))
 	require.Equal(t, &ObjectRef{Kind: KindFunction, Name: "app.f()"}, plan.Statements[0].OnlyIfExists)
 	require.Equal(t, &ObjectRef{Kind: KindFunction, Name: "app.g(integer)"}, plan.Statements[2].OnlyIfExists)
+
+	// the replaced function's new state is stored, and dropped functions are forgotten
+	stored, err := getState[FunctionState](states, classFunction, 1)
+	require.NoError(t, err)
+	require.Equal(t, &f, stored)
+	for _, oid := range []OID{3, 4, 5, 6} {
+		_, ok := states[objectKey{class: classFunction, oid: oid}]
+		require.False(t, ok, oid)
+	}
+	// a relation's copy of a function does not replace the stored state, which is newer
+	_, err = prepareMessage(&Message{Tag: "ALTER TABLE", Tables: []TableChange{{OID: t1OID, Post: managed}}}, states)
+	require.NoError(t, err)
+	stored, err = getState[FunctionState](states, classFunction, 1)
+	require.NoError(t, err)
+	require.Equal(t, &f, stored)
+	_, ok := states[objectKey{class: classFunction, oid: 3}]
+	require.True(t, ok, "a function a relation depends on again is managed again")
 }

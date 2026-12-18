@@ -23,13 +23,20 @@ func (d *tableDiff) diffPolicies() {
 		a, b := ab[0], ab[1]
 		switch {
 		case b == nil:
-			d.dropPolicy(a.Name)
+			d.dropPolicy(a.Name, nil)
 		case a == nil:
 			d.createPolicy(b)
 		case policyChanged(a, b):
 			// ALTER POLICY keeps the oid, so a changed body is recreated whatever the oid; the
-			// post expression text is valid on the destination, whose renames match the source's
-			d.dropPolicy(a.Name)
+			// post expression text is valid on the destination, whose renames match the source's.
+			// A restrictive policy stays until its replacement can be created, since without it
+			// the roles it restricts would see more than on the source. A permissive one goes
+			// either way, which only takes access away.
+			var keepFor []string
+			if !a.Permissive {
+				_, keepFor = policyRoles(b)
+			}
+			d.dropPolicy(a.Name, keepFor)
 			d.createPolicy(b)
 		case a.Name != b.Name:
 			d.guarded(phaseOther, d.polRef(a.Name), d.polRef(b.Name),
@@ -54,20 +61,13 @@ func (d *tableDiff) diffRowSecurity() {
 	}
 }
 
-func (d *tableDiff) dropPolicy(name string) {
-	d.emit(phaseDrop, Statement{SQL: "DROP POLICY IF EXISTS " + qi(name) + " ON " + d.dest})
+// dropPolicy drops a policy, unless one of requiredRoles is missing on the destination.
+func (d *tableDiff) dropPolicy(name string, requiredRoles []string) {
+	d.emit(phaseDrop, Statement{SQL: "DROP POLICY IF EXISTS " + qi(name) + " ON " + d.dest, RequiresRoles: requiredRoles})
 }
 
-func (d *tableDiff) createPolicy(x *Policy) {
-	kind := "PERMISSIVE"
-	if !x.Permissive {
-		kind = "RESTRICTIVE"
-	}
-	cmd, ok := policyCommands[x.Cmd]
-	if !ok {
-		d.page("policy %s has unknown command %q; not applied", x.Name, x.Cmd)
-		return
-	}
+// policyRoles returns the TO list of a policy, and the roles it needs on the destination.
+func policyRoles(x *Policy) ([]string, []string) {
 	var roles, required []string
 	for _, r := range x.Roles {
 		if r == "public" {
@@ -80,6 +80,20 @@ func (d *tableDiff) createPolicy(x *Policy) {
 	if len(roles) == 0 {
 		roles = []string{"PUBLIC"}
 	}
+	return roles, required
+}
+
+func (d *tableDiff) createPolicy(x *Policy) {
+	kind := "PERMISSIVE"
+	if !x.Permissive {
+		kind = "RESTRICTIVE"
+	}
+	cmd, ok := policyCommands[x.Cmd]
+	if !ok {
+		d.page("policy %s has unknown command %q; not applied", x.Name, x.Cmd)
+		return
+	}
+	roles, required := policyRoles(x)
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE POLICY %s ON %s AS %s FOR %s TO %s", qi(x.Name), d.dest, kind, cmd, strings.Join(roles, ", "))
 	if x.Using != nil {

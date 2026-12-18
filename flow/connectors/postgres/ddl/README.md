@@ -104,7 +104,8 @@ extensions the source creates. With a user that is not a superuser:
 - a replicated `ALTER TABLE ... OWNER TO` hands the table to another role, and later DDL on it then
   fails and pages;
 - owner, grant and policy statements for roles that don't exist on the destination are skipped
-  with a notice.
+  with a notice. A changed restrictive policy whose replacement is skipped keeps its old
+  definition, rather than being dropped.
 
 ## Capture (`capture.sql`)
 
@@ -222,6 +223,10 @@ lose DDL.
   would not apply in order with it. Mirrors without replicate_ddl normalize as that setting says.
 - **Object state.** The new state is written to `peerdb_ddl_object_state` in the same
   transaction, so a retried batch diffs against the same before state.
+- **Managed functions and sequences.** Normalize also stores the state of every function and
+  sequence a replicated relation depends on, which it ensured on the destination. Only those are
+  changed and dropped there: the destination can have an unrelated object of the same name. One
+  stays managed until it is dropped, and its stored name is where a rename starts from.
 - **Dependencies come from the stored state.** The source reads the types a relation depends on
   without locking them. A statement can therefore read a type before a concurrent `ALTER TYPE`
   and commit after it. Normalize plans dependencies from the stored state, which already includes

@@ -42,6 +42,25 @@ func TestPlanViews(t *testing.T) {
 		"CREATE VIEW app.v WITH (security_barrier='true') AS SELECT id, a::int FROM app.t1",
 	}, sqls(p))
 
+	// a renamed column keeps its attnum: renamed in place, so the views that depend on it stay
+	renamed := view(9, "v", " SELECT id AS renamed, a FROM app.t1;", t1, col(1, "renamed", "bigint"), col(2, "a", "text"))
+	p = plan("ALTER VIEW", TableChange{OID: 9, Pre: pre, Post: renamed})
+	require.Equal(t, []string{
+		`ALTER VIEW app.v RENAME COLUMN "id" TO "renamed"`,
+		"CREATE OR REPLACE VIEW app.v AS SELECT id AS renamed, a FROM app.t1",
+	}, sqls(p))
+	require.Equal(t, subRef(KindColumn, "app.v", "id"), p.Statements[0].OnlyIfExists)
+	require.Equal(t, subRef(KindColumn, "app.v", "renamed"), p.Statements[0].OnlyIfMissing)
+	swapped := view(9, "v", " SELECT id AS a, a AS id FROM app.t1;", t1, col(1, "a", "bigint"), col(2, "id", "text"))
+	p = plan("ALTER VIEW", TableChange{OID: 9, Pre: pre, Post: swapped})
+	require.Equal(t, []string{
+		`ALTER VIEW app.v RENAME COLUMN "id" TO "_peerdb_ddl_rename_0"`,
+		`ALTER VIEW app.v RENAME COLUMN "a" TO "_peerdb_ddl_rename_1"`,
+		`ALTER VIEW app.v RENAME COLUMN "_peerdb_ddl_rename_0" TO "a"`,
+		`ALTER VIEW app.v RENAME COLUMN "_peerdb_ddl_rename_1" TO "id"`,
+		"CREATE OR REPLACE VIEW app.v AS SELECT id AS a, a AS id FROM app.t1",
+	}, sqls(p))
+
 	mv := view(9, "m", " SELECT count(*) AS n FROM app.t1;", t1)
 	p = plan("CREATE MATERIALIZED VIEW", TableChange{OID: 9, Post: mv})
 	require.Equal(t, []string{"CREATE MATERIALIZED VIEW IF NOT EXISTS app.v AS SELECT count(*) AS n FROM app.t1 WITH DATA"}, sqls(p))
@@ -51,6 +70,11 @@ func TestPlanViews(t *testing.T) {
 		"DROP MATERIALIZED VIEW IF EXISTS app.v",
 		"CREATE MATERIALIZED VIEW app.v AS SELECT count(*) + 1 AS n FROM app.t1 WITH DATA",
 	}, sqls(p))
+	// a materialized view's renamed column is renamed in place, keeping its data
+	mvCols := view(9, "m", " SELECT count(*) AS n FROM app.t1;", t1, col(1, "n", "bigint"))
+	mvRenamed := view(9, "m", " SELECT count(*) AS total FROM app.t1;", t1, col(1, "total", "bigint"))
+	p = plan("ALTER MATERIALIZED VIEW", TableChange{OID: 9, Pre: mvCols, Post: mvRenamed})
+	require.Equal(t, []string{`ALTER MATERIALIZED VIEW app.v RENAME COLUMN "n" TO "total"`}, sqls(p))
 	p = plan("REFRESH MATERIALIZED VIEW", TableChange{OID: 9, Pre: mv, Post: mv})
 	require.Equal(t, []string{"REFRESH MATERIALIZED VIEW app.v"}, sqls(p))
 	require.Equal(t, &ObjectRef{Kind: KindRelation, Name: "app.v"}, p.Statements[0].OnlyIfExists)

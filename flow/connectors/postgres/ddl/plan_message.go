@@ -27,8 +27,9 @@ import (
 //	(b) "ensure" statements for what mirrored tables (and applied views) depend on: schemas,
 //	    extensions, types (and missing enum labels), functions, sequences;
 //	(c) per-table diffs of mirrored tables, then views and materialized views;
-//	(d) changes to standalone types, functions and sequences that exist on the destination;
-//	(e) drops of other objects (functions, types, sequences), dependents first.
+//	(d) changes to standalone types, and to managed functions and sequences (see prepareMessage),
+//	    that exist on the destination;
+//	(e) drops of other objects (types, managed functions and sequences), dependents first.
 //
 // Destinations older than Postgres 17 cannot run ALTER COLUMN ... SET EXPRESSION (a changed
 // generation expression), and those older than 16 cannot run SET STORAGE DEFAULT: the applier
@@ -168,6 +169,9 @@ func (p *planner) planDroppedObjects() {
 		var st Statement
 		switch d.ObjectType {
 		case "function", "procedure":
+			if _, ok := p.msg.managedFunctions[d.ObjID]; !ok {
+				continue
+			}
 			st = Statement{
 				SQL:          "DROP " + strings.ToUpper(d.ObjectType) + " IF EXISTS " + d.Identity,
 				OnlyIfExists: &ObjectRef{Kind: KindFunction, Name: d.Identity},
@@ -186,6 +190,9 @@ func (p *planner) planDroppedObjects() {
 				OnlyIfExists: &ObjectRef{Kind: KindType, Name: d.Identity},
 			}
 		case "sequence":
+			if _, ok := p.msg.managedSequences[d.ObjID]; !ok {
+				continue
+			}
 			st = Statement{
 				SQL:          "DROP SEQUENCE IF EXISTS " + d.Identity,
 				OnlyIfExists: &ObjectRef{Kind: KindRelation, Name: d.Identity},

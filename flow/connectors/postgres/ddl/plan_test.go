@@ -775,6 +775,20 @@ func TestPlanDescendants(t *testing.T) {
 		require.Empty(t, got.Notices)
 	})
 
+	t.Run("comments on inherited columns are the partition's own", func(t *testing.T) {
+		pre := partition(p1OID, "P1", "FOR VALUES FROM (0) TO (10)")
+		pre.Columns[1].Comment = ptr("old")
+		post := partition(p1OID, "P1", "FOR VALUES FROM (0) TO (10)")
+		post.Columns[0].Comment = ptr("child column")
+		got := plan(TableChange{OID: p1OID, Pre: pre, Post: post})
+		require.Equal(t, []string{
+			`COMMENT ON COLUMN "App"."P1"."id" IS 'child column'`,
+			`COMMENT ON COLUMN "App"."P1"."b" IS NULL`,
+		}, sqls(got))
+		require.Equal(t, subRef(KindColumn, `"App"."P1"`, "id"), got.Statements[0].OnlyIfExists)
+		require.Empty(t, got.Notices)
+	})
+
 	t.Run("a grandchild, renamed, after its ancestors", func(t *testing.T) {
 		mid := partition(p1OID, "P1", "FOR VALUES FROM (0) TO (10)")
 		mid.Relkind = "p"
@@ -810,8 +824,12 @@ func TestPlanDescendants(t *testing.T) {
 		post := table(col(1, "x", "bigint"), col(2, "y", "int"))
 		post.OfType = ptr(OID(55))
 		post.Columns[0].Default = ptr("0")
+		post.Columns[0].Comment = ptr("typed column")
 		got := planDiff(t, pre, post)
-		require.Equal(t, []string{`ALTER TABLE "dst"."T1" ALTER COLUMN "x" SET DEFAULT 0`}, sqls(got))
+		require.Equal(t, []string{
+			`ALTER TABLE "dst"."T1" ALTER COLUMN "x" SET DEFAULT 0`,
+			`COMMENT ON COLUMN "dst"."T1"."x" IS 'typed column'`,
+		}, sqls(got))
 		require.Empty(t, got.Notices)
 	})
 }

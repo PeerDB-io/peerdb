@@ -152,18 +152,25 @@ func TestPlanCorpus(t *testing.T) {
 		{step: "076", want: [][]string{{`ALTER TABLE "app"."t1" ADD COLUMN "p" app.pt`, `ALTER TABLE "app"."t1" ADD COLUMN "q" app.posint`}}},
 		// CASCADE also changes typed tables, as on the source
 		{step: "077", want: [][]string{{`ALTER TYPE app.pt ADD ATTRIBUTE "z" integer CASCADE`}}},
+		// a sequence no replicated relation uses is not replicated; the default's message ensures it
+		{step: "080", want: [][]string{nil, {`ALTER TABLE "app"."t1" ALTER COLUMN "b" SET DEFAULT nextval('app.s1'::regclass)`}}},
 		{step: "081", want: [][]string{{
 			"ALTER SEQUENCE app.s1 AS bigint INCREMENT BY 5 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1000 CACHE 1 NO CYCLE",
 		}}},
+		// a function no replicated relation uses is not replicated
+		{step: "090", want: [][]string{nil}},
 		{step: "091", want: [][]string{{
 			`ALTER TABLE "app"."t1" ADD CONSTRAINT "t1_ok" CHECK (app.is_ok((b)::integer))`,
 			`ALTER SEQUENCE app.s1 OWNED BY "app"."t1"."b"`, // from 081, seen on the next message about app.t1
 		}}},
+		// app.t1 uses it since 091
+		{step: "092", want: [][]string{{
+			"CREATE OR REPLACE FUNCTION app.is_ok(integer)\n RETURNS boolean\n LANGUAGE sql\n IMMUTABLE\n" +
+				"AS $function$ SELECT $1 > -1 $function$",
+		}}},
+		// the trigger's message ensures its function
 		{step: "093", want: [][]string{
-			{
-				"CREATE OR REPLACE FUNCTION app.trg_fn()\n RETURNS trigger\n LANGUAGE plpgsql\n" +
-					"AS $function$ BEGIN NEW.d := coalesce(NEW.d, 'trg'); RETURN NEW; END $function$",
-			},
+			nil,
 			{`CREATE TRIGGER t1_trg BEFORE INSERT ON "app"."t1" FOR EACH ROW EXECUTE FUNCTION app.trg_fn()`},
 		}},
 		{step: "094", want: [][]string{{`ALTER TABLE "app"."t1" DISABLE TRIGGER "t1_trg"`}}},
