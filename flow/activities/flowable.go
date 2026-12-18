@@ -1210,6 +1210,7 @@ func (a *FlowableActivity) ScheduledTasks(ctx context.Context) error {
 				entry.FlowConfig.ReplicationMechanismInUse = replicationMechanismInUseByFlow[entry.FlowConfig.FlowName]
 				if peer.Type == protos.DBType_POSTGRES {
 					if enabled, err := internal.PeerDBPostgresEnableFailoverSlots(ctx, entry.Env); err == nil {
+						enabled = enabled || variant == protos.DatabaseVariant_CLICKHOUSE_MANAGED_POSTGRES.String()
 						entry.FlowConfig.FailoverSlotsEnabled = &enabled
 					}
 				}
