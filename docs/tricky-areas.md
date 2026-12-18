@@ -114,5 +114,5 @@ path when changing one of them.
   - The schema normalize merges with comes from `peerdb_ddl_table_schemas`, not from the catalog.
   - Pull emits no schema deltas.
 
-  When changing raw-table, normalize-statement or batch code, keep normalize's DDL segment filter and the
-  commit-point progress record consistent with it.
+  When changing raw-table or batch code, keep the commit-point progress record consistent with it. A normalize
+  statement that reads the raw table adds `rawRowsFilter` to its filter, which narrows it to the DDL segment.
