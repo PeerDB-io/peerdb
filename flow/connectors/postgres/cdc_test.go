@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
@@ -104,6 +105,46 @@ func TestProcessMessageInvalidMessage(t *testing.T) {
 	require.Nil(t, rec)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error parsing logical message (msgType=\"S\", walStart=0/1)")
+}
+
+// LoggerFromCtx reads the default logger, so this test cannot run in parallel.
+func TestInheritanceRelationLogging(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	p := newInheritanceTestCDCSource(t)
+	p.replicateDDL = true // only the tuple layout is needed
+	batch := model.NewCDCStream[model.RecordItems](0)
+	announce := func(id uint32, identity byte) string {
+		t.Helper()
+		logs.Reset()
+		// pgoutput Relation with no columns.
+		data := binary.BigEndian.AppendUint32([]byte{'R'}, id)
+		data = append(data, "public\x00parent\x00"...)
+		data = append(data, identity, 0, 0)
+		_, err := processMessage(t.Context(), p, batch, pglogrepl.XLogData{WALData: data}, 1, 0, qProcessor{}, nil)
+		require.NoError(t, err)
+		return logs.String()
+	}
+
+	const info = `level=INFO msg="processing RelationMessage"`
+	const remap = `msg="Detected child table in CDC stream, remapping to parent table"`
+	require.Contains(t, announce(inhParentRelID, 'd'), info)
+	first := announce(inhChildARelID, 'd')
+	require.Contains(t, first, `level=DEBUG msg="processing RelationMessage"`)
+	require.Contains(t, first, "level=DEBUG "+remap)
+	changed := announce(inhChildARelID, 'f')
+	require.Contains(t, changed, info)
+	require.NotContains(t, changed, remap)
+
+	p.idToRelKindMap[inhParentRelID] = 'p'
+	require.Contains(t, announce(inhChildBRelID, 'd'), info)
+	p.publishViaPartitionRoot = true
+	require.Empty(t, announce(inhChildBRelID, 'd'))
+	require.Equal(t, int64(4), p.relationMessages)
+	require.Equal(t, int64(3), p.childRelationMessages)
 }
 
 // ddlPayload is a captured ALTER TABLE describing relids 10 and 20.

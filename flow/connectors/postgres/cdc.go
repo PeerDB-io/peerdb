@@ -65,6 +65,9 @@ type PostgresCDCSource struct {
 	// columns added in this pull, by table. Useful for detecting duplicated ADD COLUMN relation messages from inherited tables
 	addedColumnCache map[string]map[string]struct{}
 
+	relationMessages      int64
+	childRelationMessages int64
+
 	// for storing schema delta audit logs to catalog
 	catalogPool                              shared.CatalogPool
 	alerter                                  *alerting.Alerter
@@ -696,6 +699,8 @@ func PullCdcRecords[Items model.Items](
 			slog.Int64("records", totalRecords),
 			slog.Int64("bytes", totalFetchedBytes.Load()),
 			slog.Int("channelLen", records.ChannelLen()),
+			slog.Int64("relationMessages", p.relationMessages),
+			slog.Int64("childRelationMessages", p.childRelationMessages),
 			slog.Float64("elapsedMinutes", time.Since(pullStart).Minutes()))
 		if cdcRecordsStorage != nil {
 			if err := cdcRecordsStorage.Close(); err != nil {
@@ -1176,6 +1181,7 @@ func processMessage[Items model.Items](
 	case *pglogrepl.RelationMessage:
 		// a child's table and schema mapping is its parent's, but its tuples follow its own column layout,
 		// so the message keeps its own relid and is stored under it
+		_, knownChild := p.childToParentRelIDMapping[msg.RelationID]
 		mappedRelID, parentRelKind, err := p.checkIfUnknownTableInherits(ctx, msg.RelationID)
 		if err != nil {
 			return nil, err
@@ -1192,7 +1198,17 @@ func processMessage[Items model.Items](
 			return nil, nil
 		}
 
-		logger.Info("processing RelationMessage",
+		p.relationMessages++
+		logRelation := logger.Info
+		if msg.RelationID != mappedRelID {
+			p.childRelationMessages++
+			// Suppress the initial burst for known inheritance children. Keep reannouncements
+			// at INFO because they can be the only evidence of a layout change after DDL.
+			if knownChild && parentRelKind == 'r' && p.relationMessageMapping[msg.RelationID] == nil {
+				logRelation = logger.Debug
+			}
+		}
+		logRelation("processing RelationMessage",
 			slog.Any("LSN", currentClientXlogPos),
 			slog.Uint64("RelationID", uint64(msg.RelationID)),
 			slog.Uint64("MappedRelationID", uint64(mappedRelID)),
@@ -1849,7 +1865,7 @@ func (p *PostgresCDCSource) getParentRelIDIfPartitioned(relID uint32) uint32 {
 	parentRelID, ok := p.childToParentRelIDMapping[relID]
 	if ok {
 		if _, ok := p.hushWarnUnknownTableDetected[relID]; !ok {
-			p.logger.Info("Detected child table in CDC stream, remapping to parent table",
+			p.logger.Debug("Detected child table in CDC stream, remapping to parent table",
 				slog.Uint64("childRelID", uint64(relID)),
 				slog.Uint64("parentRelID", uint64(parentRelID)),
 				slog.String("parentTableName", p.srcTableIDNameMapping[parentRelID]))
