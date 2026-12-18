@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
+	connmongo "github.com/PeerDB-io/peerdb/flow/connectors/mongo"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/structured"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -439,7 +440,11 @@ func checkSourceTableConfig(
 	structuredIngestion := maybeStructuredIngestionConfig.GetEnabled()
 
 	if structuredIngestion {
-		if err := structured.ValidateColumns(tableIdentifier, columns); err != nil {
+		var ignoredColumns []string
+		if peer.GetMongoConfig() != nil {
+			ignoredColumns = []string{connmongo.DefaultDocumentKeyColumnName}
+		}
+		if err := structured.ValidateColumns(tableIdentifier, columns, ignoredColumns); err != nil {
 			return NewInvalidArgumentApiError(err)
 		}
 		return nil
