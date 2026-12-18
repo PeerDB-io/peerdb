@@ -979,7 +979,9 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			1195, // ER_CRASHED_ON_REPAIR
 			1226, // ER_USER_LIMIT_REACHED
 			1827, // ER_PASSWORD_FORMAT
-			3032: // ER_SERVER_OFFLINE_MODE
+			3032, // ER_SERVER_OFFLINE_MODE
+			3118, // ER_ACCOUNT_HAS_BEEN_LOCKED
+			4151: // ER_ACCOUNT_HAS_BEEN_LOCKED (MariaDB)
 			return ErrorNotifyConnectivity, myErrorInfo
 		case 9001:
 			// 9001 could be a ProxySQL connection timeout, or it could be something else from another
