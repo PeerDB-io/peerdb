@@ -1113,19 +1113,33 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 
 	// just check if we have all the tables already in the publication for custom publications
 	if req.PublicationName != "" {
-		rows, err := c.conn.Query(ctx,
-			"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", req.PublicationName)
+		parsedTables := make([]*common.QualifiedTable, 0, len(additionalSrcTables))
+		for _, tableID := range additionalSrcTables {
+			qt, err := common.ParseTableIdentifier(tableID)
+			if err != nil {
+				return err
+			}
+			parsedTables = append(parsedTables, qt)
+		}
+		explicit, err := c.allTablesExplicitlyInPublication(ctx, req.PublicationName, parsedTables)
 		if err != nil {
 			return fmt.Errorf("failed to check tables in publication: %w", err)
 		}
+		if !explicit {
+			rows, err := c.conn.Query(ctx,
+				"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", req.PublicationName)
+			if err != nil {
+				return fmt.Errorf("failed to check tables in publication: %w", err)
+			}
 
-		tableNames, err := pgx.CollectRows[string](rows, pgx.RowTo)
-		if err != nil {
-			return fmt.Errorf("failed to check tables in publication: %w", err)
-		}
-		notPresentTables := shared.ArrayMinus(additionalSrcTables, tableNames)
-		if len(notPresentTables) > 0 {
-			return exceptions.NewTablesNotInPublicationError(notPresentTables, req.PublicationName)
+			tableNames, err := pgx.CollectRows[string](rows, pgx.RowTo)
+			if err != nil {
+				return fmt.Errorf("failed to check tables in publication: %w", err)
+			}
+			notPresentTables := shared.ArrayMinus(additionalSrcTables, tableNames)
+			if len(notPresentTables) > 0 {
+				return exceptions.NewTablesNotInPublicationError(notPresentTables, req.PublicationName)
+			}
 		}
 	} else {
 		for _, additionalSrcTable := range additionalSrcTables {
