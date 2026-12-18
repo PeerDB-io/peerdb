@@ -65,6 +65,10 @@ func (s PeerFlowE2ETestSuiteBQ) Peer() *protos.Peer {
 	return ret
 }
 
+func (s PeerFlowE2ETestSuiteBQ) WaitInterval() time.Duration {
+	return 10 * time.Second
+}
+
 func (s PeerFlowE2ETestSuiteBQ) DestinationTable(table string) string {
 	return table
 }

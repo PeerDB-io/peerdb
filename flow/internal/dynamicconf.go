@@ -559,14 +559,6 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		TargetForSetting: protos.DynconfTarget_ALL,
 	},
 	{
-		Name:             "PEERDB_POSTGRES_APPLY_CTID_BLOCK_PARTITIONING_OVERRIDE",
-		Description:      "Use CTID block partitioning for initial snapshot if watermark column is ctid",
-		DefaultValue:     "true",
-		ValueType:        protos.DynconfValueType_BOOL,
-		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_AFTER_RESUME,
-		TargetForSetting: protos.DynconfTarget_ALL,
-	},
-	{
 		Name:             "PEERDB_OFFLOAD_PARTITION_RANGES",
 		Description:      "Encrypt QRep partition ranges and offload them to the catalog instead of passing them through Temporal",
 		DefaultValue:     "true",
@@ -581,6 +573,15 @@ var DynamicSettings = [...]*protos.DynamicSetting{
 		DefaultValue:     "false",
 		ValueType:        protos.DynconfValueType_BOOL,
 		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_AFTER_RESUME,
+		TargetForSetting: protos.DynconfTarget_POSTGRES,
+	},
+	{
+		Name: "PEERDB_PG_DDL_REPLICATION",
+		Description: "Allow Postgres-to-Postgres mirrors to replicate DDL (postgres_cdc_config.replicate_ddl), " +
+			"captured on the source with event triggers.",
+		DefaultValue:     "false",
+		ValueType:        protos.DynconfValueType_BOOL,
+		ApplyMode:        protos.DynconfApplyMode_APPLY_MODE_NEW_MIRROR,
 		TargetForSetting: protos.DynconfTarget_POSTGRES,
 	},
 	{
@@ -1175,16 +1176,16 @@ func PeerDBMetricsRecordAggregatesEnabled(ctx context.Context, env map[string]st
 	return dynamicConfBool(ctx, env, "PEERDB_METRICS_RECORD_AGGREGATES_ENABLED")
 }
 
-func PeerDBPostgresApplyCtidBlockPartitioning(ctx context.Context, env map[string]string) (bool, error) {
-	return dynamicConfBool(ctx, env, "PEERDB_POSTGRES_APPLY_CTID_BLOCK_PARTITIONING_OVERRIDE")
-}
-
 func PeerDBOffloadPartitionRanges(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_OFFLOAD_PARTITION_RANGES")
 }
 
 func PeerDBPGAutomatedSchemaDump(ctx context.Context, env map[string]string) (bool, error) {
 	return dynamicConfBool(ctx, env, "PEERDB_PG_AUTOMATED_SCHEMA_DUMP")
+}
+
+func PeerDBPGDDLReplication(ctx context.Context, env map[string]string) (bool, error) {
+	return dynamicConfBool(ctx, env, "PEERDB_PG_DDL_REPLICATION")
 }
 
 func PeerDBMongoDBExcludedOperationTypes(ctx context.Context, env map[string]string) ([]string, error) {

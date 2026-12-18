@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
-	"github.com/PeerDB-io/peerdb/flow/shared"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 func (c *PostgresConnector) GetAllTables(ctx context.Context) (*protos.AllTablesResponse, error) {
@@ -45,7 +45,7 @@ func (c *PostgresConnector) GetSchemas(ctx context.Context) (*protos.PeerSchemas
 func (c *PostgresConnector) GetTablesInSchema(
 	ctx context.Context, schema string, cdcEnabled bool,
 ) (*protos.SchemaTablesResponse, error) {
-	pgVersion, err := shared.GetMajorVersion(ctx, c.conn)
+	pgVersion, err := pkg_pg.GetMajorVersion(ctx, c.conn)
 	if err != nil {
 		c.logger.Error("unable to get pgversion for schema tables", slog.Any("error", err))
 		return nil, err
@@ -53,7 +53,7 @@ func (c *PostgresConnector) GetTablesInSchema(
 
 	relKindFilterExpr := "t.relkind IN ('r', 'p')"
 	// publish_via_partition_root is only available in PG13 and above
-	if pgVersion < shared.POSTGRES_13 {
+	if pgVersion < pkg_pg.POSTGRES_13 {
 		relKindFilterExpr = "t.relkind = 'r'"
 	}
 

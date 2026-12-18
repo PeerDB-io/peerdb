@@ -96,11 +96,23 @@ func withRetry[T any](ctx context.Context, logger log.Logger, op string,
 	return res, err
 }
 
+// withDeadlineMaxExecutionTime keeps the server-side limit clickhouse-go derived from the context
+// deadline before v2.52.0 (ClickHouse/clickhouse-go#2101): max_execution_time = seconds left + 5.
+// It replaces per-query settings already set with clickhouse.Context; no caller of Exec/Query/QueryRow sets them.
+func withDeadlineMaxExecutionTime(ctx context.Context) context.Context {
+	if deadline, ok := ctx.Deadline(); ok {
+		if sec := time.Until(deadline).Seconds(); sec > 1 {
+			return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": int(sec + 5)}))
+		}
+	}
+	return ctx
+}
+
 func Exec(ctx context.Context, logger log.Logger,
 	conn clickhouse.Conn, query string, args ...any,
 ) error {
 	_, err := withRetry(ctx, logger, "exec", isRetryableException, func() (struct{}, error) {
-		return struct{}{}, conn.Exec(ctx, query, args...)
+		return struct{}{}, conn.Exec(withDeadlineMaxExecutionTime(ctx), query, args...)
 	})
 	if ex, ok := errors.AsType[*clickhouse.Exception](err); ok {
 		traits := ExecTraits{
@@ -120,7 +132,7 @@ func Query(ctx context.Context, logger log.Logger,
 	conn clickhouse.Conn, query string, args ...any,
 ) (driver.Rows, error) {
 	return withRetry(ctx, logger, "query", isRetryableException, func() (driver.Rows, error) {
-		return conn.Query(ctx, query, args...)
+		return conn.Query(withDeadlineMaxExecutionTime(ctx), query, args...)
 	})
 }
 
@@ -128,7 +140,7 @@ func QueryRow(ctx context.Context, logger log.Logger,
 	conn clickhouse.Conn, query string, args ...any,
 ) driver.Row {
 	row, _ := withRetry(ctx, logger, "queryRow", isRetryableException, func() (driver.Row, error) {
-		row := conn.QueryRow(ctx, query, args...)
+		row := conn.QueryRow(withDeadlineMaxExecutionTime(ctx), query, args...)
 		return row, row.Err()
 	})
 	return row

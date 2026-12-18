@@ -17,6 +17,10 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  agentRules: false,
+  experimental: {
+    agentUpgrade: false,
+  },
 };
 
 module.exports = nextConfig;

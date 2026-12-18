@@ -30,15 +30,13 @@ func CheckUnsupportedDatabase(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-const postgres19 = 190000
-
 // CheckWalLevel checks that the server's WAL level allows logical decoding.
 // From PG19 a primary with wal_level=replica enables logical decoding on the first logical slot,
 // and a standby can decode only once its primary has.
 func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
-	var serverVersion int32
-	if err := conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::INTEGER").Scan(&serverVersion); err != nil {
-		return fmt.Errorf("failed to get server version: %w", err)
+	serverVersion, err := GetMajorVersion(ctx, conn)
+	if err != nil {
+		return err
 	}
 	var inRecovery bool
 	if err := conn.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&inRecovery); err != nil {
@@ -49,7 +47,7 @@ func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
 		return err
 	}
 	var effectiveWalLevel string
-	if serverVersion >= postgres19 && inRecovery {
+	if serverVersion >= POSTGRES_19 && inRecovery {
 		if err := conn.QueryRow(ctx, "SHOW effective_wal_level").Scan(&effectiveWalLevel); err != nil {
 			return err
 		}
@@ -57,8 +55,8 @@ func CheckWalLevel(ctx context.Context, conn *pgx.Conn) error {
 	return checkWalLevel(serverVersion, inRecovery, walLevel, effectiveWalLevel)
 }
 
-func checkWalLevel(serverVersion int32, inRecovery bool, walLevel string, effectiveWalLevel string) error {
-	pg19AndAbove := serverVersion >= postgres19
+func checkWalLevel(serverVersion PGVersion, inRecovery bool, walLevel string, effectiveWalLevel string) error {
+	pg19AndAbove := serverVersion >= POSTGRES_19
 	switch {
 	case !pg19AndAbove && walLevel != "logical":
 		return errors.New("wal_level is not logical")
@@ -74,9 +72,9 @@ func checkWalLevel(serverVersion int32, inRecovery bool, walLevel string, effect
 // CheckTablesNotExcludedFromPublication rejects tables that a FOR ALL TABLES publication leaves out
 // with EXCEPT, which Postgres 19 added. Excluding a partitioned table also excludes its partitions.
 func CheckTablesNotExcludedFromPublication(
-	ctx context.Context, conn *pgx.Conn, serverVersion int32, pubName string, tables []*common.QualifiedTable,
+	ctx context.Context, conn *pgx.Conn, serverVersion PGVersion, pubName string, tables []*common.QualifiedTable,
 ) error {
-	if serverVersion < postgres19 {
+	if serverVersion < POSTGRES_19 {
 		return nil
 	}
 
@@ -110,6 +108,56 @@ func CheckTablesNotExcludedFromPublication(
 	}
 	if len(excluded) != 0 {
 		return common.NewTablesNotInPublicationError(pubName, excluded)
+	}
+	return nil
+}
+
+// CheckChildTablesReadable rejects descendants of tables that a CTID-partitioned snapshot reads directly,
+// where a parent's SELECT grant doesn't apply, and that lack schema USAGE or table-level SELECT.
+func CheckChildTablesReadable(ctx context.Context, conn *pgx.Conn, tables []*common.QualifiedTable) error {
+	if len(tables) == 0 {
+		return nil
+	}
+	schemas := make([]string, 0, len(tables))
+	names := make([]string, 0, len(tables))
+	for _, table := range tables {
+		schemas = append(schemas, table.Namespace)
+		names = append(names, table.Table)
+	}
+	// Only tables with relhassubclass are expanded.
+	rows, err := conn.Query(ctx, `
+		WITH RECURSIVE descendants(oid) AS (
+			SELECT i.inhrelid
+			FROM unnest($1::text[], $2::text[]) AS selected(schema_name, table_name)
+			JOIN pg_namespace n ON n.nspname = selected.schema_name
+			JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = selected.table_name
+			JOIN pg_inherits i ON i.inhparent = c.oid
+			WHERE c.relhassubclass
+			UNION
+			SELECT i.inhrelid FROM descendants d JOIN pg_inherits i ON i.inhparent = d.oid
+		)
+		SELECT ch.nspname, ch.relname
+		FROM descendants d
+		-- the recursive CTE's row count is guessed, and a high guess makes the planner seq scan pg_class;
+		-- OFFSET 0 keeps this an index lookup per descendant
+		CROSS JOIN LATERAL (
+			SELECT c.relname, c.relkind, c.relnamespace, n.nspname
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.oid = d.oid
+			OFFSET 0
+		) ch
+		WHERE ch.relkind = 'r'
+		AND (NOT has_schema_privilege(ch.relnamespace, 'USAGE') OR NOT has_table_privilege(d.oid, 'SELECT'))
+		ORDER BY ch.nspname, ch.relname`, schemas, names)
+	if err != nil {
+		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
+	}
+	unreadable, err := pgx.CollectRows(rows, pgx.RowToStructByPos[common.QualifiedTable])
+	if err != nil {
+		return fmt.Errorf("failed to check SELECT on child tables: %w", err)
+	}
+	if len(unreadable) != 0 {
+		return common.NewChildTablesNotReadableError(unreadable)
 	}
 	return nil
 }

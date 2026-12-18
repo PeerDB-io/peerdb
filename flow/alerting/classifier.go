@@ -48,10 +48,12 @@ const (
 	MongoShutdownInProgress              = "(ShutdownInProgress)"
 	MongoInterruptedDueToReplStateChange = "(InterruptedDueToReplStateChange) operation was interrupted"
 	MongoIncompleteReadOfMessageHeader   = "incomplete read of message header"
+	MongoUnableToWriteWireMessage        = "unable to write wire message to network"
 	MongoTLSInvalidServerCertSignature   = "tls: invalid signature by the server certificate"
 	MongoInvalidResumeToken              = "Invalid resume token"
 	MongoTooManyCursorsOpened            = "Cannot open a new cursor since too many cursors are already opened"
 	MongoSocketIOError                   = "Socket IO error"
+	MongoConnectionClosed                = "Connection closed"
 	MongoWaitingForSnapshot              = "Error waiting for snapshot not less than"
 
 	// mysqlGeometryLinearRingNotClosedError is the specific WKB parse failure raised by the
@@ -344,6 +346,9 @@ var (
 	ErrorNotifyPostgresLogicalMessageProcessing = ErrorClass{
 		Class: "NOTIFY_POSTGRES_LOGICAL_MESSAGE_PROCESSING_ERROR", action: NotifyUser,
 	}
+	ErrorNotifyDDLReplication = ErrorClass{
+		Class: "NOTIFY_DDL_REPLICATION", action: NotifyUser,
+	}
 	ErrorNotifyWalSegmentRemoved = ErrorClass{
 		Class: "NOTIFY_WAL_SEGMENT_REMOVED", action: NotifyUser,
 	}
@@ -482,6 +487,16 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			Source: pgErrSource,
 			Code:   "MISSING_PRIMARY_KEY",
 		}
+	}
+
+	// ahead of the SQLSTATE switch below, so a statement the destination rejected keeps its DDL
+	// code, and after the checks above, so a dropped connection under it is still retried
+	if ddlErr, ok := errors.AsType[*exceptions.DDLReplicationError](err); ok {
+		code := "DDL_REPLICATION_NOTICE"
+		if ddlErr.Blocking {
+			code = "DDL_REPLICATION_BLOCKED"
+		}
+		return ErrorNotifyDDLReplication, ErrorInfo{Source: ErrorSourcePostgres, Code: code}
 	}
 
 	if _, ok := errors.AsType[*exceptions.PostgresLogicalMessageProcessingError](err); ok {
@@ -1021,6 +1036,12 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 
+		// The driver closes a connection whose socket write failed, so the retry runs on a new one.
+		// https://github.com/mongodb/mongo-go-driver/blob/v2.10.1/x/mongo/driver/topology/connection.go#L420-L429
+		if mongoCmdErr.HasErrorMessage(MongoUnableToWriteWireMessage) {
+			return ErrorRetryRecoverable, mongoErrorInfo
+		}
+
 		// this often happens on Mongo Atlas as part of maintenance and should recover
 		// (ShutdownInProgress code should be 91, but we have observed 0 in the past, so string match to be safe)
 		// The message differs between mongod and mongos, so only the code name is matched.
@@ -1061,6 +1082,12 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		case 29: // NonExistentPath
 			// observed with message "Socket IO error" on change streams, recovers on retry
 			if mongoCmdErr.HasErrorMessage(MongoSocketIOError) {
+				return ErrorRetryRecoverable, mongoErrorInfo
+			}
+			return ErrorOther, mongoErrorInfo
+		case 36: // RemoteChangeDetected
+			// Amazon DocumentDB reuses this code for "Connection closed" on change streams, recovers on retry
+			if mongoCmdErr.HasErrorMessage(MongoConnectionClosed) {
 				return ErrorRetryRecoverable, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo

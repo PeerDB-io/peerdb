@@ -80,16 +80,19 @@ func truncateStatements(tables []batchTable, gen *normalizeStmtGenerator) []batc
 }
 
 /*
-afterLastTruncate returns the condition that keeps only the raw rows after the table's last TRUNCATE in the batch,
-or "" for a table without one. Everything before that TRUNCATE is gone on the source, and normalizeBatch truncates
-the destination table before applying the rest. prefix is how the statement names the raw table's columns
-("_peerdb_" unqualified, or "x._peerdb_"), and batch and table are its SQL for the batch ID and table name.
+rawRowsFilter returns what a statement adds to its filter on the batch's raw rows of dstTable: the DDL segment
+(ddlSegmentFilter), and for a table with a TRUNCATE in the batch, only the rows after its last one. Everything before
+that TRUNCATE is gone on the source, and normalize truncates the destination table before applying the rest. alias
+qualifies the raw table's columns ("" or "x."), and batch, table and segment are the statement's SQL for the batch ID,
+table name and DDL segment.
 */
-func (n *normalizeStmtGenerator) afterLastTruncate(dstTable string, prefix string, batch string, table string) string {
+func (n *normalizeStmtGenerator) rawRowsFilter(dstTable string, alias string, batch string, table string, segment string) string {
+	filter := n.ddlSegmentFilter(alias, segment)
 	if _, ok := n.truncated[dstTable]; !ok {
-		return ""
+		return filter
 	}
-	return fmt.Sprintf(` AND %[1]srecord_type <> %[2]d AND %[1]stimestamp > (SELECT max(t._peerdb_timestamp) FROM %[3]s.%[4]s t
-		WHERE t._peerdb_batch_id = %[5]s AND t._peerdb_destination_table_name = %[6]s AND t._peerdb_record_type = %[2]d)`,
-		prefix, truncateRecordType, n.metadataSchema, n.rawTableName, batch, table)
+	return filter + fmt.Sprintf(` AND %[1]s_peerdb_record_type <> %[2]d AND %[1]s_peerdb_timestamp > `+
+		`(SELECT max(t._peerdb_timestamp) FROM %[3]s.%[4]s t
+		WHERE t._peerdb_batch_id = %[5]s AND t._peerdb_destination_table_name = %[6]s AND t._peerdb_record_type = %[2]d%[7]s)`,
+		alias, truncateRecordType, n.metadataSchema, n.rawTableName, batch, table, n.ddlSegmentFilter("t.", segment))
 }

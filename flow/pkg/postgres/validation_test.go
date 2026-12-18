@@ -49,36 +49,31 @@ func TestIsYugabyteVersion(t *testing.T) {
 
 func TestCheckWalLevel(t *testing.T) {
 	t.Parallel()
-	const (
-		pg17 int32 = 170000
-		pg18 int32 = 180000
-	)
-
 	for _, tc := range []struct {
 		name              string
 		walLevel          string
 		effectiveWalLevel string
 		expectedErr       string
-		version           int32
+		version           PGVersion
 		inRecovery        bool
 	}{
-		{name: "pg17 primary logical", version: pg17, walLevel: "logical"},
-		{name: "pg17 primary replica", version: pg17, walLevel: "replica", expectedErr: "wal_level is not logical"},
-		{name: "pg18 primary replica", version: pg18, walLevel: "replica", expectedErr: "wal_level is not logical"},
-		{name: "pg18 standby logical", version: pg18, inRecovery: true, walLevel: "logical"},
-		{name: "pg18 standby replica", version: pg18, inRecovery: true, walLevel: "replica", expectedErr: "wal_level is not logical"},
-		{name: "pg19 primary logical", version: postgres19, walLevel: "logical"},
-		{name: "pg19 primary replica", version: postgres19, walLevel: "replica"},
+		{name: "pg17 primary logical", version: POSTGRES_17, walLevel: "logical"},
+		{name: "pg17 primary replica", version: POSTGRES_17, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 primary replica", version: POSTGRES_18, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg18 standby logical", version: POSTGRES_18, inRecovery: true, walLevel: "logical"},
+		{name: "pg18 standby replica", version: POSTGRES_18, inRecovery: true, walLevel: "replica", expectedErr: "wal_level is not logical"},
+		{name: "pg19 primary logical", version: POSTGRES_19, walLevel: "logical"},
+		{name: "pg19 primary replica", version: POSTGRES_19, walLevel: "replica"},
 		{
-			name: "pg19 primary minimal", version: postgres19, walLevel: "minimal",
+			name: "pg19 primary minimal", version: POSTGRES_19, walLevel: "minimal",
 			expectedErr: `wal_level is "minimal", must be replica or logical`,
 		},
 		{
-			name: "pg19 standby effective logical", version: postgres19, inRecovery: true,
+			name: "pg19 standby effective logical", version: POSTGRES_19, inRecovery: true,
 			walLevel: "replica", effectiveWalLevel: "logical",
 		},
 		{
-			name: "pg19 standby effective replica", version: postgres19, inRecovery: true,
+			name: "pg19 standby effective replica", version: POSTGRES_19, inRecovery: true,
 			walLevel: "logical", effectiveWalLevel: "replica",
 			expectedErr: `effective_wal_level is "replica" on the standby, logical decoding must be enabled on the primary`,
 		},

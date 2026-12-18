@@ -183,6 +183,7 @@ func pullAndSyncCore[TPull connectors.CDCPullConnectorCore, TSync connectors.CDC
 		defer pullSpan.End()
 		err := pull(srcConn, pullCtx, a.CatalogPool, a.OtelManager, &model.PullRecordsRequest[Items]{
 			FlowJobName:                 flowName,
+			ReplicateDDL:                config.GetPostgresCdcConfig().GetReplicateDdl(),
 			SrcTableIDNameMapping:       options.SrcTableIdNameMapping,
 			TableNameMapping:            tblNameMapping,
 			LastOffset:                  lastOffset,
@@ -267,6 +268,7 @@ func pullAndSyncCore[TPull connectors.CDCPullConnectorCore, TSync connectors.CDC
 
 		res, err = sync(dstConn, syncCtx, &model.SyncRecordsRequest[Items]{
 			SyncBatchID:            syncBatchID,
+			ReplicateDDL:           config.GetPostgresCdcConfig().GetReplicateDdl(),
 			Records:                recordBatchSync,
 			ConsumedOffset:         &consumedOffset,
 			FlowJobName:            flowName,
@@ -673,6 +675,7 @@ func (a *FlowableActivity) startNormalize(
 			defer normSpan.End()
 			res, err := dstConn.NormalizeRecords(normCtx, &model.NormalizeRecordsRequest{
 				FlowJobName:            config.FlowJobName,
+				ReplicateDDL:           config.GetPostgresCdcConfig().GetReplicateDdl(),
 				Env:                    config.Env,
 				TableNameSchemaMapping: tableNameSchemaMapping,
 				TableMappings:          config.TableMappings,
@@ -696,6 +699,9 @@ func (a *FlowableActivity) startNormalize(
 		}()
 		if err != nil {
 			return exceptions.NewNormalizationError(fmt.Errorf("failed to normalize records: %w", err))
+		}
+		for _, notice := range res.DDLNotices {
+			_ = a.Alerter.LogFlowError(ctx, config.FlowJobName, notice)
 		}
 		if _, dstPg := dstConn.(*connpostgres.PostgresConnector); dstPg {
 			if err := monitoring.UpdateEndTimeForCDCBatch(ctx, a.CatalogPool, config.FlowJobName, batchID); err != nil {

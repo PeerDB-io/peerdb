@@ -231,6 +231,7 @@ func (a *FlowableActivity) CreateRawTable(
 		}
 		defer dstClose(ctx)
 
+		config.ReplicateDdl = flowConfig.GetPostgresCdcConfig().GetReplicateDdl()
 		res, err := dstConn.CreateRawTable(ctx, config)
 		if err != nil {
 			return nil, a.Alerter.LogFlowError(ctx, config.FlowJobName, err)
@@ -2016,6 +2017,7 @@ func (a *FlowableActivity) AddTablesToPublication(ctx context.Context, cfg *prot
 		FlowJobName:      cfg.FlowJobName,
 		PublicationName:  cfg.PublicationName,
 		AdditionalTables: additionalTableMappings,
+		ReplicateDdl:     cfg.GetPostgresCdcConfig().GetReplicateDdl(),
 	}); err != nil {
 		return a.Alerter.LogFlowError(ctx, cfg.FlowJobName, err)
 	}
@@ -2137,6 +2139,23 @@ func (a *FlowableActivity) SkipPendingNormalizeForTables(
 	ctx = context.WithValue(ctx, shared.FlowNameKey, cfg.FlowJobName)
 	logger := log.With(internal.LoggerFromCtx(ctx), slog.String(string(shared.FlowNameKey), cfg.FlowJobName))
 	pgMetadata := connmetadata.NewPostgresMetadataFromCatalog(logger, a.CatalogPool)
+
+	destinationType, err := connectors.LoadPeerType(ctx, a.CatalogPool, cfg.DestinationName)
+	if err != nil {
+		return a.Alerter.LogFlowError(ctx, cfg.FlowJobName, fmt.Errorf("failed to load destination peer type: %w", err))
+	}
+	if isQueryCDCPath(cfg, destinationType) {
+		// query-based CDC tracks normalize progress per source table and stages its own batches
+		sourceTables := make([]string, 0, len(tableMappings))
+		for _, tm := range tableMappings {
+			sourceTables = append(sourceTables, tm.SourceTableIdentifier)
+		}
+		if err := pgMetadata.SkipQueryCDCPendingBatches(ctx, cfg.FlowJobName, sourceTables); err != nil {
+			return a.Alerter.LogFlowError(ctx, cfg.FlowJobName, err)
+		}
+		return nil
+	}
+
 	syncBatchID, err := pgMetadata.GetLastSyncBatchID(ctx, cfg.FlowJobName)
 	if err != nil {
 		return a.Alerter.LogFlowError(ctx, cfg.FlowJobName, fmt.Errorf("failed to get last sync batch id: %w", err))

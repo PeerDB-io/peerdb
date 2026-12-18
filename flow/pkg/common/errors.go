@@ -53,6 +53,20 @@ func (e *TablesNotInPublicationError) Error() string {
 	return fmt.Sprintf("tables not in publication %q: %s", e.Publication, formatTablesForError(e.Tables))
 }
 
+type ChildTablesNotReadableError struct {
+	Tables []QualifiedTable
+}
+
+func NewChildTablesNotReadableError(tables []QualifiedTable) *ChildTablesNotReadableError {
+	return &ChildTablesNotReadableError{Tables: tables}
+}
+
+func (e *ChildTablesNotReadableError) Error() string {
+	return fmt.Sprintf("missing permissions on %d child tables (%s). The initial load reads them directly and they "+
+		"don't inherit the parent's grants, please grant SELECT on each and USAGE on their schemas",
+		len(e.Tables), formatTablesForError(e.Tables))
+}
+
 func formatTablesForError(tables []QualifiedTable) string {
 	limit := min(len(tables), MaxTablesInErrorDetails)
 	parts := make([]string, limit)

@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/PeerDB-io/peerdb/flow/alerting"
+	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils/monitoring"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -189,7 +190,7 @@ func (c *PostgresConnector) MaybeStartReplication(
 	slotName string,
 	publicationName string,
 	lastOffset int64,
-	pgVersion shared.PGVersion,
+	pgVersion pkg_pg.PGVersion,
 ) error {
 	if c.replState != nil && (c.replState.Offset != lastOffset ||
 		c.replState.Slot != slotName ||
@@ -233,7 +234,7 @@ func (c *PostgresConnector) MaybeStartReplication(
 	return nil
 }
 
-func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion shared.PGVersion,
+func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion pkg_pg.PGVersion,
 ) (pglogrepl.StartReplicationOptions, error) {
 	pluginArguments := append(make([]string, 0, 3), "proto_version '1'")
 
@@ -244,7 +245,7 @@ func (c *PostgresConnector) replicationOptions(publicationName string, pgVersion
 		return pglogrepl.StartReplicationOptions{}, fmt.Errorf("publication name is not set")
 	}
 
-	if pgVersion >= shared.POSTGRES_14 {
+	if pgVersion >= pkg_pg.POSTGRES_14 {
 		pluginArguments = append(pluginArguments, "messages 'true'")
 	}
 
@@ -362,6 +363,7 @@ func pullCore[Items model.Items](
 		InternalVersion:                          req.InternalVersion,
 		Flags:                                    req.Flags,
 		NativeJSONEnabled:                        nativeJSONEnabled,
+		ReplicateDDL:                             req.ReplicateDDL,
 	})
 	if err != nil {
 		c.logger.Error("error creating cdc source", slog.Any("error", err))
@@ -603,9 +605,9 @@ func (c *PostgresConnector) getTableSchemaForTable(
 		selectedColumnsStr = strings.Join(selectedColumns, ",")
 	}
 
-	// Get the column names and types
+	// Get the column names and types without planning scans of descendants.
 	rows, err := c.conn.Query(ctx,
-		fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
+		fmt.Sprintf(`SELECT %s FROM ONLY %s LIMIT 0`, selectedColumnsStr, schemaTable.String()),
 		pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("error getting table schema for table %s: %w", schemaTable, err)
@@ -840,9 +842,28 @@ func (c *PostgresConnector) SetupReplication(
 	})
 	defer stopSlotCreateWarning()
 
+	var srcTables []string
+	if req.ReplicateDdl {
+		// DDL capture must exist before the slot does, or DDL after the slot's starting point is lost.
+		srcTables = slices.Collect(maps.Keys(req.TableNameMapping))
+		if err := ddl.CheckCapture(ctx, c.conn, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+
 	// Create the replication slot and publication
-	return c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
+	res, err := c.createSlotAndPublication(ctx, exists, slotName, publicationName, tableNameMapping,
 		req.DoInitialSnapshot, skipSnapshotExport, req.Env)
+	if err != nil {
+		return res, err
+	}
+	if req.ReplicateDdl {
+		// the state replicated DDL starts from, on the stream right after the slot's starting point
+		if err := ddl.TrackTables(ctx, c.conn, srcTables); err != nil {
+			return model.SetupReplicationResult{}, err
+		}
+	}
+	return res, nil
 }
 
 func (c *PostgresConnector) PullFlowCleanup(ctx context.Context, jobName string) error {
@@ -1101,29 +1122,30 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 			}
 			parsedTables = append(parsedTables, qt)
 		}
+		var direct bool
 		if len(parsedTables) == len(additionalSrcTables) {
-			direct, err := c.allTablesDirectlyInPublication(ctx, req.PublicationName, parsedTables)
+			var err error
+			direct, err = c.allTablesDirectlyInPublication(ctx, req.PublicationName, parsedTables)
 			if err != nil {
 				return fmt.Errorf("failed to check tables in publication: %w", err)
 			}
-			if direct {
-				return nil
+		}
+
+		if !direct {
+			rows, err := c.conn.Query(ctx,
+				"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", req.PublicationName)
+			if err != nil {
+				return fmt.Errorf("failed to check tables in publication: %w", err)
 			}
-		}
 
-		rows, err := c.conn.Query(ctx,
-			"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", req.PublicationName)
-		if err != nil {
-			return fmt.Errorf("failed to check tables in publication: %w", err)
-		}
-
-		tableNames, err := pgx.CollectRows[string](rows, pgx.RowTo)
-		if err != nil {
-			return fmt.Errorf("failed to check tables in publication: %w", err)
-		}
-		notPresentTables := shared.ArrayMinus(additionalSrcTables, tableNames)
-		if len(notPresentTables) > 0 {
-			return exceptions.NewTablesNotInPublicationError(notPresentTables, req.PublicationName)
+			tableNames, err := pgx.CollectRows[string](rows, pgx.RowTo)
+			if err != nil {
+				return fmt.Errorf("failed to check tables in publication: %w", err)
+			}
+			notPresentTables := shared.ArrayMinus(additionalSrcTables, tableNames)
+			if len(notPresentTables) > 0 {
+				return exceptions.NewTablesNotInPublicationError(notPresentTables, req.PublicationName)
+			}
 		}
 	} else {
 		for _, additionalSrcTable := range additionalSrcTables {
@@ -1144,6 +1166,9 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 		}
 	}
 
+	if req.ReplicateDdl {
+		return ddl.TrackTables(ctx, c.conn, additionalSrcTables)
+	}
 	return nil
 }
 

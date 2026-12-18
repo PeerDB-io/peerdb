@@ -78,44 +78,6 @@ func NTileBucketPartitioningFunc(ctx context.Context, pp PartitionParams) ([]*pr
 	return partitionHelper.GetPartitions(), nil
 }
 
-// MinMaxRangePartitioningFunc is a table partition strategy where partitions are created
-// by uniformly splitting the min/max value range. Note that partition boundaries are uniform,
-// but actual row distribution may be skewed due to non-uniform data distribution, gaps in the
-// value range, or deleted rows.
-func MinMaxRangePartitioningFunc(ctx context.Context, pp PartitionParams) ([]*protos.QRepPartition, error) {
-	if pp.numPartitions <= 0 {
-		return nil, fmt.Errorf("expect numPartitions to be greater than 0")
-	}
-
-	const queryTemplate = "SELECT MIN(%[2]s),MAX(%[2]s) FROM %[1]s %[3]s"
-	var whereClause string
-	var queryArgs []any
-	if pp.lastRangeEnd != nil {
-		whereClause = fmt.Sprintf("WHERE %s > $1", pp.watermarkColumn)
-		queryArgs = []any{pp.lastRangeEnd}
-	}
-	partitionsQuery := fmt.Sprintf(queryTemplate, pp.watermarkTable, pp.watermarkColumn, whereClause)
-	pp.logger.Info("[MinMaxRangePartitioning] partitions query", slog.String("query", partitionsQuery))
-
-	var start, end any
-	if err := pp.tx.QueryRow(ctx, partitionsQuery, queryArgs...).Scan(&start, &end); err != nil {
-		return nil, shared.LogError(pp.logger, fmt.Errorf("failed to query for partitions: %w", err))
-	}
-
-	partitionHelper := utils.NewPartitionHelper(pp.logger)
-	if err := partitionHelper.AddPartitionsWithRange(start, end, pp.numPartitions); err != nil {
-		return nil, fmt.Errorf("failed to add partitions: %w", err)
-	}
-
-	// add null values partition to the end, if nulls aren't present it will be an empty partition
-	// that gets skipped during replication
-	if pp.addNullPartition {
-		partitionHelper.AddNullPartition()
-	}
-
-	return partitionHelper.GetPartitions(), nil
-}
-
 // CTIDBlockPartitioningFunc is a table partition strategy where partitions are created by dividing table
 // blocks uniformly. Note that partition boundaries (block ranges) are uniform, but actual row distribution
 // may be skewed due to table bloat, deleted tuples, or uneven data distribution across blocks.

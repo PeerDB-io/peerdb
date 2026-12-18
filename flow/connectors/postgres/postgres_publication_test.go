@@ -15,6 +15,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
@@ -25,7 +26,7 @@ func createSchema(t *testing.T, conn *pgx.Conn) string {
 	_, err := conn.Exec(t.Context(), "CREATE SCHEMA "+schema)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = conn.Exec(t.Context(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", schema))
+		_, _ = conn.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", schema))
 	})
 	return schema
 }
@@ -153,6 +154,74 @@ func TestRemoveTablesFromPublication(t *testing.T) {
 	require.Equal(t, []string{"custom_stay"}, remaining)
 }
 
+func TestSourceTableMetadataProbesUseOnly(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cfg := internal.GetAncillaryPostgresConfigFromEnv()
+	connector, err := NewPostgresConnector(ctx, nil, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { connector.Close() })
+	schema := createSchema(t, connector.conn)
+	locker, err := NewPostgresConnector(ctx, nil, cfg)
+	require.NoError(t, err)
+	defer locker.Close()
+
+	_, err = connector.conn.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %[1]s.inh_parent (id INT PRIMARY KEY, body TEXT, secret TEXT);
+		CREATE TABLE %[1]s.inh_child (extra TEXT) INHERITS (%[1]s.inh_parent);
+		CREATE TABLE %[1]s.part_parent (id INT PRIMARY KEY, body TEXT) PARTITION BY RANGE (id);
+		CREATE TABLE %[1]s.part_child PARTITION OF %[1]s.part_parent FOR VALUES FROM (0) TO (100);
+		CREATE TABLE %[1]s."MixedCase" (id INT PRIMARY KEY, "ColA" TEXT);
+		CREATE VIEW %[1]s.simple_view AS SELECT id, body FROM %[1]s.inh_parent;
+		CREATE MATERIALIZED VIEW %[1]s.simple_matview AS SELECT id, body FROM %[1]s.inh_parent;
+	`, schema))
+	require.NoError(t, err)
+
+	_, err = connector.conn.Exec(ctx, "SET lock_timeout = '1s'")
+	require.NoError(t, err)
+
+	check := func(name string, exclude ...string) error {
+		return connector.CheckSourceTables(ctx,
+			[]*common.QualifiedTable{{Namespace: schema, Table: name}},
+			[]*protos.TableMapping{{SourceTableIdentifier: schema + "." + name, Exclude: exclude}}, "", true, nil)
+	}
+
+	for _, tc := range []struct {
+		parent, child string
+		exclude       []string
+	}{
+		{"inh_parent", "inh_child", []string{"secret"}},
+		{"part_parent", "part_child", nil},
+	} {
+		t.Run(tc.parent, func(t *testing.T) {
+			tx, err := locker.conn.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+
+			// A recursive LIMIT 0 would still take AccessShareLock on this child.
+			_, err = tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE", schema, tc.child))
+			require.NoError(t, err)
+			require.NoError(t, check(tc.parent, tc.exclude...))
+			tm := &protos.TableMapping{SourceTableIdentifier: schema + "." + tc.parent, Exclude: tc.exclude}
+			schemas, err := connector.GetTableSchema(ctx, nil, shared.InternalVersion_Latest, protos.TypeSystem_Q, []*protos.TableMapping{tm})
+			require.NoError(t, err)
+			got := schemas[tm.SourceTableIdentifier]
+			require.NotNil(t, got)
+			require.Len(t, got.Columns, 2)
+			require.Equal(t, "id", got.Columns[0].Name)
+			require.Equal(t, "body", got.Columns[1].Name)
+		})
+	}
+
+	require.NoError(t, check("simple_view"))
+	require.NoError(t, check("simple_matview"))
+	require.NoError(t, check("MixedCase"))
+	require.Equal(t, common.NewSourceTablesMissingError([]common.QualifiedTable{
+		{Namespace: schema, Table: "missing"},
+	}), check("missing"))
+}
+
 func TestCheckSourceTablesExceptPublication(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -161,7 +230,7 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 	t.Cleanup(func() { connector.Close() })
 	version, err := connector.MajorVersion(ctx)
 	require.NoError(t, err)
-	if version < shared.POSTGRES_19 {
+	if version < pkg_pg.POSTGRES_19 {
 		t.Skip("FOR ALL TABLES EXCEPT needs Postgres 19")
 	}
 
@@ -187,7 +256,7 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 			qualified = append(qualified, &common.QualifiedTable{Namespace: schema, Table: table})
 			mappings = append(mappings, &protos.TableMapping{SourceTableIdentifier: schema + "." + table})
 		}
-		return connector.CheckSourceTables(ctx, qualified, mappings, pubName, false)
+		return connector.CheckSourceTables(ctx, qualified, mappings, pubName, false, nil)
 	}
 
 	require.NoError(t, check("kept"))
@@ -247,7 +316,7 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 		ok, err := connector.allTablesDirectlyInPublication(ctx, pub, tables)
 		require.NoError(t, err)
 		require.Equal(t, direct, ok)
-		validateErr := connector.CheckSourceTables(ctx, tables, mappings, pub, false)
+		validateErr := connector.CheckSourceTables(ctx, tables, mappings, pub, false, nil)
 		addErr := connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
 			PublicationName: pub, AdditionalTables: mappings,
 		})
@@ -274,7 +343,7 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 
 	version, err := connector.MajorVersion(ctx)
 	require.NoError(t, err)
-	if version >= shared.POSTGRES_13 {
+	if version >= pkg_pg.POSTGRES_13 {
 		// Even an explicitly listed leaf may be absent from the view when publishing via the root.
 		exec("CREATE PUBLICATION %[1]s_part FOR TABLE %[1]s.part, %[1]s.leaf")
 		check(schema+"_part", false, "", "leaf")
@@ -283,7 +352,7 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 		check(schema+"_part", false, "", "part")
 		check(schema+"_part", false, "leaf", "leaf")
 	}
-	if version >= shared.POSTGRES_15 {
+	if version >= pkg_pg.POSTGRES_15 {
 		exec("CREATE PUBLICATION %[1]s_schema FOR TABLES IN SCHEMA %[1]s")
 		check(schema+"_schema", false, "", "unlisted")
 	}

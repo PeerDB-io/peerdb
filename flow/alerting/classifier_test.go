@@ -135,6 +135,27 @@ func TestUnwrappedPgErrorShouldKeepPostgresSource(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestDDLReplicationErrorWrappingPgErrorShouldKeepDDLCode(t *testing.T) {
+	t.Parallel()
+
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of table events"}
+	err := fmt.Errorf("normalize: %w",
+		exceptions.NewDDLReplicationError("public.events", `failed to apply "ALTER TABLE"`, pgErr, true))
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyDDLReplication, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourcePostgres, Code: "DDL_REPLICATION_BLOCKED"}, errInfo)
+
+	err = exceptions.NewDDLReplicationError("public.events", "table rewritten", pgErr, false)
+	errorClass, errInfo = GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyDDLReplication, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourcePostgres, Code: "DDL_REPLICATION_NOTICE"}, errInfo)
+
+	err = exceptions.NewDDLReplicationError("", "cannot read the DDL message at LSN 0/10", pgconn.ErrConnClosed, true)
+	errorClass, errInfo = GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorNotifyConnectivity, errorClass)
+	require.Equal(t, ErrorInfo{Source: ErrorSourceNet, Code: "CONN_CLOSED"}, errInfo)
+}
+
 func TestQRepMissingWatermarkTableShouldBeSourceTableMissing(t *testing.T) {
 	t.Parallel()
 
@@ -1371,6 +1392,35 @@ func TestMongosShutdownInProgressDuringHandshakeShouldBeIgnored(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestMongoPingWriteTimeoutShouldBeRecoverable(t *testing.T) {
+	connErr := topology.ConnectionError{
+		ConnectionID: "newcomer-shard-00-01.hilcj.mongodb.net:27017[-9]",
+		Wrapped: fmt.Errorf("%w: client timed out waiting for server response: "+
+			"write tcp 192.0.2.78:60758->198.51.100.212:27017: write: connection timed out", context.DeadlineExceeded),
+	}
+	// the driver wraps network errors without a code and copies the connection error text into the message
+	networkErr := driver.Error{
+		//nolint:lll // production error text
+		Message: "connection(newcomer-shard-00-01.hilcj.mongodb.net:27017[-9]) unable to write wire message to network: context deadline exceeded: client timed out waiting for server response: write tcp 192.0.2.78:60758->198.51.100.212:27017: write: connection timed out",
+		Labels:  []string{driver.NetworkError},
+		Wrapped: connErr,
+	}
+	cmdErr := mongo.CommandError{
+		Code:    networkErr.Code,
+		Message: networkErr.Message,
+		Labels:  networkErr.Labels,
+		Name:    networkErr.Name,
+		Wrapped: networkErr,
+	}
+	err := fmt.Errorf("connection to source down: %w", fmt.Errorf("failed to ping MongoDB: %w", cmdErr))
+	errorClass, errInfo := GetErrorClass(t.Context(), err)
+	require.Equal(t, ErrorRetryRecoverable, errorClass, "Unexpected error class")
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "0",
+	}, errInfo, "Unexpected error info")
+}
+
 func TestMongoPoolErrorShouldBeRecoverable(t *testing.T) {
 	//nolint:lll
 	err := fmt.Errorf("change stream error: connection pool for abc.123.mongodb.net:27017 was cleared because another operation failed with: (InterruptedDueToReplStateChange) operation was interrupted")
@@ -1501,6 +1551,33 @@ func TestMongoNonExistentPathWithoutSocketIOErrorStaysOther(t *testing.T) {
 		Source: ErrorSourceMongoDB,
 		Code:   "29",
 	}, errInfo, "Unexpected error info")
+}
+
+func TestMongoConnectionClosedShouldBeRecoverable(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    36,
+		Message: "Connection closed",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorRetryRecoverable, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "36",
+	}, errInfo)
+}
+
+func TestMongoRemoteChangeDetectedWithoutConnectionClosedStaysOther(t *testing.T) {
+	err := mongo.CommandError{
+		Code:    36,
+		Name:    "RemoteChangeDetected",
+		Message: "remote change detected",
+	}
+	errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("change stream error: %w", err))
+	require.Equal(t, ErrorOther, errorClass)
+	require.Equal(t, ErrorInfo{
+		Source: ErrorSourceMongoDB,
+		Code:   "36",
+	}, errInfo)
 }
 
 func TestMongoMaxTimeMSExpiredWaitingForSnapshotShouldBeRecoverable(t *testing.T) {

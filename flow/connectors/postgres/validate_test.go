@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
-	"github.com/PeerDB-io/peerdb/flow/shared"
+	pkg_pg "github.com/PeerDB-io/peerdb/flow/pkg/postgres"
 )
 
 // The connectors below have no database connection: pgVersion is preset so MajorVersion
@@ -17,7 +17,7 @@ func TestValidateMirrorDestinationRequiresPG15(t *testing.T) {
 	dumpEnv := map[string]string{"PEERDB_PG_AUTOMATED_SCHEMA_DUMP": "true"}
 
 	t.Run("PG 14 is rejected", func(t *testing.T) {
-		c := &PostgresConnector{pgVersion: shared.POSTGRES_14}
+		c := &PostgresConnector{pgVersion: pkg_pg.POSTGRES_14}
 		err := c.ValidateMirrorDestination(t.Context(), &protos.FlowConnectionConfigsCore{
 			System: protos.TypeSystem_PG,
 			Env:    dumpEnv,
@@ -27,7 +27,7 @@ func TestValidateMirrorDestinationRequiresPG15(t *testing.T) {
 	})
 
 	t.Run("PG 15 and later pass", func(t *testing.T) {
-		for _, version := range []shared.PGVersion{shared.POSTGRES_15, shared.POSTGRES_17} {
+		for _, version := range []pkg_pg.PGVersion{pkg_pg.POSTGRES_15, pkg_pg.POSTGRES_17} {
 			c := &PostgresConnector{pgVersion: version}
 			require.NoError(t, c.ValidateMirrorDestination(t.Context(), &protos.FlowConnectionConfigsCore{
 				System: protos.TypeSystem_PG,
@@ -38,9 +38,23 @@ func TestValidateMirrorDestinationRequiresPG15(t *testing.T) {
 
 	t.Run("resync of a PG 14 destination is allowed", func(t *testing.T) {
 		// Existing mirrors on older destinations must stay resyncable.
-		c := &PostgresConnector{pgVersion: shared.POSTGRES_14}
+		c := &PostgresConnector{pgVersion: pkg_pg.POSTGRES_14}
 		require.NoError(t, c.ValidateMirrorDestination(t.Context(), &protos.FlowConnectionConfigsCore{
 			Resync: true,
 		}, nil))
 	})
+}
+
+func TestValidateMirrorDestinationSchemaDumpRejectsRename(t *testing.T) {
+	c := &PostgresConnector{pgVersion: pkg_pg.POSTGRES_17}
+	err := c.ValidateMirrorDestination(t.Context(), &protos.FlowConnectionConfigsCore{
+		System: protos.TypeSystem_PG,
+		Env:    map[string]string{"PEERDB_PG_AUTOMATED_SCHEMA_DUMP": "true"},
+		TableMappings: []*protos.TableMapping{
+			{SourceTableIdentifier: "public.same", DestinationTableIdentifier: "public.same"},
+			{SourceTableIdentifier: "public.src", DestinationTableIdentifier: "other.src"},
+		},
+	}, nil)
+	require.EqualError(t, err, "automated schema dump cannot map public.src to other.src, "+
+		"disable PEERDB_PG_AUTOMATED_SCHEMA_DUMP to rename tables")
 }
