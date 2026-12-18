@@ -1117,21 +1117,15 @@ func (c *PostgresConnector) AddTablesToReplication(ctx context.Context, req *pro
 		for _, tableID := range additionalSrcTables {
 			qt, err := common.ParseTableIdentifier(tableID)
 			if err != nil {
-				// Preserve the existing string comparison for ambiguous identifiers.
-				break
+				return err
 			}
 			parsedTables = append(parsedTables, qt)
 		}
-		var direct bool
-		if len(parsedTables) == len(additionalSrcTables) {
-			var err error
-			direct, err = c.allTablesDirectlyInPublication(ctx, req.PublicationName, parsedTables)
-			if err != nil {
-				return fmt.Errorf("failed to check tables in publication: %w", err)
-			}
+		explicit, err := c.allTablesExplicitlyInPublication(ctx, req.PublicationName, parsedTables)
+		if err != nil {
+			return fmt.Errorf("failed to check tables in publication: %w", err)
 		}
-
-		if !direct {
+		if !explicit {
 			rows, err := c.conn.Query(ctx,
 				"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname=$1", req.PublicationName)
 			if err != nil {

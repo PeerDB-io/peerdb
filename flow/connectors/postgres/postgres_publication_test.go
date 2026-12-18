@@ -261,7 +261,7 @@ func TestCheckSourceTablesExceptPublication(t *testing.T) {
 
 	require.NoError(t, check("kept"))
 
-	// PG 19 stores exclusions in pg_publication_rel. A direct match here must not mean membership.
+	// PG 19 stores exclusions in pg_publication_rel. An exclusion row must not count as membership.
 	err = connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
 		PublicationName:  pubName,
 		AdditionalTables: []*protos.TableMapping{{SourceTableIdentifier: schema + ".Excluded"}},
@@ -305,7 +305,7 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 		CREATE PUBLICATION %[1]s FOR TABLE %[1]s.plain, %[1]s."MixedCase";
 		CREATE TEMP VIEW pg_publication_tables AS SELECT * FROM pg_catalog.pg_publication_tables WHERE false`)
 
-	check := func(pub string, direct bool, missing string, names ...string) {
+	check := func(pub string, explicit bool, missing string, names ...string) {
 		t.Helper()
 		var tables []*common.QualifiedTable
 		var mappings []*protos.TableMapping
@@ -313,9 +313,9 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 			tables = append(tables, &common.QualifiedTable{Namespace: schema, Table: name})
 			mappings = append(mappings, &protos.TableMapping{SourceTableIdentifier: schema + "." + name})
 		}
-		ok, err := connector.allTablesDirectlyInPublication(ctx, pub, tables)
+		ok, err := connector.allTablesExplicitlyInPublication(ctx, pub, tables)
 		require.NoError(t, err)
-		require.Equal(t, direct, ok)
+		require.Equal(t, explicit, ok)
 		validateErr := connector.CheckSourceTables(ctx, tables, mappings, pub, false, nil)
 		addErr := connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
 			PublicationName: pub, AdditionalTables: mappings,
@@ -338,6 +338,17 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 	check(schema, true, "", "plain", "MixedCase", "plain")
 	_, err = tx.Exec(ctx, "DROP VIEW pg_temp.pg_publication_tables")
 	require.NoError(t, err)
+	// The fallback concatenates schema and table names, so a dotted name could otherwise appear to match.
+	exec(`CREATE TABLE %[1]s."with.dot" (id int); ALTER PUBLICATION %[1]s ADD TABLE %[1]s."with.dot"`)
+	err = connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
+		PublicationName: schema,
+		AdditionalTables: []*protos.TableMapping{
+			{SourceTableIdentifier: schema + ".plain"},
+			{SourceTableIdentifier: schema + ".with.dot"},
+		},
+	})
+	require.EqualError(t, err, "invalid table name: "+schema+".with.dot")
+
 	check(schema, false, "unlisted", "plain", "unlisted")
 	check(schema+"_unknown", false, "plain", "plain")
 
