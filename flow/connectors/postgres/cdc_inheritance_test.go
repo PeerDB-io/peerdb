@@ -1,7 +1,9 @@
 package connpostgres
 
 import (
+	"fmt"
 	"log/slog"
+	"runtime"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
@@ -180,6 +182,156 @@ func TestInheritanceChildrenDecodeWithOwnLayout(t *testing.T) {
 	}, qProcessor{}, customTypes)
 	require.NoError(t, err)
 	requireRow(t, deleteB.(*model.DeleteRecord[model.RecordItems]).Items, 2, "bob2", "b-val2", 10)
+}
+
+func TestInheritanceSharedLayouts(t *testing.T) {
+	t.Parallel()
+	for _, replicateDDL := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replicateDDL=%t", replicateDDL), func(t *testing.T) {
+			p := newInheritanceTestCDCSource(t)
+			p.replicateDDL = replicateDDL
+			store := func(rel *pglogrepl.RelationMessage) {
+				t.Helper()
+				rec, err := processRelationMessage[model.RecordItems](t.Context(), p, 1, rel, inhParentRelID)
+				require.NoError(t, err)
+				require.Nil(t, rec)
+				require.Same(t, rel, p.relationMessageMapping[rel.RelationID])
+			}
+			a, b := childARelation(), childARelation()
+			b.RelationID, b.Namespace = inhChildBRelID, "MixedCase"
+			store(a)
+			store(b)
+			require.Same(t, &a.Columns[0], &b.Columns[0])
+			require.Equal(t, "MixedCase", b.Namespace)
+
+			// A changes order. B must keep its old layout until pgoutput announces B again.
+			changed := childBRelation()
+			changed.RelationID = inhChildARelID
+			store(changed)
+			require.Equal(t, "val", p.relationMessageMapping[inhChildARelID].Columns[1].Name)
+			require.Equal(t, "name", p.relationMessageMapping[inhChildBRelID].Columns[1].Name)
+			store(childBRelation())
+			require.Same(t, &changed.Columns[0], &p.relationMessageMapping[inhChildBRelID].Columns[0])
+		})
+	}
+}
+
+func TestInheritanceLayoutConvergence(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("firstRepresentativeChanges=%t", first), func(t *testing.T) {
+			p := newInheritanceTestCDCSource(t)
+			a, b := childARelation(), childBRelation()
+			p.storeRelationMessage(a, inhParentRelID)
+			p.storeRelationMessage(b, inhParentRelID)
+
+			// One sibling changes order to match the other after DDL.
+			changed, other := childBRelation(), b
+			if !first {
+				changed, other = childARelation(), a
+				changed.RelationID = inhChildBRelID
+			} else {
+				changed.RelationID = inhChildARelID
+			}
+			p.storeRelationMessage(changed, inhParentRelID)
+			require.Same(t, &other.Columns[0], &changed.Columns[0])
+			require.Equal(t, []uint32{other.RelationID}, p.layoutRepresentatives[inhParentRelID])
+		})
+	}
+}
+
+func TestInheritanceLayoutMissingRepresentative(t *testing.T) {
+	t.Parallel()
+	p := newInheritanceTestCDCSource(t)
+	p.storeRelationMessage(childARelation(), inhParentRelID)
+	p.relationMessageMapping = make(model.RelationMessageMapping)
+	p.storeRelationMessage(childBRelation(), inhParentRelID)
+	require.Equal(t, []uint32{inhChildBRelID}, p.layoutRepresentatives[inhParentRelID])
+}
+
+func TestInheritanceLayoutRequiresExactMatch(t *testing.T) {
+	t.Parallel()
+	p := newInheritanceTestCDCSource(t)
+	a := childARelation()
+	p.storeRelationMessage(a, inhParentRelID)
+	for _, change := range []func(*pglogrepl.RelationMessageColumn){
+		func(c *pglogrepl.RelationMessageColumn) { c.Flags = 1 },
+		func(c *pglogrepl.RelationMessageColumn) { c.Name = "ID" },
+		func(c *pglogrepl.RelationMessageColumn) { c.DataType = pgtype.Int4OID },
+		func(c *pglogrepl.RelationMessageColumn) { c.TypeModifier = 42 },
+	} {
+		b := childARelation()
+		b.RelationID = inhChildBRelID
+		change(b.Columns[0])
+		want := *b.Columns[0]
+		p.storeRelationMessage(b, inhParentRelID)
+		require.Equal(t, want, *b.Columns[0])
+		require.NotSame(t, &a.Columns[0], &b.Columns[0])
+	}
+	require.Equal(t, []uint32{inhChildARelID, inhChildBRelID}, p.layoutRepresentatives[inhParentRelID])
+}
+
+func TestInheritanceLayoutLimit(t *testing.T) {
+	t.Parallel()
+	p := newInheritanceTestCDCSource(t)
+	for i := range maxLayoutsPerParent + 1 {
+		rel := childARelation()
+		rel.RelationID += uint32(i)
+		rel.Columns[3].TypeModifier = int32(i)
+		p.storeRelationMessage(rel, inhParentRelID)
+		require.Equal(t, int32(i), p.relationMessageMapping[rel.RelationID].Columns[3].TypeModifier)
+	}
+	require.Len(t, p.layoutRepresentatives[inhParentRelID], maxLayoutsPerParent)
+	require.Len(t, p.relationMessageMapping, maxLayoutsPerParent+1)
+
+	// A full index still shares a matching layout.
+	match := childARelation()
+	match.RelationID += maxLayoutsPerParent + 1
+	match.Columns[3].TypeModifier = 0
+	p.storeRelationMessage(match, inhParentRelID)
+	require.Same(t, &p.relationMessageMapping[inhChildARelID].Columns[0], &match.Columns[0])
+}
+
+func BenchmarkInheritanceRelationLayouts(b *testing.B) {
+	const children, width = 10000, 39
+	for _, orders := range []int{1, width} {
+		for _, share := range []bool{false, true} {
+			b.Run(fmt.Sprintf("orders=%d/share=%t", orders, share), func(b *testing.B) {
+				b.ReportAllocs()
+				var retainedBytes, retainedObjects float64
+				for b.Loop() {
+					runtime.GC()
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					p := &PostgresCDCSource{
+						PostgresConnector:      &PostgresConnector{},
+						relationMessageMapping: make(model.RelationMessageMapping, children),
+					}
+					for i := range children {
+						rel := &pglogrepl.RelationMessage{
+							RelationID: uint32(i + 1000), Namespace: fmt.Sprintf("child_%05d", i), RelationName: "parent",
+							ColumnNum: width, Columns: make([]*pglogrepl.RelationMessageColumn, width),
+						}
+						for j := range width {
+							rel.Columns[j] = relColumn(fmt.Sprintf("column_%03d", (j+i%orders)%width), pgtype.TextOID)
+						}
+						if share {
+							p.storeRelationMessage(rel, inhParentRelID)
+						} else {
+							p.relationMessageMapping[rel.RelationID] = rel
+						}
+					}
+					runtime.GC()
+					runtime.ReadMemStats(&after)
+					runtime.KeepAlive(p)
+					retainedBytes += float64(after.HeapAlloc) - float64(before.HeapAlloc)
+					retainedObjects += float64(after.HeapObjects) - float64(before.HeapObjects)
+				}
+				b.ReportMetric(retainedBytes/float64(b.N)/children, "retained-B/rel")
+				b.ReportMetric(retainedObjects/float64(b.N)/children, "retained-objs/rel")
+			})
+		}
+	}
 }
 
 func TestInheritanceChildWithoutRelationMessageIsRejected(t *testing.T) {
