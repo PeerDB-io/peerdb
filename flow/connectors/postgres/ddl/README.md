@@ -239,9 +239,20 @@ lose DDL.
   destination propagates it the same way the source did.
 - **Segment schemas.** The schema each segment is merged with comes from the captured state. It is
   kept in `peerdb_ddl_table_schemas` in the same transaction and copied to the catalog after
-  commit.
+  commit. Its key columns are the ones the source's WAL identifies rows by, picked as at mirror
+  setup: the replica identity index's under `REPLICA IDENTITY USING INDEX`, else the primary key's,
+  else every column under `REPLICA IDENTITY FULL`. Without a replica identity (`NOTHING`, or its
+  index or the primary key dropped), the source refuses updates and deletes, so the key only
+  matches inserts: the primary key if there is one, else the previous key.
 - **Commit points.** `ALTER TYPE ... ADD VALUE` is hoisted into a commit point, because the value
   cannot be used in the transaction that added it. `peerdb_ddl_progress` lets a retry resume there.
+- **Trigger modes.** Under `session_replication_role = replica`, `ENABLE REPLICA` and
+  `ENABLE ALWAYS` triggers fire, and the stream already has what the source's trigger did, so
+  firing it again would do it twice. Replicated DDL gives an `ENABLE ALWAYS` trigger `ENABLE` on
+  the destination, which still fires for the destination's own writes as on the source, and an
+  `ENABLE REPLICA` trigger `DISABLE`, as the source does not fire it for its own writes either.
+  Each such statement logs a notice. Triggers the schema dump created keep the source's mode: an
+  operator sets them the same way before the mirror starts.
 - **Drift check.** Before DDL on a table is applied, normalize checks that the destination has the
   columns the source had before it.
 
@@ -253,7 +264,8 @@ lose DDL.
 - **Non-blocking: logged once, and replication continues.** This covers table rewrites that
   recomputed values the destination cannot reproduce (a volatile default, a custom `USING`), a
   dropped mirrored table (the destination table is kept), a table attached as a partition with
-  rows of its own, and owner/grant/policy statements for roles the destination lacks.
+  rows of its own, a renamed enum label's former name used again, and owner/grant/policy
+  statements for roles the destination lacks.
 
 ## Topologies
 
@@ -274,13 +286,22 @@ lose DDL.
   missed change is folded into it.
 - **Column privileges.** `GRANT` and `REVOKE` on columns (`pg_attribute.attacl`) aren't
   replicated. Capture and the ACL refresh read only table privileges (`relacl`).
-- **Renamed enum labels inside arrays and domains.** A row written with an enum label by a
-  transaction that commits after `ALTER TYPE ... RENAME VALUE` is decoded with the old label.
-  Normalize keeps each label's former names, keyed by its OID, and rewrites them in raw rows of
-  plain enum columns before merging (`enum_labels.go`). Arrays of the enum and domains over it are
-  not rewritten. Such a row fails to merge, and normalize pages.
+- **Renamed enum labels inside composite and range values.** A row written with an enum label by
+  a transaction that commits after `ALTER TYPE ... RENAME VALUE` is decoded with the old label.
+  Normalize keeps each label's former names, keyed by its OID, and rewrites them in raw rows before
+  merging (`enum_labels.go`): in columns of the enum, of domains over it, and of arrays of either,
+  element by element. A label inside a composite or range value, or inside an array of a domain
+  over an array, is not rewritten. Such a row fails to merge, and normalize pages.
+- **A renamed enum label's former name used again.** Once `ADD VALUE` or another rename makes a
+  former name a label of the type again, a row with that name may hold either label, and the text
+  cannot tell them apart. Normalize stops rewriting the name, merges such rows as written, and pages
+  (non-blocking): a row of a transaction that began before the first rename and commits after this
+  statement differs from the source, and the tables with columns of the type need a resync.
 - **Values recomputed by a table rewrite**, and sequence values. These are never decoded.
 - **Rows a table had before it was attached as a partition.** They were never decoded.
 - **Rows inserted by `CREATE TABLE AS`.** They are decoded before the DDL message. New tables
   aren't added to the mirror automatically.
 - **Renaming or moving a mirrored table.** It is not applied, because table mappings are by name.
+  The mapping keeps the table's former name, so normalize finds a stored table's mapping by the
+  source OID its destination table's schema records (`TableSchema.table_oid`), never by the stored
+  name, and later DDL and enum label rewrites still reach the table.

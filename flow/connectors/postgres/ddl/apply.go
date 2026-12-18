@@ -25,25 +25,51 @@ type ddlTarget struct {
 	target      Target
 }
 
+// mappingsBySourceOID returns the table mappings by the source relid their destination table's
+// schema records. A table renamed on the source keeps its mapping, under its former name, so the
+// stored state's name cannot find it.
+func mappingsBySourceOID(
+	mappings []*protos.TableMapping, schemas map[string]*protos.TableSchema,
+) (map[OID]*protos.TableMapping, error) {
+	byOID := make(map[OID]*protos.TableMapping, len(mappings))
+	for _, tm := range mappings {
+		schema, ok := schemas[tm.DestinationTableIdentifier]
+		if !ok {
+			continue // nothing of it is merged either
+		}
+		if schema.TableOid == 0 {
+			return nil, exceptions.NewDDLReplicationError(tm.SourceTableIdentifier, fmt.Sprintf(
+				"the table schema of %s does not record the source table's OID; resync the mirror", tm.DestinationTableIdentifier),
+				nil, true)
+		}
+		byOID[OID(schema.TableOid)] = tm
+	}
+	return byOID, nil
+}
+
 // withStoredTables adds to the mirrored relids the puller saw in a message the tables that only the
 // stored state connects to it: a DROP INDEX names no table, and its table change is made from the
 // stored state of the table the index was on; DDL on a partition concerns the mirrored table it
-// descends from. newDDLTargets keeps those whose source name the mirror maps.
-func withStoredTables(mirrored map[uint32]string, msg *Message, ancestors []*TableState) map[uint32]string {
+// descends from.
+func withStoredTables(
+	mirrored map[uint32]string, msg *Message, ancestors []*TableState, byOID map[OID]*protos.TableMapping,
+) map[uint32]string {
 	all := maps.Clone(mirrored)
 	if all == nil {
 		all = make(map[uint32]string)
 	}
-	add := func(oid OID, state *TableState) {
-		if _, ok := all[uint32(oid)]; !ok && state != nil {
-			all[uint32(oid)] = state.Schema + "." + state.Name
+	add := func(oid OID) {
+		if tm, ok := byOID[oid]; ok {
+			if _, seen := all[uint32(oid)]; !seen {
+				all[uint32(oid)] = tm.SourceTableIdentifier
+			}
 		}
 	}
 	for i := range msg.Tables {
-		add(msg.Tables[i].OID, msg.Tables[i].Pre)
+		add(msg.Tables[i].OID)
 	}
 	for _, state := range ancestors {
-		add(state.OID, state)
+		add(state.OID)
 	}
 	return all
 }
@@ -137,18 +163,23 @@ func DeriveTableSchema(base *protos.TableSchema, post *TableState, target Target
 		})
 		names = append(names, col.Name)
 	}
-	var pkey []string
+	// The columns that identify a row in the source's WAL, picked as schema discovery picks them
+	// (getUniqueColumns in the connector): the replica identity index's, else the primary key's, else
+	// every column under REPLICA IDENTITY FULL. Without a replica identity (NOTHING, or its index or
+	// the primary key dropped), the source refuses updates and deletes, so the key only matches
+	// inserts: the primary key if there is one, else the stored key.
+	var key []string
 	for _, idx := range post.Indexes {
-		if idx.Primary {
-			pkey = idx.KeyColumns
+		if post.ReplicaIdentity == "i" && idx.ReplicaIdentity || post.ReplicaIdentity != "i" && idx.Primary {
+			key = idx.KeyColumns
 		}
 	}
 	schema.IsReplicaIdentityFull = post.ReplicaIdentity == "f"
-	if len(pkey) == 0 && schema.IsReplicaIdentityFull {
-		pkey = names
+	if len(key) == 0 && schema.IsReplicaIdentityFull {
+		key = names
 	}
-	if len(pkey) > 0 {
-		schema.PrimaryKeyColumns = pkey
+	if len(key) > 0 {
+		schema.PrimaryKeyColumns = key
 	}
 	schema.System = protos.TypeSystem_PG
 	return schema
@@ -374,6 +405,10 @@ func (c *Applier) Normalize(ctx context.Context, req *NormalizeRequest, n Normal
 	if err != nil {
 		return NormalizeResult{}, err
 	}
+	byOID, err := mappingsBySourceOID(req.TableMappings, schemas)
+	if err != nil {
+		return NormalizeResult{}, err
+	}
 	var result NormalizeResult
 	for batchID := req.StartBatchID; batchID <= req.EndBatchID; batchID++ {
 		ddls, err := c.loadBatchDDL(ctx, req.FlowJobName, batchID)
@@ -388,13 +423,18 @@ func (c *Applier) Normalize(ctx context.Context, req *NormalizeRequest, n Normal
 		for _, d := range ddls {
 			m := plannedDDL{batchDDL: d}
 			// the segment before the message is merged with the states before it
-			if m.rewrites, err = enumRewrites(states, req.TableMappings); err != nil {
+			if m.rewrites, err = enumRewrites(states, byOID); err != nil {
 				return NormalizeResult{}, err
 			}
 			if d.msg.Error != "" {
 				return NormalizeResult{}, exceptions.NewDDLReplicationError("", fmt.Sprintf(
 					"the source could not capture a %s statement (%s: %s); fix the cause, then resync the affected tables. Query: %s",
 					d.msg.Tag, d.msg.SQLState, d.msg.Error, d.msg.Query), nil, true)
+			}
+			// read before prepareMessage forgets the former labels a message reuses
+			reused, err := reusedLabelNotices(states, d.msg)
+			if err != nil {
+				return NormalizeResult{}, err
 			}
 			// in order: each message's before state is what the previous ones left
 			if m.updates, err = prepareMessage(d.msg, states); err != nil {
@@ -405,16 +445,17 @@ func (c *Applier) Normalize(ctx context.Context, req *NormalizeRequest, n Normal
 				return NormalizeResult{}, err
 			}
 			var planTargets map[OID]Target
-			if planTargets, m.targets, err = newDDLTargets(req, withStoredTables(d.mirrored, d.msg, ancestors)); err != nil {
+			if planTargets, m.targets, err = newDDLTargets(req, withStoredTables(d.mirrored, d.msg, ancestors, byOID)); err != nil {
 				return NormalizeResult{}, err
 			}
 			planTargets = withDescendants(planTargets, ancestors)
 			if m.plan, err = PlanMessage(d.msg, planTargets); err != nil {
 				return NormalizeResult{}, exceptions.NewDDLReplicationError("", "failed to plan "+d.msg.Tag, err, true)
 			}
+			m.plan.Notices = append(m.plan.Notices, reused...)
 			planned = append(planned, m)
 		}
-		finalRewrites, err := enumRewrites(states, req.TableMappings)
+		finalRewrites, err := enumRewrites(states, byOID)
 		if err != nil {
 			return NormalizeResult{}, err
 		}

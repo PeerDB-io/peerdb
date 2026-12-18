@@ -5,6 +5,7 @@ package connpostgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
+	"github.com/PeerDB-io/peerdb/flow/shared/exceptions"
 )
 
 type applyCase struct {
@@ -924,12 +926,8 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	c := newApplyConnector(t)
-	job := "apply_" + strings.ToLower(common.RandomString(8))
-	_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job, ReplicateDdl: true})
-	require.NoError(t, err)
-	_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
-	require.NoError(t, err)
-	_, err = c.conn.Exec(ctx, fmt.Sprintf(`create schema %[1]s; create table %[1]s."Tr"(id int primary key, v text);
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create table %[1]s."Tr"(id int primary key, v text);
 		create table %[1]s."Mv"(id int primary key, v text); create table %[1]s."Sw"(id int primary key, code text unique)`, job))
 	require.NoError(t, err)
 
@@ -937,12 +935,7 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 	mv := applyCase{table: "Mv", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"v", "text"}}, expect: "6:f 7:g"}
 	sw := applyCase{table: "Sw", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"code", "text"}}, expect: "2:x"}
 
-	for _, r := range []struct {
-		table       string
-		data, match string
-		seq, ts     int
-		typ         int
-	}{
+	insertSegmentRaw(t, c, job, []segmentRaw{
 		{"Tr", `{"id":"1","v":"a"}`, `{}`, 0, 1, 0},
 		{"Mv", `{"id":"1","v":"a"}`, `{}`, 0, 2, 0},
 		{"Sw", `{"id":"1","code":"x"}`, `{}`, 0, 3, 0},
@@ -956,13 +949,7 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 		{"Sw", `{"id":"2","code":"x"}`, `{}`, 1, 15, 0},
 		{"Tr", `{"id":"4","v":"d","w":"z"}`, `{}`, 2, 20, 0},
 		{"Mv", `{"id":"7","v":"g"}`, `{}`, 2, 21, 0},
-	} {
-		_, err := c.conn.Exec(ctx, fmt.Sprintf(`insert into %s.%s (_peerdb_uid, _peerdb_timestamp, _peerdb_destination_table_name,
-			_peerdb_data, _peerdb_record_type, _peerdb_match_data, _peerdb_batch_id, _peerdb_unchanged_toast_columns, %s)
-			values (gen_random_uuid(), $1, $2, $3, $4, $5, 1, '', $6)`, c.metadataSchema, getRawTableIdentifier(job), ddl.SeqColumn),
-			r.ts, job+"."+r.table, r.data, r.typ, r.match, r.seq)
-		require.NoError(t, err)
-	}
+	})
 
 	const trOID = 100
 	trState := func(cols ...ddl.Column) *ddl.TableState {
@@ -978,30 +965,18 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 	id := ddl.Column{Attnum: 1, Name: "id", Type: "integer", NotNull: true, IsLocal: true}
 	v := ddl.Column{Attnum: 2, Name: "v", Type: "text", IsLocal: true}
 	w := ddl.Column{Attnum: 3, Name: "w", Type: "text", IsLocal: true}
-	var pending []ddl.PendingDDL
-	for seq, msg := range []ddl.Message{
-		{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: trOID, Post: trState(id, v)}}},
-		{
+	storeDDLBatch(t, c, job, map[uint32]string{trOID: "src.Tr"},
+		ddl.Message{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: trOID, Post: trState(id, v)}}},
+		ddl.Message{
 			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Tr" ADD COLUMN w text`,
 			Tables: []ddl.TableChange{{OID: trOID, Post: trState(id, v, w)}},
 		},
-	} {
-		msg.Version = ddl.Version
-		payload, err := json.Marshal(msg)
-		require.NoError(t, err)
-		pending = append(pending, ddl.PendingDDL{
-			Seq: int32(seq), LSN: int64(seq + 1), Payload: string(payload), MirroredTables: map[uint32]string{trOID: "src.Tr"},
-		})
-	}
-	tx, err := c.conn.Begin(ctx)
-	require.NoError(t, err)
-	require.NoError(t, c.ddlApplier().StoreBatch(ctx, tx, job, 1, pending))
-	require.NoError(t, tx.Commit(ctx))
+	)
 
 	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
 		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
 		TableNameSchemaMapping: map[string]*protos.TableSchema{
-			job + ".Tr": applySchema(tr), job + ".Mv": applySchema(mv), job + ".Sw": applySchema(sw),
+			job + ".Tr": withTableOID(applySchema(tr), trOID), job + ".Mv": applySchema(mv), job + ".Sw": applySchema(sw),
 		},
 		TableMappings: []*protos.TableMapping{{SourceTableIdentifier: "src.Tr", DestinationTableIdentifier: job + ".Tr"}},
 		Env:           map[string]string{"PEERDB_POSTGRES_NORMALIZE_PARALLELISM": "4"},
@@ -1013,4 +988,295 @@ func TestNormalizeRecordsTruncateBetweenDDL(t *testing.T) {
 	for _, ac := range []applyCase{tr, mv, sw} {
 		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
 	}
+}
+
+// setupDDLJob creates a mirror that replicates DDL, with a raw table and a schema named after it,
+// and returns its name.
+func setupDDLJob(t *testing.T, c *PostgresConnector) string {
+	t.Helper()
+	ctx := t.Context()
+	job := "apply_" + strings.ToLower(common.RandomString(8))
+	_, err := c.CreateRawTable(ctx, &protos.CreateRawTableInput{FlowJobName: job, ReplicateDdl: true})
+	require.NoError(t, err)
+	_, err = c.conn.Exec(ctx, fmt.Sprintf("insert into %s.%s values ($1, 0, 1, 0)", c.metadataSchema, mirrorJobsTableIdentifier), job)
+	require.NoError(t, err)
+	_, err = c.conn.Exec(ctx, "create schema "+job)
+	require.NoError(t, err)
+	return job
+}
+
+func withTableOID(schema *protos.TableSchema, oid uint32) *protos.TableSchema {
+	schema.TableOid = oid
+	return schema
+}
+
+// segmentRaw is a raw change of batch 1 for table, in the job's schema, in DDL segment seq.
+type segmentRaw struct {
+	table       string
+	data, match string
+	seq, ts     int
+	typ         int
+}
+
+func insertSegmentRaw(t *testing.T, c *PostgresConnector, job string, raw []segmentRaw) {
+	t.Helper()
+	for _, r := range raw {
+		_, err := c.conn.Exec(t.Context(), fmt.Sprintf(`insert into %s.%s (_peerdb_uid, _peerdb_timestamp, _peerdb_destination_table_name,
+			_peerdb_data, _peerdb_record_type, _peerdb_match_data, _peerdb_batch_id, _peerdb_unchanged_toast_columns, %s)
+			values (gen_random_uuid(), $1, $2, $3, $4, $5, 1, '', $6)`, c.metadataSchema, getRawTableIdentifier(job), ddl.SeqColumn),
+			r.ts, job+"."+r.table, r.data, r.typ, r.match, r.seq)
+		require.NoError(t, err)
+	}
+}
+
+// storeDDLBatch stores messages as the DDL of batch 1, in order, each describing the mirrored tables.
+func storeDDLBatch(t *testing.T, c *PostgresConnector, job string, mirrored map[uint32]string, msgs ...ddl.Message) {
+	t.Helper()
+	ctx := t.Context()
+	pending := make([]ddl.PendingDDL, 0, len(msgs))
+	for seq := range msgs {
+		msgs[seq].Version = ddl.Version
+		payload, err := json.Marshal(msgs[seq])
+		require.NoError(t, err)
+		pending = append(pending, ddl.PendingDDL{
+			Seq: int32(seq), LSN: int64(seq + 1), Payload: string(payload), MirroredTables: mirrored,
+		})
+	}
+	tx, err := c.conn.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, c.ddlApplier().StoreBatch(ctx, tx, job, 1, pending))
+	require.NoError(t, tx.Commit(ctx))
+}
+
+// Rows written with an enum label before ALTER TYPE ... RENAME VALUE and committed after it are
+// decoded with the old label, in plain, array and domain columns alike: normalize renames it in
+// all of them, and leaves the rows before the rename as they are. The table was renamed on the
+// source first, and its mapping keeps its former name. Once ADD VALUE makes the old name
+// a label again, rows with it keep it, and normalize pages because a row from before the rename
+// can no longer be told apart.
+func TestNormalizeRecordsRenamedEnumLabel(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create type %[1]s.mood as enum ('old', 'ok');
+		create domain %[1]s.mood_d as %[1]s.mood;
+		create table %[1]s."Moods"(id int primary key, m %[1]s.mood, "Ms" %[1]s.mood[], d %[1]s.mood_d, ds %[1]s.mood_d[]);
+		create table %[1]s.other(id int primary key, "Ms" text)`, job))
+	require.NoError(t, err)
+
+	const moodOID, moodArrayOID, domainOID, domainArrayOID, tableOID = 500, 501, 502, 503, 600
+	mood := func(label string, added ...ddl.EnumLabel) *ddl.TypeState {
+		return &ddl.TypeState{
+			OID: moodOID, ArrayOID: moodArrayOID, Schema: job, Name: "mood", QName: job + ".mood", TypType: "e", Owner: "app",
+			EnumLabels: append([]ddl.EnumLabel{{OID: 510, Label: label}, {OID: 511, Label: "ok"}}, added...),
+		}
+	}
+	base, baseOID := job+".mood", ddl.OID(moodOID)
+	domain := &ddl.TypeState{
+		OID: domainOID, ArrayOID: domainArrayOID, Schema: job, Name: "mood_d", QName: job + ".mood_d", TypType: "d", Owner: "app",
+		BaseType: &base, BaseTypeOID: &baseOID,
+	}
+	table := &ddl.TableState{
+		OID: tableOID, Schema: "src", Name: "Moods", QName: `src."Moods"`, Relkind: "r", Persistence: "p", ReplicaIdentity: "d",
+		Owner: "app",
+		Columns: []ddl.Column{
+			{Attnum: 1, Name: "id", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true},
+			{Attnum: 2, Name: "m", Type: job + ".mood", TypeOID: moodOID, IsLocal: true},
+			{Attnum: 3, Name: "Ms", Type: job + ".mood[]", TypeOID: moodArrayOID, IsLocal: true},
+			{Attnum: 4, Name: "d", Type: job + ".mood_d", TypeOID: domainOID, IsLocal: true},
+			{Attnum: 5, Name: "ds", Type: job + ".mood_d[]", TypeOID: domainArrayOID, IsLocal: true},
+		},
+		Indexes: []ddl.Index{{
+			OID: 601, Name: "Moods_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+			Def: `CREATE UNIQUE INDEX "Moods_pkey" ON src."Moods" USING btree (id)`,
+		}},
+	}
+	renamed := *table
+	renamed.Name, renamed.QName = "Moods2", `src."Moods2"`
+	storeDDLBatch(t, c, job, map[uint32]string{tableOID: "src.Moods"},
+		ddl.Message{
+			Event: ddl.EventBaseline, Tag: "BASELINE",
+			Types:  []ddl.TypeChange{{OID: moodOID, Post: mood("old")}, {OID: domainOID, Post: domain}},
+			Tables: []ddl.TableChange{{OID: tableOID, Post: table}},
+		},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Moods" RENAME TO "Moods2"`,
+			Tables: []ddl.TableChange{{OID: tableOID, Post: &renamed}},
+		},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TYPE", Query: "ALTER TYPE mood RENAME VALUE 'old' TO 'new'",
+			Types: []ddl.TypeChange{{OID: moodOID, Post: mood("new")}},
+		},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TYPE", Query: "ALTER TYPE mood ADD VALUE 'old'",
+			Types: []ddl.TypeChange{{OID: moodOID, Post: mood("new", ddl.EnumLabel{OID: 512, Label: "old"})}},
+		},
+	)
+	insertSegmentRaw(t, c, job, []segmentRaw{
+		{"Moods", `{"id":"1","m":"old","Ms":"{old,ok}","d":"old","ds":"{old}"}`, `{}`, 2, 1, 0},
+		{"Moods", `{"id":"2","m":"ok","Ms":"{{ok,NULL},{old,old}}","d":null,"ds":"{}"}`, `{}`, 3, 2, 0},
+		{"Moods", `{"id":"3","m":"ok","Ms":"{ok}","d":"ok","ds":"{ok}"}`, `{}`, 3, 3, 0},
+		{"Moods", `{"id":"3","m":"old","Ms":"{ok,old}","d":"old","ds":"{old,ok}"}`, `{}`, 3, 4, 1},
+		{"Moods", `{"id":"4","m":"old","Ms":"{old}","d":"old","ds":"{new,old}"}`, `{}`, 4, 5, 0},
+		// another table's column of the same name is not an array, and keeps its value
+		{"other", `{"id":"1","Ms":"old"}`, `{}`, 3, 5, 0},
+	})
+
+	cols := [][2]string{{"id", "int4"}, {"m", job + ".mood"}, {"Ms", job + ".mood[]"}, {"d", job + ".mood_d"}, {"ds", job + ".mood_d[]"}}
+	moods := applyCase{table: "Moods", keys: []string{"id"}, cols: cols}
+	other := applyCase{table: "other", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"Ms", "text"}}, expect: "1:old"}
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{
+			job + ".Moods": withTableOID(applySchema(moods), tableOID), job + ".other": withTableOID(applySchema(other), 700),
+		},
+		TableMappings: []*protos.TableMapping{
+			{SourceTableIdentifier: "src.Moods", DestinationTableIdentifier: job + ".Moods"},
+			{SourceTableIdentifier: "src.other", DestinationTableIdentifier: job + ".other"},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.DDLNotices, 1)
+	notice, ok := errors.AsType[*exceptions.DDLReplicationError](res.DDLNotices[0])
+	require.True(t, ok, "%v", res.DDLNotices[0])
+	require.False(t, notice.Blocking)
+	require.Equal(t, job+".mood", notice.Object)
+	require.Contains(t, notice.Message, `enum label "old" of `+job+`.mood was renamed to "new" and is now another label`)
+	moods.expect = "1:new:{new,ok}:new:{new} 2:ok:{{ok,NULL},{new,new}}::{} 3:new:{ok,new}:new:{new,ok} 4:old:{old}:old:{new,old}"
+	for _, ac := range []applyCase{moods, other} {
+		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+	}
+}
+
+// After REPLICA IDENTITY USING INDEX, the WAL identifies a row by that index's columns: an update
+// that changes the primary key carries only the old alternate key, and normalize must match on it,
+// not on the primary key, or the old row stays next to the new one.
+func TestNormalizeRecordsReplicaIdentityIndex(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create table %[1]s."Ri"(id int primary key, alt int unique not null);
+		insert into %[1]s."Ri" values (42, 7), (50, 9)`, job))
+	require.NoError(t, err)
+
+	const riOID = 800
+	riState := func(identity string, altIsIdentity bool) *ddl.TableState {
+		return &ddl.TableState{
+			OID: riOID, Schema: "src", Name: "Ri", QName: `src."Ri"`, Relkind: "r", Persistence: "p", ReplicaIdentity: identity,
+			Owner: "app",
+			Columns: []ddl.Column{
+				{Attnum: 1, Name: "id", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true},
+				{Attnum: 2, Name: "alt", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true},
+			},
+			Indexes: []ddl.Index{
+				{
+					OID: 801, Name: "Ri_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+					Def: `CREATE UNIQUE INDEX "Ri_pkey" ON src."Ri" USING btree (id)`,
+				},
+				{
+					OID: 802, Name: "Ri_alt_key", Unique: true, Valid: true, KeyColumns: []string{"alt"}, ReplicaIdentity: altIsIdentity,
+					Def: `CREATE UNIQUE INDEX "Ri_alt_key" ON src."Ri" USING btree (alt)`,
+				},
+			},
+		}
+	}
+	storeDDLBatch(t, c, job, map[uint32]string{riOID: "src.Ri"},
+		ddl.Message{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: riOID, Post: riState("d", false)}}},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Ri" REPLICA IDENTITY USING INDEX "Ri_alt_key"`,
+			Tables: []ddl.TableChange{{OID: riOID, Post: riState("i", true)}},
+		},
+	)
+	insertSegmentRaw(t, c, job, []segmentRaw{
+		{"Ri", `{"id":"43","alt":"8"}`, `{"id":null,"alt":"7"}`, 2, 1, 1},
+		{"Ri", `{}`, `{"id":null,"alt":"9"}`, 2, 2, 2},
+	})
+
+	ri := applyCase{table: "Ri", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"alt", "int4"}}, expect: "43:8"}
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{job + ".Ri": withTableOID(applySchema(ri), riOID)},
+		TableMappings:          []*protos.TableMapping{{SourceTableIdentifier: "src.Ri", DestinationTableIdentifier: job + ".Ri"}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.DDLNotices)
+	checkApplyCase(t, c, job, ri)
+	var identity string
+	require.NoError(t, c.conn.QueryRow(ctx, `select c.relreplident::text || ':' || i.indexrelid::regclass::text from pg_class c
+		join pg_index i on i.indrelid = c.oid and i.indisreplident where c.oid = to_regclass($1)`,
+		common.QuoteIdentifier(job)+`."Ri"`).Scan(&identity))
+	require.Equal(t, "i:"+job+`."Ri_alt_key"`, identity)
+}
+
+// A trigger the source enables ALWAYS fires there for every write, and the stream carries what it
+// did. Normalize runs under session_replication_role = replica, where ALWAYS triggers fire: on the
+// destination the trigger stays ENABLE, so replaying the counter update and the insert that fired
+// it counts the insert once, in either order.
+func TestNormalizeRecordsEnableAlwaysTrigger(t *testing.T) {
+	ctx := t.Context()
+	c := newApplyConnector(t)
+	job := setupDDLJob(t, c)
+	_, err := c.conn.Exec(ctx, fmt.Sprintf(`create table %[1]s."Tg"(id int primary key);
+		create table %[1]s."Counter"(id int primary key, n int not null);
+		insert into %[1]s."Counter" values (1, 0);
+		create function %[1]s.bump() returns trigger language plpgsql as $$
+		begin update %[1]s."Counter" set n = n + 1 where id = 1; return null; end $$;
+		create trigger bump after insert on %[1]s."Tg" for each row execute function %[1]s.bump()`, job))
+	require.NoError(t, err)
+
+	const tgOID, counterOID = 900, 910
+	tgState := func(enabled string) *ddl.TableState {
+		return &ddl.TableState{
+			OID: tgOID, Schema: "src", Name: "Tg", QName: `src."Tg"`, Relkind: "r", Persistence: "p", ReplicaIdentity: "d",
+			Owner:   "app",
+			Columns: []ddl.Column{{Attnum: 1, Name: "id", Type: "integer", TypeOID: 23, NotNull: true, IsLocal: true}},
+			Indexes: []ddl.Index{{
+				OID: 901, Name: "Tg_pkey", Primary: true, Unique: true, Valid: true, KeyColumns: []string{"id"},
+				Def: `CREATE UNIQUE INDEX "Tg_pkey" ON src."Tg" USING btree (id)`,
+			}},
+			Triggers: []ddl.Trigger{{
+				OID: 902, Name: "bump", Enabled: enabled, FunctionOID: 903,
+				Def: `CREATE TRIGGER bump AFTER INSERT ON src."Tg" FOR EACH ROW EXECUTE FUNCTION src.bump()`,
+			}},
+		}
+	}
+	storeDDLBatch(t, c, job, map[uint32]string{tgOID: "src.Tg"},
+		ddl.Message{Event: ddl.EventBaseline, Tag: "BASELINE", Tables: []ddl.TableChange{{OID: tgOID, Post: tgState("O")}}},
+		ddl.Message{
+			Event: "ddl_command_end", Tag: "ALTER TABLE", Query: `ALTER TABLE src."Tg" ENABLE ALWAYS TRIGGER bump`,
+			Tables: []ddl.TableChange{{OID: tgOID, Post: tgState("A")}},
+		},
+	)
+	insertSegmentRaw(t, c, job, []segmentRaw{
+		{"Counter", `{"id":"1","n":"1"}`, `{}`, 2, 1, 1},
+		{"Tg", `{"id":"1"}`, `{}`, 2, 2, 0},
+	})
+
+	tg := applyCase{table: "Tg", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}}, expect: "1"}
+	counter := applyCase{table: "Counter", keys: []string{"id"}, cols: [][2]string{{"id", "int4"}, {"n", "int4"}}, expect: "1:1"}
+	res, err := c.NormalizeRecords(ctx, &model.NormalizeRecordsRequest{
+		FlowJobName: job, SyncBatchID: 1, ReplicateDDL: true,
+		TableNameSchemaMapping: map[string]*protos.TableSchema{
+			job + ".Tg": withTableOID(applySchema(tg), tgOID), job + ".Counter": withTableOID(applySchema(counter), counterOID),
+		},
+		TableMappings: []*protos.TableMapping{
+			{SourceTableIdentifier: "src.Tg", DestinationTableIdentifier: job + ".Tg"},
+			{SourceTableIdentifier: "src.Counter", DestinationTableIdentifier: job + ".Counter"},
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.DDLNotices)
+	for _, ac := range []applyCase{tg, counter} {
+		t.Run(ac.table, func(t *testing.T) { checkApplyCase(t, c, job, ac) })
+	}
+	var enabled string
+	require.NoError(t, c.conn.QueryRow(ctx, `select tgenabled::text from pg_trigger where tgrelid = to_regclass($1) and tgname = 'bump'`,
+		common.QuoteIdentifier(job)+`."Tg"`).Scan(&enabled))
+	require.Equal(t, "O", enabled)
+
+	// the destination's own writes fire it, as the source's do
+	_, err = c.conn.Exec(ctx, fmt.Sprintf(`insert into %[1]s."Tg" values (2)`, job))
+	require.NoError(t, err)
+	counter.expect = "1:2"
+	checkApplyCase(t, c, job, counter)
 }

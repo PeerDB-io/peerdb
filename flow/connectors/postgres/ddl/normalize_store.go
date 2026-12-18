@@ -142,20 +142,30 @@ func (c *Applier) rewriteFormerLabels(
 	ctx context.Context, tx pgx.Tx, rawTable string, batchID int64, segment int32, rewrites []labelRewrite,
 ) error {
 	for _, r := range rewrites {
-		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.%s SET
-			_peerdb_data = CASE WHEN _peerdb_data->>$1 = $2 THEN jsonb_set(_peerdb_data, ARRAY[$1], to_jsonb($3::text)) ELSE _peerdb_data END,
-			_peerdb_match_data = CASE WHEN _peerdb_match_data->>$1 = $2 THEN jsonb_set(_peerdb_match_data, ARRAY[$1], to_jsonb($3::text))
+		// whether a jsonb column of the raw row holds the former label, and the value with it renamed
+		hasData, hasMatch := "_peerdb_data->>$1 = $2", "_peerdb_match_data->>$1 = $2"
+		newData, newMatch := "to_jsonb($3::text)", "to_jsonb($3::text)"
+		if r.array {
+			hasData, hasMatch = "$2 = ANY((_peerdb_data->>$1)::text[])", "$2 = ANY((_peerdb_match_data->>$1)::text[])"
+			newData = "to_jsonb(array_replace((_peerdb_data->>$1)::text[], $2::text, $3::text)::text)"
+			newMatch = "to_jsonb(array_replace((_peerdb_match_data->>$1)::text[], $2::text, $3::text)::text)"
+		}
+		// the destination table is tested first, so only this column's values are read as arrays
+		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.%[2]s SET
+			_peerdb_data = CASE WHEN %[4]s THEN jsonb_set(_peerdb_data, ARRAY[$1], %[5]s) ELSE _peerdb_data END,
+			_peerdb_match_data = CASE WHEN %[6]s THEN jsonb_set(_peerdb_match_data, ARRAY[$1], %[7]s)
 			  ELSE _peerdb_match_data END
-			WHERE _peerdb_batch_id = $4 AND %s = $5 AND _peerdb_destination_table_name = $6
-			  AND (_peerdb_data->>$1 = $2 OR _peerdb_match_data->>$1 = $2)`,
-			common.QuoteIdentifier(c.metadataSchema), common.QuoteIdentifier(rawTable), SeqColumn),
+			WHERE _peerdb_batch_id = $4 AND %[3]s = $5
+			  AND CASE WHEN _peerdb_destination_table_name = $6 THEN %[4]s OR %[6]s ELSE false END`,
+			common.QuoteIdentifier(c.metadataSchema), common.QuoteIdentifier(rawTable), SeqColumn,
+			hasData, newData, hasMatch, newMatch),
 			r.column, r.from, r.to, batchID, segment, r.table)
 		if err != nil {
 			return fmt.Errorf("failed to rewrite renamed enum labels in raw rows: %w", err)
 		}
 		if tag.RowsAffected() > 0 {
 			c.logger.Info("rewrote rows decoded with a renamed enum label", slog.String("table", r.table),
-				slog.String("column", r.column), slog.String("from", r.from), slog.String("to", r.to),
+				slog.String("column", r.column), slog.String("from", r.from), slog.String("to", r.to), slog.Bool("array", r.array),
 				slog.Int64("batchID", batchID), slog.Int64("rows", tag.RowsAffected()))
 		}
 	}
