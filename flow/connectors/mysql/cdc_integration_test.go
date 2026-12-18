@@ -148,7 +148,7 @@ func TestConfiguredServerID(t *testing.T) {
 
 	// The source's replica list can lag briefly after registration, so retry until it shows up.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		found, err := mysql_validation.HasReplicaWithServerId(connector.conn.Load(), wantServerID)
+		found, err := mysql_validation.HasReplicaWithServerId(connector.conn.Load(), wantServerID, connector.logger)
 		assert.NoError(c, err)
 		assert.True(c, found, "source does not list a replica registered with server_id %d", wantServerID)
 	}, 15*time.Second, time.Second)

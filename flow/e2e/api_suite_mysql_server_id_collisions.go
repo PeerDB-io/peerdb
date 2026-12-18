@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 )
 
@@ -76,7 +77,7 @@ func waitForReplicaWithServerId(s APITestSuite, mySource *MySqlSource, serverID 
 	s.t.Helper()
 	require.EventuallyWithT(s.t, func(c *assert.CollectT) {
 		// Conn() is non-nil here: the suite source has already executed queries by now.
-		found, err := mysql_validation.HasReplicaWithServerId(mySource.Conn(), serverID)
+		found, err := mysql_validation.HasReplicaWithServerId(mySource.Conn(), serverID, internal.LoggerFromCtx(s.t.Context()))
 		assert.NoError(c, err)
 		assert.True(c, found, "source does not list a replica registered with server_id %d", serverID)
 	}, 3*time.Minute, time.Second)
