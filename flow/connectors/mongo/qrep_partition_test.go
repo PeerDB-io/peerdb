@@ -15,6 +15,7 @@ import (
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
 )
 
 // rawValueOf marshals a single-field document and returns the _id RawValue, so we
@@ -348,6 +349,27 @@ func TestComputeObjectIDBoundaries(t *testing.T) {
 				"even when most _ids sit in a narrow time window",
 			largest, len(population), mean)
 	})
+}
+
+func TestUniformObjectIDPartitions(t *testing.T) {
+	c := &MongoConnector{logger: internal.LoggerFromCtx(t.Context())}
+	const numPartitions = 4
+
+	for _, tc := range []struct {
+		name    string
+		idRange uint64
+	}{
+		{name: "partition count divides the range evenly", idRange: 100 * numPartitions},
+		{name: "partition count does not divide the range evenly", idRange: 100*numPartitions + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			minID, maxID := objectIDFromParts(1_000, 0), objectIDFromParts(1_000, tc.idRange)
+			partitions, err := c.uniformObjectIDPartitions(minID, maxID, numPartitions)
+			require.NoError(t, err)
+			require.Len(t, partitions, numPartitions)
+			require.Equal(t, maxID.Hex(), partitions[numPartitions-1].Range.GetObjectIdRange().End)
+		})
+	}
 }
 
 func TestToRangeFilter(t *testing.T) {
