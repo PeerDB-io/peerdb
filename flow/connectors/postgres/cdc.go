@@ -1568,6 +1568,17 @@ func processRelationMessage[Items model.Items](
 		return nil, err
 	}
 
+	// The initial child RelationMessage may only be logged at DEBUG.
+	warnSkippedDDL := func(msg string, attrs ...any) {
+		if currRel.RelationID != mappedRelID {
+			attrs = append(attrs,
+				slog.Uint64("childRelID", uint64(currRel.RelationID)),
+				slog.String("childNamespace", currRel.Namespace),
+				slog.String("childRelationName", currRel.RelationName))
+		}
+		p.logger.Warn(msg, attrs...)
+	}
+
 	for _, column := range currRel.Columns {
 		if shouldAddColumn(column.Name) {
 			catalogInfo := addedColumnCatalogInfo[column.Name]
@@ -1622,7 +1633,7 @@ func processRelationMessage[Items model.Items](
 			} else if _, isDuplicated := p.addedColumnCache[currRelName][column.Name]; isDuplicated {
 				skipReason = "duplicated"
 			}
-			p.logger.Warn("Detected new column, not propagating",
+			warnSkippedDDL("Detected new column, not propagating",
 				slog.String("table", schemaDelta.SrcTableName),
 				slog.String("column", column.Name),
 				slog.String("type", currRelMap[column.Name]),
@@ -1631,7 +1642,7 @@ func processRelationMessage[Items model.Items](
 			key := fmt.Sprintf("%s.%s.%s.%s", schemaDelta.SrcTableName, column.Name,
 				prevRelMap[column.Name], currRelMap[column.Name])
 			if _, ok := p.warnedTypeChanges.LoadOrStore(key, struct{}{}); !ok {
-				p.logger.Warn("column type change detected, not propagating",
+				warnSkippedDDL("column type change detected, not propagating",
 					slog.String("table", schemaDelta.SrcTableName),
 					slog.String("column", column.Name),
 					slog.String("from", prevRelMap[column.Name]),
@@ -1649,7 +1660,7 @@ func processRelationMessage[Items model.Items](
 	for _, column := range prevSchema.Columns {
 		// present in previous relation message, but not in current one, so dropped.
 		if _, ok := currRelMap[column.Name]; !ok {
-			p.logger.Warn(fmt.Sprintf("Detected dropped column %s in table %s, but not propagating", column,
+			warnSkippedDDL(fmt.Sprintf("Detected dropped column %s in table %s, but not propagating", column,
 				schemaDelta.SrcTableName))
 		}
 	}

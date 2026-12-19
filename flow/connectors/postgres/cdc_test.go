@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
@@ -145,6 +146,35 @@ func TestInheritanceRelationLogging(t *testing.T) {
 	require.Empty(t, announce(inhChildBRelID, 'd'))
 	require.Equal(t, int64(4), p.relationMessages)
 	require.Equal(t, int64(3), p.childRelationMessages)
+}
+
+func TestInheritanceSkippedDDLLogging(t *testing.T) {
+	t.Parallel()
+	p := newInheritanceTestCDCSource(t)
+	var logs strings.Builder
+	p.logger = log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	p.otelManager.Metrics.ColumnTypeChangesCounter = noop.Int64Counter{}
+	p.tableNameMapping["public.parent"].Exclude["extra"] = struct{}{}
+
+	// The first announcement is at DEBUG, so each warning must identify the child on its own.
+	rel := childARelation()
+	rel.RelationName = "child_a"
+	rel.Columns[0].DataType = pgtype.TextOID
+	rel.Columns[3] = relColumn("extra", pgtype.TextOID) // n dropped, extra excluded
+	rec, err := processRelationMessage[model.RecordItems](t.Context(), p, 1, rel, inhParentRelID)
+	require.NoError(t, err)
+	require.Nil(t, rec)
+
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	require.Len(t, lines, 3)
+	require.Contains(t, lines[0], "column type change detected")
+	require.Contains(t, lines[1], "reason=excluded")
+	require.Contains(t, lines[2], "Detected dropped column")
+	for _, line := range lines {
+		require.Contains(t, line, "level=WARN")
+		require.Contains(t, line, "public.parent")
+		require.Contains(t, line, "childRelID=101 childNamespace=tenant_a childRelationName=child_a")
+	}
 }
 
 // ddlPayload is a captured ALTER TABLE describing relids 10 and 20.
