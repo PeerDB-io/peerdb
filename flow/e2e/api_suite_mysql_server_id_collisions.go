@@ -77,7 +77,8 @@ func waitForReplicaWithServerId(s APITestSuite, mySource *MySqlSource, serverID 
 	s.t.Helper()
 	require.EventuallyWithT(s.t, func(c *assert.CollectT) {
 		// Conn() is non-nil here: the suite source has already executed queries by now.
-		found, err := mysql_validation.HasReplicaWithServerId(mySource.Conn(), serverID, internal.LoggerFromCtx(s.t.Context()))
+		found, err := mysql_validation.HasReplicaWithServerId(
+			mySource.Conn(), serverID, mySource.Config.Flavor == protos.MySqlFlavor_MYSQL_MARIA, internal.LoggerFromCtx(s.t.Context()))
 		assert.NoError(c, err)
 		assert.True(c, found, "source does not list a replica registered with server_id %d", serverID)
 	}, 3*time.Minute, time.Second)

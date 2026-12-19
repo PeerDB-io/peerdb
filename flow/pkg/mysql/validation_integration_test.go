@@ -3,11 +3,13 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
 
 	"github.com/go-mysql-org/go-mysql/client"
+	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/log"
 
@@ -57,7 +59,14 @@ func TestHasReplicaWithServerIdAccessDenied(t *testing.T) {
 		}
 	})
 
-	found, err := HasReplicaWithServerId(conn, 1987, log.NewStructuredLogger(slog.Default()))
-	require.NoError(t, err)
+	isMariaDB := testutil.MySQLTestVersionFromEnv(t).IsMariaDB
+	found, err := HasReplicaWithServerId(conn, 1987, isMariaDB, log.NewStructuredLogger(slog.Default()))
 	require.False(t, found)
+	if isMariaDB {
+		require.NoError(t, err)
+	} else {
+		mErr, ok := errors.AsType[*mysql.MyError](err)
+		require.True(t, ok, "expected a MySQL server error, got %v", err)
+		require.Equal(t, uint16(mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR), mErr.Code)
+	}
 }

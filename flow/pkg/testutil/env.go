@@ -145,6 +145,26 @@ func MySQLTestRootPasswordWithFallback(fallback string) string {
 	return getEnvString("CI_MYSQL_ROOT_PASSWORD", fallback)
 }
 
+type MySQLTestVersion struct {
+	IsMariaDB bool
+	GTID      bool
+}
+
+func MySQLTestVersionFromEnv(t *testing.T) MySQLTestVersion {
+	t.Helper()
+	switch version := os.Getenv("CI_MYSQL_VERSION"); {
+	case version == "mysql-gtid":
+		return MySQLTestVersion{GTID: true}
+	case version == "mysql-pos":
+		return MySQLTestVersion{}
+	case strings.HasPrefix(version, "maria-"):
+		return MySQLTestVersion{IsMariaDB: true, GTID: true}
+	default:
+		require.Failf(t, "unexpected MySQL test version", "got %q", version)
+		return MySQLTestVersion{}
+	}
+}
+
 type MongoTestCredentials struct {
 	URI      string
 	Username string

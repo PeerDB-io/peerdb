@@ -437,28 +437,28 @@ func CheckCompressedColumns(conn *client.Conn, tables []*common.QualifiedTable) 
 	return nil
 }
 
-func HasReplicaWithServerId(conn *client.Conn, serverID uint32, logger log.Logger) (bool, error) {
+func HasReplicaWithServerId(conn *client.Conn, serverID uint32, isMariaDB bool, logger log.Logger) (bool, error) {
 	// This check assumes that the number of replicas is not beyond the order of magnitude of thousands.
 	// This is a reasonable assumption given that services like RDS limit them to 15 and that
 	// this number is constrained by concurrent connections and main server resources.
-	rs, err := conn.Execute("SHOW REPLICAS")
-	if err != nil {
-		var legacyErr error
-		if rs, legacyErr = conn.Execute("SHOW SLAVE HOSTS"); legacyErr != nil {
-			isAccessDenied := func(err error) bool {
-				mErr, ok := errors.AsType[*mysql.MyError](err)
-				return ok && mErr.Code == mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR
-			}
-			joinedErr := errors.Join(err, legacyErr)
-			// MariaDB has no SHOW REPLICAS and MySQL 8.4 has no SHOW SLAVE HOSTS, so either may hold the denial.
-			if isAccessDenied(err) || isAccessDenied(legacyErr) {
-				// MariaDB 10.5.2+ requires REPLICATION MASTER ADMIN, which RDS does not grant even to the admin user.
-				logger.Warn("not permitted to list replicas registered on the source, skipping server_id uniqueness check",
-					slog.Uint64("serverId", uint64(serverID)), slog.Any("error", joinedErr))
-				return false, nil
-			}
-			return false, fmt.Errorf("failed to query source for registered replicas: %w", joinedErr)
+	var rs *mysql.Result
+	var err error
+	if isMariaDB {
+		rs, err = conn.Execute("SHOW SLAVE HOSTS")
+		// Requires REPLICATION MASTER ADMIN since 10.5.2, which RDS does not grant even to the admin user.
+		if mErr, ok := errors.AsType[*mysql.MyError](err); ok && mErr.Code == mysql.ER_SPECIFIC_ACCESS_DENIED_ERROR {
+			logger.Warn("not permitted to list replicas registered on the source, skipping server_id uniqueness check",
+				slog.Uint64("serverId", uint64(serverID)), slog.Any("error", err))
+			return false, nil
 		}
+	} else {
+		rs, err = conn.Execute("SHOW REPLICAS")
+		if mErr, ok := errors.AsType[*mysql.MyError](err); ok && mErr.Code == mysql.ER_PARSE_ERROR {
+			rs, err = conn.Execute("SHOW SLAVE HOSTS") // before 8.0.22
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to query source for registered replicas: %w", err)
 	}
 
 	serverIDCol := -1
