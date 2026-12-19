@@ -1825,6 +1825,27 @@ func TestMySQLSecureTransportRequired(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
+func TestMySQLAccountLocked(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		code    uint16
+	}{
+		{code: 3118, message: "Access denied for user 'peerdb_user'@'192.0.2.74'. Account is locked."},
+		{code: 4151, message: "Access denied, this account is locked"},
+	} {
+		t.Run(strconv.Itoa(int(tc.code)), func(t *testing.T) {
+			mysqlErr := &mysql.MyError{Code: tc.code, State: "HY000", Message: tc.message}
+			err := exceptions.NewMySQLExecuteError(pErrors.Trace(fmt.Errorf("handleAuthResult: %w", mysqlErr)))
+			errorClass, errInfo := GetErrorClass(t.Context(), fmt.Errorf("connection to source down: %w", err))
+			require.Equal(t, ErrorNotifyConnectivity, errorClass)
+			require.Equal(t, ErrorInfo{
+				Source: ErrorSourceMySQL,
+				Code:   strconv.Itoa(int(tc.code)),
+			}, errInfo)
+		})
+	}
+}
+
 func TestMySQLServerTLSNotSupported(t *testing.T) {
 	handshakeErr := pErrors.Trace(fmt.Errorf("readInitialHandshake: %w",
 		errors.New("the MySQL Server does not support TLS required by the client")))
