@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -107,17 +106,16 @@ func PostgresSSHUpstreamHostWithFallback(fallback string) string {
 
 func MySQLTestFlavorAndMechanism(t *testing.T) (protos.MySqlFlavor, protos.MySqlReplicationMechanism) {
 	t.Helper()
-	switch version := os.Getenv("CI_MYSQL_VERSION"); {
-	case version == "mysql-gtid":
-		return protos.MySqlFlavor_MYSQL_MYSQL, protos.MySqlReplicationMechanism_MYSQL_GTID
-	case version == "mysql-pos":
-		return protos.MySqlFlavor_MYSQL_MYSQL, protos.MySqlReplicationMechanism_MYSQL_FILEPOS
-	case strings.HasPrefix(version, "maria-"):
-		return protos.MySqlFlavor_MYSQL_MARIA, protos.MySqlReplicationMechanism_MYSQL_GTID
-	default:
-		require.Failf(t, "unexpected MySQL test version", "got %q", version)
-		return protos.MySqlFlavor_MYSQL_MYSQL, protos.MySqlReplicationMechanism_MYSQL_FILEPOS
+	version := testutil.MySQLTestVersionFromEnv(t)
+	flavor := protos.MySqlFlavor_MYSQL_MYSQL
+	if version.IsMariaDB {
+		flavor = protos.MySqlFlavor_MYSQL_MARIA
 	}
+	mechanism := protos.MySqlReplicationMechanism_MYSQL_FILEPOS
+	if version.GTID {
+		mechanism = protos.MySqlReplicationMechanism_MYSQL_GTID
+	}
+	return flavor, mechanism
 }
 
 func GetMySQLConfigFromEnv(flavor protos.MySqlFlavor, mechanism protos.MySqlReplicationMechanism) *protos.MySqlConfig {

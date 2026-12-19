@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-mysql-org/go-mysql/client"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
@@ -17,23 +16,6 @@ import (
 )
 
 type schemaMapping = map[common.QualifiedTable][]string
-
-func init() {
-	testutil.LoadEnv()
-}
-
-func connectMySQL(t *testing.T) *client.Conn {
-	t.Helper()
-	addr := fmt.Sprintf("%s:%d", testutil.MySQLTestHost(), testutil.MySQLTestPort())
-	conn, err := client.Connect(addr, "root", testutil.MySQLTestRootPasswordWithFallback("cipass"), "")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := conn.Close(); err != nil {
-			t.Logf("mysql connection close failed: %v", err)
-		}
-	})
-	return conn
-}
 
 func TestSchemaMappingCaseSensitiveIdentifiers(t *testing.T) {
 	t.Parallel()
