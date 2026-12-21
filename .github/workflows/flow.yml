@@ -365,7 +365,7 @@ jobs:
             clickhouse:
               lts: clickhouse/clickhouse-server:26.8
               stable: clickhouse/clickhouse-server:26.9
-              latest: clickhouse/clickhouse-server:latest
+              latest: clickhouse/clickhouse-server:latest-ubuntu
             cockroachdb:
               v24: cockroachdb/cockroach:v24.1.30
               v25: cockroachdb/cockroach:v25.4.14
