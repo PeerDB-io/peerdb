@@ -233,6 +233,8 @@ func BigQueryFieldToQField(bqField *bigquery.FieldSchema) types.QField {
 // Parquet export and the Go client then only see types they read natively.
 func bigQueryColumnSelectSQL(field *bigquery.FieldSchema) string {
 	name := quotedIdentifier(field.Name)
+	// BigQuery stores a NULL array as [] and returns NULL arrays as [], so a REPEATED
+	// column is never NULL and needs no IF, unlike the scalar case below.
 	if field.Repeated {
 		if field.Type == bigquery.JSONFieldType {
 			// QValueKindArrayJSON is a single JSON array string.
@@ -245,7 +247,7 @@ func bigQueryColumnSelectSQL(field *bigquery.FieldSchema) string {
 		return fmt.Sprintf("ARRAY(SELECT %s FROM UNNEST(%s) AS e WITH OFFSET AS o ORDER BY o) AS %s", element, name, name)
 	}
 	if value := bigQueryValueSelectSQL(field, name); value != name {
-		// TO_JSON_STRING returns 'null' for NULL, and arrays never hold NULL, so only scalars need the IF.
+		// TO_JSON_STRING returns 'null' for NULL.
 		if field.Type == bigquery.JSONFieldType || field.Type == bigquery.RecordFieldType {
 			value = fmt.Sprintf("IF(%s IS NULL, NULL, %s)", name, value)
 		}
