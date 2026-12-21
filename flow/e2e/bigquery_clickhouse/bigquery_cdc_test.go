@@ -1112,6 +1112,8 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 		id INT64 NOT NULL,
 		record_col STRUCT<nested_str STRING, nested_int INT64, sub STRUCT<z STRING, y INT64>>,
 		array_record ARRAY<STRUCT<item_name STRING, item_count INT64>>,
+		float_record STRUCT<nan_val FLOAT64, pos_inf FLOAT64, neg_inf FLOAT64, finite FLOAT64>,
+		event_params ARRAY<STRUCT<key STRING, value STRUCT<double_value FLOAT64>>>,
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(tableFQN))), "should create struct BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
@@ -1126,7 +1128,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 		require.NoError(t, source.Exec(ctx, fmt.Sprintf(`INSERT INTO %s VALUES (
 			%d,
 			STRUCT('nested', 7, STRUCT('zz', 1)),
-			[STRUCT('item', 9), STRUCT('other', 3)]
+			[STRUCT('item', 9), STRUCT('other', 3)],
+			STRUCT(CAST('NaN' AS FLOAT64), CAST('inf' AS FLOAT64), CAST('-inf' AS FLOAT64), 1.5),
+			[STRUCT('k1', STRUCT(CAST('NaN' AS FLOAT64))), STRUCT('k2', STRUCT(2.25))]
 		)`, quoteBigQueryTableFQN(tableFQN), id)), "should insert struct row %d", id)
 	}
 
@@ -1159,7 +1163,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	insertRow(2)
 	waitForRows("CDC row landed", 2)
 
-	rows, err := s.GetRows(dstTable, "id,record_col,array_record")
+	rows, err := s.GetRows(dstTable, "id,record_col,array_record,float_record,event_params")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 2)
 	snapshotRow, cdcRow := rows.Records[0], rows.Records[1]
@@ -1168,10 +1172,15 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 
 	expectedRecord := `{"nested_str":"nested","nested_int":7,"sub":{"z":"zz","y":1}}`
 	expectedArray := []string{`{"item_name":"item","item_count":9}`, `{"item_name":"other","item_count":3}`}
+	expectedFloatRecord := `{"nan_val":"NaN","pos_inf":"Infinity","neg_inf":"-Infinity","finite":1.5}`
+	expectedEventParams := []string{`{"key":"k1","value":{"double_value":"NaN"}}`, `{"key":"k2","value":{"double_value":2.25}}`}
 	require.Equal(t, expectedRecord, cdcRow[1].Value(), "CDC record_col")
 	require.Equal(t, expectedArray, cdcRow[2].Value(), "CDC array_record")
-	require.Equal(t, cdcRow[1].Value(), snapshotRow[1].Value(), "snapshot and CDC record_col should match")
-	require.Equal(t, cdcRow[2].Value(), snapshotRow[2].Value(), "snapshot and CDC array_record should match")
+	require.Equal(t, expectedFloatRecord, cdcRow[3].Value(), "CDC float_record")
+	require.Equal(t, expectedEventParams, cdcRow[4].Value(), "CDC event_params")
+	for i, col := range []string{"record_col", "array_record", "float_record", "event_params"} {
+		require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(), "snapshot and CDC %s should match", col)
+	}
 
 	env.Cancel(ctx)
 	e2e.RequireEnvCanceled(t, env)
