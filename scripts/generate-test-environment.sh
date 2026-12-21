@@ -57,10 +57,12 @@ if [ -z "$MONGODB_IMAGE" ]; then
 fi;
 
 if [ -z "$CLICKHOUSE_IMAGE" ]; then
-    if [ -z "$CLICKHOUSE_VERSION" ]; then
-        CLICKHOUSE_VERSION="latest"
+    if [ -n "$CLICKHOUSE_VERSION" ]; then
+        CLICKHOUSE_IMAGE="clickhouse/clickhouse-server:${CLICKHOUSE_VERSION}"
+    else
+        # Same image as the ch-latest CI jobs: the plain `latest` tag has no shell since 26.12.
+        CLICKHOUSE_IMAGE=$(flavor_image clickhouse latest)
     fi
-    CLICKHOUSE_IMAGE="clickhouse/clickhouse-server:${CLICKHOUSE_VERSION}"
 fi;
 
 if [ -z "$COCKROACHDB_IMAGE" ]; then
