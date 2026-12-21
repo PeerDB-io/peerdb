@@ -735,6 +735,13 @@ func (h *FlowRequestHandler) CDCTableTotalCounts(
 ) (*protos.CDCTableTotalCountsResponse, APIError) {
 	config, err := h.getFlowConfigFromCatalog(ctx, req.FlowJobName)
 	if err != nil {
+		// If the PeerDB is not available yet, return empty counts
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &protos.CDCTableTotalCountsResponse{
+				TotalData:  &protos.CDCRowCounts{},
+				TablesData: []*protos.CDCTableRowCounts{},
+			}, nil
+		}
 		return nil, NewInternalApiError(fmt.Errorf("unable to get flow config: %w", err))
 	}
 	if config.GetBigqueryCdcConfig() != nil {

@@ -3652,6 +3652,19 @@ func (s APITestSuite) TestTotalRowsSyncedByMirror() {
 	RequireEnvCanceled(s.t, env)
 }
 
+func (s APITestSuite) TestCDCTableTotalCountsMirrorNotCreated() {
+	tableStats, err := s.CDCTableTotalCounts(s.t.Context(), &protos.CDCTableTotalCountsRequest{
+		FlowJobName: "test_counts_not_created_" + s.suffix,
+	})
+	require.NoError(s.t, err)
+	require.NotNil(s.t, tableStats.TotalData)
+	require.Equal(s.t, int64(0), tableStats.TotalData.TotalCount)
+	require.Equal(s.t, int64(0), tableStats.TotalData.InsertsCount)
+	require.Equal(s.t, int64(0), tableStats.TotalData.UpdatesCount)
+	require.Equal(s.t, int64(0), tableStats.TotalData.DeletesCount)
+	require.Empty(s.t, tableStats.TablesData)
+}
+
 func (s APITestSuite) TestSettings() {
 	newValue := "90"
 	firstResponse, err := s.GetDynamicSettings(s.t.Context(), &protos.GetDynamicSettingsRequest{})
