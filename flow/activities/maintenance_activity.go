@@ -287,7 +287,7 @@ func (a *MaintenanceActivity) PauseMirrorIfRunning(ctx context.Context, mirror *
 		return false, err
 	}
 
-	return RunEveryIntervalUntilFinish(ctx, func() (bool, bool, error) {
+	paused, err := RunEveryIntervalUntilFinish(ctx, func() (bool, bool, error) {
 		updatedMirrorStatus, statusErr := a.getMirrorStatus(ctx, mirror)
 		if statusErr != nil {
 			return false, false, statusErr
@@ -302,6 +302,11 @@ func (a *MaintenanceActivity) PauseMirrorIfRunning(ctx context.Context, mirror *
 		}
 		return false, false, nil
 	}, 10*time.Second, "Waiting for mirror to pause", 30*time.Second, false)
+	if err != nil {
+		return false, err
+	}
+	a.Alerter.LogFlowInfo(ctx, mirror.MirrorName, "Mirror paused for maintenance, it will resume automatically once maintenance completes")
+	return paused, nil
 }
 
 func (a *MaintenanceActivity) CleanBackedUpFlows(ctx context.Context) error {
@@ -359,6 +364,7 @@ func (a *MaintenanceActivity) ResumeMirror(ctx context.Context, mirror *protos.M
 			slog.String("mirror", mirror.MirrorName), slog.String("workflowId", mirror.WorkflowId), slog.Any("error", err))
 		return err
 	}
+	a.Alerter.LogFlowInfo(ctx, mirror.MirrorName, "Mirror resume signaled after maintenance")
 	return nil
 }
 
