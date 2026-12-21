@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -597,6 +598,21 @@ func bigQueryValueForJSON(field *bigquery.FieldSchema, value bigquery.Value) (an
 			return nil, fmt.Errorf("expected time.Time, got %T", value)
 		}
 		return v.UTC().Format(time.RFC3339Nano), nil
+	case bigquery.FloatFieldType:
+		v, ok := value.(float64)
+		if !ok {
+			return nil, fmt.Errorf("expected float64, got %T", value)
+		}
+		// json.Marshal rejects these; TO_JSON_STRING on the snapshot path emits them as strings.
+		switch {
+		case math.IsNaN(v):
+			return "NaN", nil
+		case math.IsInf(v, 1):
+			return "Infinity", nil
+		case math.IsInf(v, -1):
+			return "-Infinity", nil
+		}
+		return v, nil
 	case bigquery.NumericFieldType, bigquery.BigNumericFieldType:
 		v, ok := value.(*big.Rat)
 		if !ok {
