@@ -1114,6 +1114,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 		array_record ARRAY<STRUCT<item_name STRING, item_count INT64>>,
 		float_record STRUCT<nan_val FLOAT64, pos_inf FLOAT64, neg_inf FLOAT64, finite FLOAT64>,
 		event_params ARRAY<STRUCT<key STRING, value STRUCT<double_value FLOAT64>>>,
+		typed_record STRUCT<i INT64, wide INT64, f FLOAT64, wide_f FLOAT64, n NUMERIC, n_int NUMERIC, bn BIGNUMERIC,
+			s STRING, b BYTES, d DATE, dt DATETIME, t TIME, ts TIMESTAMP, g GEOGRAPHY, j JSON, iv INTERVAL,
+			ints ARRAY<INT64>, empty ARRAY<STRING>>,
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(tableFQN))), "should create struct BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
@@ -1130,7 +1133,11 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 			STRUCT('nested', 7, STRUCT('zz', 1)),
 			[STRUCT('item', 9), STRUCT('other', 3)],
 			STRUCT(CAST('NaN' AS FLOAT64), CAST('inf' AS FLOAT64), CAST('-inf' AS FLOAT64), 1.5),
-			[STRUCT('k1', STRUCT(CAST('NaN' AS FLOAT64))), STRUCT('k2', STRUCT(2.25))]
+			[STRUCT('k1', STRUCT(CAST('NaN' AS FLOAT64))), STRUCT('k2', STRUCT(2.25))],
+			STRUCT(7, 9007199254740993, 0.1, 1e20, NUMERIC '1.5', NUMERIC '42', BIGNUMERIC '0.12345678901234567890123456789012345678',
+				'a<b>&c', b'hi', DATE '2024-01-02', DATETIME '2024-01-02 03:04:05.1', TIME '03:04:05.123456',
+				TIMESTAMP '2024-01-02 03:04:05.1234+00', ST_GEOGFROMTEXT('POINT(1 2)'), JSON '{"b":1,"a":"x<y"}',
+				INTERVAL '1-2 -3 4:5:6.5' YEAR TO SECOND, [1, 2], ARRAY<STRING>[])
 		)`, quoteBigQueryTableFQN(tableFQN), id)), "should insert struct row %d", id)
 	}
 
@@ -1163,7 +1170,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	insertRow(2)
 	waitForRows("CDC row landed", 2)
 
-	rows, err := s.GetRows(dstTable, "id,record_col,array_record,float_record,event_params")
+	rows, err := s.GetRows(dstTable, "id,record_col,array_record,float_record,event_params,typed_record")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 2)
 	snapshotRow, cdcRow := rows.Records[0], rows.Records[1]
@@ -1178,7 +1185,8 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	require.Equal(t, expectedArray, cdcRow[2].Value(), "CDC array_record")
 	require.Equal(t, expectedFloatRecord, cdcRow[3].Value(), "CDC float_record")
 	require.Equal(t, expectedEventParams, cdcRow[4].Value(), "CDC event_params")
-	for i, col := range []string{"record_col", "array_record", "float_record", "event_params"} {
+	require.NotEmpty(t, cdcRow[5].Value(), "CDC typed_record")
+	for i, col := range []string{"record_col", "array_record", "float_record", "event_params", "typed_record"} {
 		require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(), "snapshot and CDC %s should match", col)
 	}
 
