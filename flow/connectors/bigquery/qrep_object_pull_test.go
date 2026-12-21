@@ -96,6 +96,46 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{
+			name:    "array elements, INTERVAL and RANGE are converted like CDC",
+			dsTable: datasetTable{dataset: "ds", table: "tbl"},
+			schema: bigquery.Schema{
+				{Name: "dts", Type: bigquery.DateTimeFieldType, Repeated: true},
+				{Name: "geos", Type: bigquery.GeographyFieldType, Repeated: true},
+				{Name: "raw", Type: bigquery.BytesFieldType},
+				{Name: "raws", Type: bigquery.BytesFieldType, Repeated: true},
+				{Name: "ints", Type: bigquery.IntegerFieldType, Repeated: true},
+				{Name: "iv", Type: bigquery.IntervalFieldType},
+				{Name: "rd", Type: bigquery.RangeFieldType, RangeElementType: &bigquery.RangeElementType{Type: bigquery.DateFieldType}},
+				{Name: "rdt", Type: bigquery.RangeFieldType, RangeElementType: &bigquery.RangeElementType{Type: bigquery.DateTimeFieldType}},
+				{
+					Name: "rts", Type: bigquery.RangeFieldType, Repeated: true,
+					RangeElementType: &bigquery.RangeElementType{Type: bigquery.TimestampFieldType},
+				},
+			},
+			snapshotStagingPath:   "gs://bucket",
+			sourceTableIdentifier: "tbl",
+			snapshotTime:          time.Date(2026, 8, 14, 12, 0, 0, 0, time.UTC),
+			expected: "EXPORT DATA OPTIONS(uri='gs://bucket/tbl/*.parquet', format='PARQUET', " +
+				"compression='GZIP', overwrite=true) AS " +
+				"SELECT ARRAY(SELECT CAST(e AS TIMESTAMP) FROM UNNEST(`dts`) AS e WITH OFFSET AS o ORDER BY o) AS `dts`, " +
+				"ARRAY(SELECT ST_AsText(e) FROM UNNEST(`geos`) AS e WITH OFFSET AS o ORDER BY o) AS `geos`, " +
+				"`raw`, " +
+				"ARRAY(SELECT TO_BASE64(e) FROM UNNEST(`raws`) AS e WITH OFFSET AS o ORDER BY o) AS `raws`, " +
+				"`ints`, " +
+				`REGEXP_REPLACE(CAST(` + "`iv`" + ` AS STRING), r'(\.[0-9]*[1-9])0+$', r'\1') AS ` + "`iv`, " +
+				"IF(`rd` IS NULL, NULL, CONCAT('[', IFNULL(CAST(RANGE_START(`rd`) AS STRING), 'UNBOUNDED'), ', ', " +
+				"IFNULL(CAST(RANGE_END(`rd`) AS STRING), 'UNBOUNDED'), ')')) AS `rd`, " +
+				"IF(`rdt` IS NULL, NULL, CONCAT('[', IFNULL(FORMAT_DATETIME(IF(EXTRACT(MICROSECOND FROM RANGE_START(`rdt`)) = 0, " +
+				"'%F %T', '%F %H:%M:%E6S'), RANGE_START(`rdt`)), 'UNBOUNDED'), ', ', " +
+				"IFNULL(FORMAT_DATETIME(IF(EXTRACT(MICROSECOND FROM RANGE_END(`rdt`)) = 0, " +
+				"'%F %T', '%F %H:%M:%E6S'), RANGE_END(`rdt`)), 'UNBOUNDED'), ')')) AS `rdt`, " +
+				"ARRAY(SELECT IF(e IS NULL, NULL, CONCAT('[', " +
+				"IFNULL(CONCAT(FORMAT_TIMESTAMP('%F %H:%M:%E*S', RANGE_START(e), 'UTC'), ' UTC'), 'UNBOUNDED'), ', ', " +
+				"IFNULL(CONCAT(FORMAT_TIMESTAMP('%F %H:%M:%E*S', RANGE_END(e), 'UTC'), ' UTC'), 'UNBOUNDED'), ')')) " +
+				"FROM UNNEST(`rts`) AS e WITH OFFSET AS o ORDER BY o) AS `rts` " +
+				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
+		},
+		{
 			name:    "watermark column filters instead of FOR SYSTEM_TIME AS OF",
 			dsTable: datasetTable{dataset: "ds", table: "tbl"},
 			schema: bigquery.Schema{

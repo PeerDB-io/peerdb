@@ -1177,6 +1177,117 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	e2e.RequireEnvCanceled(t, env)
 }
 
+// Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match checks that columns the snapshot
+// export rewrites in SQL land the same as when CDC converts them in Go.
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match() {
+	t := s.T()
+	ctx := t.Context()
+
+	source := s.Source().(*bigQuerySource)
+	srcTable := e2e.AddSuffix(s, "cdc_types_match")
+	dstTable := srcTable + "_dst"
+	tableFQN := fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, srcTable)
+	columns := []string{
+		"interval_col", "range_date", "range_datetime", "range_ts",
+		"array_bytes", "array_datetime", "array_geography", "array_interval", "array_range",
+	}
+	require.NoError(t, source.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s (
+		id INT64 NOT NULL,
+		interval_col INTERVAL,
+		range_date RANGE<DATE>,
+		range_datetime RANGE<DATETIME>,
+		range_ts RANGE<TIMESTAMP>,
+		array_bytes ARRAY<BYTES>,
+		array_datetime ARRAY<DATETIME>,
+		array_geography ARRAY<GEOGRAPHY>,
+		array_interval ARRAY<INTERVAL>,
+		array_range ARRAY<RANGE<TIMESTAMP>>,
+		PRIMARY KEY(id) NOT ENFORCED
+	)`, quoteBigQueryTableFQN(tableFQN))), "should create BigQuery CDC source table %s", srcTable)
+	t.Cleanup(func() {
+		table := source.client.DatasetInProject(source.config.ProjectId, source.config.DatasetId).Table(srcTable)
+		if err := table.Delete(context.Background()); err != nil {
+			t.Logf("Warning: failed to delete test table %s: %v", srcTable, err)
+		}
+	})
+
+	insertRows := func(valuesID, nullsID int64) {
+		t.Helper()
+		require.NoError(t, source.Exec(ctx, fmt.Sprintf(`INSERT INTO %s VALUES (
+			%d,
+			INTERVAL '1-2 3 4:5:6.5' YEAR TO SECOND,
+			RANGE<DATE> '[2024-01-01, UNBOUNDED)',
+			RANGE<DATETIME> '[2024-01-02 03:04:05.1, 2024-01-02 03:04:06)',
+			RANGE<TIMESTAMP> '[2024-01-02 03:04:05.1+00, UNBOUNDED)',
+			[b'hi', b'bye'],
+			[DATETIME '2024-01-02 03:04:05.123456', DATETIME '2024-01-03 00:00:00'],
+			[ST_GEOGPOINT(1, 2), ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')],
+			[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND],
+			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)']
+		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
+			"should insert rows %d and %d", valuesID, nullsID)
+	}
+
+	// present before the mirror exists - land via the initial snapshot.
+	insertRows(1, 3)
+
+	flowConnConfig := bqCdcFlowConnectionConfig(s, srcTable, dstTable, bqCdcFlowParams{
+		eventsFunction:    protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
+		replicationMethod: protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS,
+	})
+
+	tc := e2e.NewTemporalClient(t)
+	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(t, env, flowConnConfig)
+
+	waitForRows := func(reason string, n int) {
+		t.Helper()
+		e2e.EnvWaitFor(t, env, 4*time.Minute, reason, func() bool {
+			rows, err := s.GetRows(dstTable, "id")
+			if err != nil {
+				t.Log(err)
+				return false
+			}
+			return len(rows.Records) == n
+		})
+	}
+	waitForRows("snapshot rows landed", 2)
+
+	// inserted after the snapshot - land via CDC.
+	insertRows(2, 4)
+	waitForRows("CDC rows landed", 4)
+
+	rows, err := s.GetRows(dstTable, "id,"+strings.Join(columns, ","))
+	require.NoError(t, err)
+	require.Len(t, rows.Records, 4)
+	for i, record := range rows.Records {
+		require.Equal(t, int64(i+1), record[0].Value())
+	}
+
+	cdcRow := rows.Records[1]
+	require.Equal(t, "1-2 3 4:5:6.5", cdcRow[1].Value(), "CDC interval_col")
+	require.Equal(t, "[2024-01-01, UNBOUNDED)", cdcRow[2].Value(), "CDC range_date")
+	require.Equal(t, "[2024-01-02 03:04:05.100000, 2024-01-02 03:04:06)", cdcRow[3].Value(), "CDC range_datetime")
+	require.Equal(t, "[2024-01-02 03:04:05.1 UTC, UNBOUNDED)", cdcRow[4].Value(), "CDC range_ts")
+	require.Equal(t, []string{"aGk=", "Ynll"}, cdcRow[5].Value(), "CDC array_bytes")
+	require.Equal(t, []string{"POINT(1 2)", "LINESTRING(0 0, 1 1)"}, cdcRow[7].Value(), "CDC array_geography")
+	require.Equal(t, []string{"0-0 2 0:0:0", "0-0 0 1:2:3.25"}, cdcRow[8].Value(), "CDC array_interval")
+	require.Equal(t, []string{
+		"[UNBOUNDED, 2024-01-02 03:04:05 UTC)", "[2024-01-02 03:04:05.123456 UTC, UNBOUNDED)",
+	}, cdcRow[9].Value(), "CDC array_range")
+
+	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
+		snapshotRow, cdcRow := rows.Records[pair[0]], rows.Records[pair[1]]
+		for i, col := range columns {
+			require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(),
+				"snapshot row %d and CDC row %d should match for %s", pair[0]+1, pair[1]+1, col)
+		}
+	}
+
+	env.Cancel(ctx)
+	e2e.RequireEnvCanceled(t, env)
+}
+
 // Test_BigQuery_CDC_Changes_Insert_Update_Delete covers CHANGES mode across
 // individual DML, every MERGE branch, and whole-table replacement/removal.
 func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Changes_Insert_Update_Delete() {
