@@ -511,28 +511,18 @@ func buildBigQueryExportSQL(
 	for _, field := range schema {
 		quotedName := quotedIdentifier(field.Name)
 		columnSelect := quotedName
-		switch field.Type {
-		case bigquery.JSONFieldType:
-			// Cast JSON to STRING since Parquet doesn't support JSON type
+		switch {
+		case field.Type == bigquery.JSONFieldType:
+			// Parquet has no JSON type. A repeated JSON column becomes one JSON array string, as in CDC.
 			columnSelect = fmt.Sprintf("TO_JSON_STRING(%s) AS %s", quotedName, quotedName)
-		case bigquery.GeographyFieldType:
-			// Cast Geography to STRING since Parquet + ClickHouse doesn't support Geography type nicely
-			columnSelect = fmt.Sprintf("ST_AsText(%s) AS %s", quotedName, quotedName)
-		case bigquery.DateTimeFieldType:
-			// Cast DATETIME to TIMESTAMP for Parquet export since BigQuery DATETIME
-			// is timezone-unaware and its Parquet representation may not be compatible
-			// with ClickHouse. Casting to TIMESTAMP (UTC) preserves the value.
-			columnSelect = fmt.Sprintf("CAST(%s AS TIMESTAMP) AS %s", quotedName, quotedName)
-		case bigquery.RecordFieldType:
-			// Encode STRUCT as JSON here, matching CDC; otherwise ClickHouse reads the
-			// Parquet group as a Tuple and casts it to unnamed tuple text like ('a',1).
-			// TO_JSON_STRING keeps schema field order but returns 'null' for NULL, hence the IF.
-			if field.Repeated {
-				columnSelect = fmt.Sprintf(
-					"ARRAY(SELECT TO_JSON_STRING(e) FROM UNNEST(%s) AS e WITH OFFSET AS o ORDER BY o) AS %s",
-					quotedName, quotedName)
-			} else {
-				columnSelect = fmt.Sprintf("IF(%s IS NULL, NULL, TO_JSON_STRING(%s)) AS %s", quotedName, quotedName, quotedName)
+		case field.Repeated:
+			if elementSelect := bigQueryExportValueSQL(field, "e"); elementSelect != "e" {
+				columnSelect = fmt.Sprintf("ARRAY(SELECT %s FROM UNNEST(%s) AS e WITH OFFSET AS o ORDER BY o) AS %s",
+					elementSelect, quotedName, quotedName)
+			}
+		default:
+			if valueSelect := bigQueryExportValueSQL(field, quotedName); valueSelect != quotedName {
+				columnSelect = valueSelect + " AS " + quotedName
 			}
 		}
 		columnSelects = append(columnSelects, columnSelect)
@@ -553,6 +543,57 @@ func buildBigQueryExportSQL(
 		strings.Join(columnSelects, ", "),
 		from,
 	)
+}
+
+// bigQueryExportValueSQL returns the SQL that exports one non-JSON value of field so it
+// lands in ClickHouse as qvalueFromBigQueryValue converts it on the CDC path, or value
+// itself when Parquet already carries it that way. For a repeated field it is applied
+// to each element.
+func bigQueryExportValueSQL(field *bigquery.FieldSchema, value string) string {
+	switch field.Type {
+	case bigquery.GeographyFieldType:
+		return fmt.Sprintf("ST_AsText(%s)", value)
+	case bigquery.DateTimeFieldType:
+		// DATETIME's Parquet representation may not be compatible with ClickHouse;
+		// as TIMESTAMP (UTC) the wall-clock reading is preserved.
+		return fmt.Sprintf("CAST(%s AS TIMESTAMP)", value)
+	case bigquery.IntervalFieldType:
+		// Parquet export rejects INTERVAL. CAST pads the fraction to 3 or 6 digits;
+		// IntervalValue.String trims it.
+		return fmt.Sprintf(`REGEXP_REPLACE(CAST(%s AS STRING), r'(\.[0-9]*[1-9])0+$', r'\1')`, value)
+	case bigquery.BytesFieldType:
+		if field.Repeated {
+			return fmt.Sprintf("TO_BASE64(%s)", value)
+		}
+	case bigquery.RecordFieldType:
+		// Otherwise ClickHouse reads the Parquet group as a Tuple and casts it to unnamed
+		// tuple text like ('a',1). TO_JSON_STRING returns 'null' for NULL, hence the IF;
+		// array elements are never NULL.
+		if field.Repeated {
+			return fmt.Sprintf("TO_JSON_STRING(%s)", value)
+		}
+		return fmt.Sprintf("IF(%s IS NULL, NULL, TO_JSON_STRING(%s))", value, value)
+	case bigquery.RangeFieldType:
+		// Rebuilds bigQueryRangeString's text: CAST(... AS STRING) formats DATETIME and
+		// TIMESTAMP bounds differently.
+		boundFormat := "CAST(%[1]s AS STRING)"
+		if field.RangeElementType != nil {
+			switch field.RangeElementType.Type {
+			case bigquery.DateTimeFieldType:
+				// bigquery.CivilDateTimeString: six fractional digits, omitted when zero.
+				boundFormat = "FORMAT_DATETIME(IF(EXTRACT(MICROSECOND FROM %[1]s) = 0, '%%F %%T', '%%F %%H:%%M:%%E6S'), %[1]s)"
+			case bigquery.TimestampFieldType:
+				// %E*S drops trailing fractional zeros, like Go's .999999.
+				boundFormat = "CONCAT(FORMAT_TIMESTAMP('%%F %%H:%%M:%%E*S', %[1]s, 'UTC'), ' UTC')"
+			}
+		}
+		bound := func(fn string) string {
+			return fmt.Sprintf("IFNULL("+boundFormat+", 'UNBOUNDED')", fn+"("+value+")")
+		}
+		return fmt.Sprintf("IF(%s IS NULL, NULL, CONCAT('[', %s, ', ', %s, ')'))",
+			value, bound("RANGE_START"), bound("RANGE_END"))
+	}
+	return value
 }
 
 func (c *BigQueryConnector) FinishExport(v any) error {
