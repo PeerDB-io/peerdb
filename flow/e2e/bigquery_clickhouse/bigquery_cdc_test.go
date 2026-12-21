@@ -1207,6 +1207,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 	columns := []string{
 		"interval_col", "range_date", "range_datetime", "range_ts",
 		"array_bytes", "array_datetime", "array_geography", "array_interval", "array_range",
+		"json_col", "record_col", "array_json", "array_record",
 	}
 	require.NoError(t, source.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s (
 		id INT64 NOT NULL,
@@ -1219,6 +1220,10 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 		array_geography ARRAY<GEOGRAPHY>,
 		array_interval ARRAY<INTERVAL>,
 		array_range ARRAY<RANGE<TIMESTAMP>>,
+		json_col JSON,
+		record_col STRUCT<a STRING, n INT64>,
+		array_json ARRAY<JSON>,
+		array_record ARRAY<STRUCT<a STRING>>,
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(tableFQN))), "should create BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
@@ -1240,8 +1245,12 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 			[DATETIME '2024-01-02 03:04:05.123456', DATETIME '2024-01-03 00:00:00'],
 			[ST_GEOGPOINT(1, 2), ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')],
 			[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND],
-			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)']
-		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
+			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)'],
+			JSON '{"b":1,"a":"x"}',
+			STRUCT('x', 1),
+			[JSON '{"x":1}', JSON '[true]'],
+			[STRUCT('y'), STRUCT('z')]
+		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [], NULL, NULL, [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
 			"should insert rows %d and %d", valuesID, nullsID)
 	}
 
@@ -1284,6 +1293,13 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 	// equal rows prove nothing if both paths dropped the values
 	for i, col := range columns {
 		require.NotEmpty(t, rows.Records[1][i+1].Value(), "CDC %s", col)
+	}
+	// Both paths share one projection, so comparing them can't catch a projection that
+	// turns NULL into TO_JSON_STRING's 'null'.
+	for _, record := range rows.Records[2:] {
+		for _, col := range []string{"json_col", "record_col"} {
+			require.Empty(t, record[slices.Index(columns, col)+1].Value(), "row %v %s", record[0].Value(), col)
+		}
 	}
 
 	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
