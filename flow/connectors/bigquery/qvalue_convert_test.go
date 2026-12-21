@@ -1,7 +1,6 @@
 package connbigquery
 
 import (
-	"math"
 	"math/big"
 	"testing"
 	"time"
@@ -357,17 +356,10 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 			Type: bqType, Repeated: repeated, Precision: int64(precision), Scale: int64(scale),
 		})
 	}
-	convert := func(field types.QField, value bigquery.Value) (types.QValue, error) {
-		return qvalueFromBigQueryValue(field, value, &bigquery.FieldSchema{
-			Name:     field.Name,
-			Type:     bigquery.FieldType(field.OriginalType),
-			Repeated: field.Type.IsArray(),
-		})
-	}
 
 	t.Run("null returns a kind-tagged QValueNull", func(t *testing.T) {
 		f := qfield(bigquery.IntegerFieldType, false, 0, 0)
-		v, err := convert(f, nil)
+		v, err := qvalueFromBigQueryValue(f, nil)
 		require.NoError(t, err)
 		assert.Equal(t, types.QValueNull(types.QValueKindInt64), v)
 	})
@@ -394,9 +386,9 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 			},
 			{"timestamp", qfield(bigquery.TimestampFieldType, false, 0, 0), ts, types.QValueTimestampTZ{Val: ts}},
 			{
-				"datetime carried as UTC timestamp",
+				"datetime selected as UTC timestamp",
 				qfield(bigquery.DateTimeFieldType, false, 0, 0),
-				civil.DateTimeOf(ts),
+				ts,
 				types.QValueTimestamp{Val: ts},
 			},
 			{
@@ -414,7 +406,7 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				v, err := convert(tt.field, tt.value)
+				v, err := qvalueFromBigQueryValue(tt.field, tt.value)
 				require.NoError(t, err)
 				assert.Equal(t, tt.expected, v)
 			})
@@ -423,7 +415,7 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 
 	t.Run("numeric converts *big.Rat honoring field scale", func(t *testing.T) {
 		f := qfield(bigquery.NumericFieldType, false, 10, 2)
-		v, err := convert(f, big.NewRat(1, 4)) // 0.25
+		v, err := qvalueFromBigQueryValue(f, big.NewRat(1, 4)) // 0.25
 		require.NoError(t, err)
 		numeric, ok := v.(types.QValueNumeric)
 		require.True(t, ok)
@@ -448,7 +440,7 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 				rat, ok := new(big.Rat).SetString(tt.value)
 				require.True(t, ok)
 				f := qfield(tt.fieldType, false, 0, 0)
-				v, err := convert(f, rat)
+				v, err := qvalueFromBigQueryValue(f, rat)
 				require.NoError(t, err)
 				numeric := v.(types.QValueNumeric)
 				assert.Equal(t, tt.value, numeric.Val.String())
@@ -458,177 +450,45 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 		}
 	})
 
-	t.Run("interval and range", func(t *testing.T) {
-		interval := &bigquery.IntervalValue{Years: 1, Months: 2, Days: 3, Hours: 4, Minutes: 5, Seconds: 6}
-		v, err := convert(qfield(bigquery.IntervalFieldType, false, 0, 0), interval)
+	t.Run("values selected as strings", func(t *testing.T) {
+		v, err := qvalueFromBigQueryValue(qfield(bigquery.IntervalFieldType, false, 0, 0), "1-2 3 4:5:6.500")
 		require.NoError(t, err)
-		assert.Equal(t, types.QValueInterval{Val: "1-2 3 4:5:6"}, v)
+		assert.Equal(t, types.QValueInterval{Val: "1-2 3 4:5:6.500"}, v)
 
-		rangeValue := &bigquery.RangeValue{
-			Start: civil.Date{Year: 2024, Month: 1, Day: 1},
-			End:   civil.Date{Year: 2024, Month: 2, Day: 1},
-		}
-		v, err = convert(qfield(bigquery.RangeFieldType, false, 0, 0), rangeValue)
+		v, err = qvalueFromBigQueryValue(qfield(bigquery.RangeFieldType, false, 0, 0), "[2024-01-01, 2024-02-01)")
 		require.NoError(t, err)
 		assert.Equal(t, types.QValueString{Val: "[2024-01-01, 2024-02-01)"}, v)
-	})
 
-	t.Run("record is encoded as schema-aware JSON", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "record_col", Type: bigquery.RecordFieldType,
-			Schema: bigquery.Schema{
-				{Name: "name", Type: bigquery.StringFieldType},
-				{Name: "created", Type: bigquery.DateFieldType},
-				{Name: "metadata", Type: bigquery.JSONFieldType},
-			},
-		}
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-			"alice", civil.Date{Year: 2024, Month: 1, Day: 2}, `{"active":true}`,
-		}, field)
+		v, err = qvalueFromBigQueryValue(qfield(bigquery.RecordFieldType, false, 0, 0), `{"b":1,"a":"x"}`)
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"name":"alice","created":"2024-01-02","metadata":{"active":true}}`, v.Value().(string))
-	})
-
-	t.Run("record JSON keeps schema field order", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "record_col", Type: bigquery.RecordFieldType,
-			Schema: bigquery.Schema{
-				{Name: "b", Type: bigquery.IntegerFieldType},
-				{Name: "a", Type: bigquery.RecordFieldType, Schema: bigquery.Schema{
-					{Name: "z", Type: bigquery.StringFieldType},
-					{Name: "y", Type: bigquery.StringFieldType},
-				}},
-			},
-		}
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-			int64(1), []bigquery.Value{"z", "y"},
-		}, field)
-		require.NoError(t, err)
-		assert.Equal(t, `{"b":1,"a":{"z":"z","y":"y"}}`, v.Value().(string)) //nolint:testifylint // exact match: JSONEq ignores key order
-	})
-
-	t.Run("record JSON encodes non-finite floats like TO_JSON_STRING", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "record_col", Type: bigquery.RecordFieldType,
-			Schema: bigquery.Schema{
-				{Name: "nan", Type: bigquery.FloatFieldType},
-				{Name: "pos_inf", Type: bigquery.FloatFieldType},
-				{Name: "neg_inf", Type: bigquery.FloatFieldType},
-				{Name: "finite", Type: bigquery.FloatFieldType},
-				{Name: "values", Type: bigquery.FloatFieldType, Repeated: true},
-			},
-		}
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-			math.NaN(), math.Inf(1), math.Inf(-1), 1.5, []bigquery.Value{math.NaN(), 2.25},
-		}, field)
-		require.NoError(t, err)
-		require.Equal(t, //nolint:testifylint // exact match: JSONEq ignores key order
-			`{"nan":"NaN","pos_inf":"Infinity","neg_inf":"-Infinity","finite":1.5,"values":["NaN",2.25]}`,
-			v.Value().(string))
-	})
-
-	t.Run("array record encodes NaN in nested float", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "event_params", Type: bigquery.RecordFieldType, Repeated: true,
-			Schema: bigquery.Schema{
-				{Name: "key", Type: bigquery.StringFieldType},
-				{Name: "value", Type: bigquery.RecordFieldType, Schema: bigquery.Schema{
-					{Name: "double_value", Type: bigquery.FloatFieldType},
-				}},
-			},
-		}
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-			[]bigquery.Value{"k", []bigquery.Value{math.NaN()}},
-		}, field)
-		require.NoError(t, err)
-		require.Equal(t, types.QValueArrayString{Val: []string{`{"key":"k","value":{"double_value":"NaN"}}`}}, v)
-	})
-
-	t.Run("record JSON names unnamed fields instead of dropping them", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "record_col", Type: bigquery.RecordFieldType,
-			Schema: bigquery.Schema{
-				{Type: bigquery.IntegerFieldType},
-				{Type: bigquery.StringFieldType},
-			},
-		}
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{int64(1), "a"}, field)
-		require.NoError(t, err)
-		assert.Equal(t, `{"_field_1":1,"_field_2":"a"}`, v.Value().(string)) //nolint:testifylint // exact match: JSONEq ignores key order
-	})
-
-	t.Run("record JSON recursively preserves BigQuery logical types", func(t *testing.T) {
-		field := &bigquery.FieldSchema{
-			Name: "record_col", Type: bigquery.RecordFieldType,
-			Schema: bigquery.Schema{
-				{Name: "payload", Type: bigquery.BytesFieldType},
-				{Name: "at", Type: bigquery.DateTimeFieldType},
-				{Name: "amount", Type: bigquery.BigNumericFieldType},
-				{Name: "duration", Type: bigquery.IntervalFieldType},
-				{Name: "window", Type: bigquery.RangeFieldType},
-				{Name: "tags", Type: bigquery.StringFieldType, Repeated: true},
-				{Name: "nested", Type: bigquery.RecordFieldType, Schema: bigquery.Schema{
-					{Name: "enabled", Type: bigquery.BooleanFieldType},
-				}},
-			},
-		}
-		amount, ok := new(big.Rat).SetString("0.12345678901234567890123456789012345678")
-		require.True(t, ok)
-		f := BigQueryFieldToQField(field)
-		v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-			[]byte("hi"),
-			civil.DateTime{
-				Date: civil.Date{Year: 2024, Month: 1, Day: 2},
-				Time: civil.Time{Hour: 3, Minute: 4, Second: 5},
-			},
-			amount,
-			&bigquery.IntervalValue{Days: 2},
-			&bigquery.RangeValue{Start: civil.Date{Year: 2024, Month: 1, Day: 1}},
-			[]bigquery.Value{"a", "b"},
-			[]bigquery.Value{true},
-		}, field)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{
-			"payload":"aGk=",
-			"at":"2024-01-02 03:04:05",
-			"amount":0.12345678901234567890123456789012345678,
-			"duration":"0-0 2 0:0:0",
-			"window":"[2024-01-01, UNBOUNDED)",
-			"tags":["a","b"],
-			"nested":{"enabled":true}
-		}`, v.Value().(string))
+		assert.Equal(t, types.QValueJSON{Val: `{"b":1,"a":"x"}`}, v)
 	})
 
 	t.Run("repeated columns", func(t *testing.T) {
 		t.Run("array string", func(t *testing.T) {
 			f := qfield(bigquery.StringFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{"a", "b"})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{"a", "b"})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayString{Val: []string{"a", "b"}}, v)
 		})
 
 		t.Run("array int64", func(t *testing.T) {
 			f := qfield(bigquery.IntegerFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{int64(1), int64(2)})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{int64(1), int64(2)})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayInt64{Val: []int64{1, 2}}, v)
 		})
 
 		t.Run("array float64", func(t *testing.T) {
 			f := qfield(bigquery.FloatFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{1.5, 2.5})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{1.5, 2.5})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayFloat64{Val: []float64{1.5, 2.5}}, v)
 		})
 
 		t.Run("array boolean", func(t *testing.T) {
 			f := qfield(bigquery.BooleanFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{true, false})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{true, false})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayBoolean{Val: []bool{true, false}}, v)
 		})
@@ -636,40 +496,30 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 		t.Run("array timestamp", func(t *testing.T) {
 			ts := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 			f := qfield(bigquery.TimestampFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{ts})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{ts})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayTimestampTZ{Val: []time.Time{ts}}, v)
 		})
 
-		t.Run("array datetime", func(t *testing.T) {
-			dt := civil.DateTime{
-				Date: civil.Date{Year: 2024, Month: 1, Day: 2},
-				Time: civil.Time{Hour: 3, Minute: 4, Second: 5},
-			}
+		t.Run("array datetime selected as UTC timestamps", func(t *testing.T) {
+			ts := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 			f := qfield(bigquery.DateTimeFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{dt})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{ts})
 			require.NoError(t, err)
-			assert.Equal(t, types.QValueArrayTimestamp{Val: []time.Time{dt.In(time.UTC)}}, v)
+			assert.Equal(t, types.QValueArrayTimestamp{Val: []time.Time{ts}}, v)
 		})
 
 		t.Run("array date", func(t *testing.T) {
 			date := civil.Date{Year: 2024, Month: 1, Day: 2}
 			f := qfield(bigquery.DateFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{date})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{date})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayDate{Val: []time.Time{date.In(time.UTC)}}, v)
 		})
 
-		t.Run("array bytes are base64 strings", func(t *testing.T) {
-			f := qfield(bigquery.BytesFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{[]byte("hi"), []byte{0xff}})
-			require.NoError(t, err)
-			assert.Equal(t, types.QValueArrayString{Val: []string{"aGk=", "/w=="}}, v)
-		})
-
 		t.Run("array time", func(t *testing.T) {
 			f := qfield(bigquery.TimeFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
 				civil.Time{Hour: 1, Minute: 2, Second: 3, Nanosecond: 4000},
 			})
 			require.NoError(t, err)
@@ -678,55 +528,29 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 			}, v)
 		})
 
-		t.Run("array geography uses WKT strings", func(t *testing.T) {
-			f := qfield(bigquery.GeographyFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{"POINT(1 2)"})
-			require.NoError(t, err)
-			assert.Equal(t, types.QValueArrayString{Val: []string{"POINT(1 2)"}}, v)
-		})
+		t.Run("arrays selected as strings", func(t *testing.T) {
+			for _, fieldType := range []bigquery.FieldType{
+				bigquery.BytesFieldType, bigquery.GeographyFieldType, bigquery.RangeFieldType, bigquery.RecordFieldType,
+			} {
+				v, err := qvalueFromBigQueryValue(qfield(fieldType, true, 0, 0), []bigquery.Value{"a", "b"})
+				require.NoError(t, err, fieldType)
+				assert.Equal(t, types.QValueArrayString{Val: []string{"a", "b"}}, v, fieldType)
+			}
 
-		t.Run("array JSON preserves JSON numbers", func(t *testing.T) {
-			f := qfield(bigquery.JSONFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{`{"n":18446744073709551615}`, `[1,true]`})
-			require.NoError(t, err)
-			jsonValue := v.(types.QValueArrayJSON)
-			assert.JSONEq(t, `[{"n":18446744073709551615},[1,true]]`, jsonValue.Val)
-		})
-
-		t.Run("array interval", func(t *testing.T) {
-			f := qfield(bigquery.IntervalFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{
-				&bigquery.IntervalValue{Days: 2},
-			})
+			v, err := qvalueFromBigQueryValue(qfield(bigquery.IntervalFieldType, true, 0, 0), []bigquery.Value{"0-0 2 0:0:0"})
 			require.NoError(t, err)
 			assert.Equal(t, types.QValueArrayInterval{Val: []string{"0-0 2 0:0:0"}}, v)
 		})
 
-		t.Run("array range", func(t *testing.T) {
-			f := qfield(bigquery.RangeFieldType, true, 0, 0)
-			v, err := convert(f, []bigquery.Value{
-				&bigquery.RangeValue{Start: civil.Date{Year: 2024, Month: 1, Day: 1}},
-			})
+		t.Run("array JSON is selected as one JSON array string", func(t *testing.T) {
+			v, err := qvalueFromBigQueryValue(qfield(bigquery.JSONFieldType, true, 0, 0), `[{"n":18446744073709551615},[1,true]]`)
 			require.NoError(t, err)
-			assert.Equal(t, types.QValueArrayString{Val: []string{"[2024-01-01, UNBOUNDED)"}}, v)
-		})
-
-		t.Run("array record uses schema-aware JSON strings", func(t *testing.T) {
-			field := &bigquery.FieldSchema{
-				Name: "records", Type: bigquery.RecordFieldType, Repeated: true,
-				Schema: bigquery.Schema{{Name: "name", Type: bigquery.StringFieldType}},
-			}
-			f := BigQueryFieldToQField(field)
-			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{
-				[]bigquery.Value{"alice"}, []bigquery.Value{"bob"},
-			}, field)
-			require.NoError(t, err)
-			assert.Equal(t, types.QValueArrayString{Val: []string{`{"name":"alice"}`, `{"name":"bob"}`}}, v)
+			assert.Equal(t, types.QValueArrayJSON{Val: `[{"n":18446744073709551615},[1,true]]`}, v)
 		})
 
 		t.Run("array numeric", func(t *testing.T) {
 			f := qfield(bigquery.NumericFieldType, true, 10, 2)
-			v, err := convert(f, []bigquery.Value{big.NewRat(1, 2)})
+			v, err := qvalueFromBigQueryValue(f, []bigquery.Value{big.NewRat(1, 2)})
 			require.NoError(t, err)
 			arr, ok := v.(types.QValueArrayNumeric)
 			require.True(t, ok)
@@ -736,13 +560,13 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 
 		t.Run("element type mismatch errors", func(t *testing.T) {
 			f := qfield(bigquery.IntegerFieldType, true, 0, 0)
-			_, err := convert(f, []bigquery.Value{"not-an-int"})
+			_, err := qvalueFromBigQueryValue(f, []bigquery.Value{"not-an-int"})
 			require.Error(t, err)
 		})
 
 		t.Run("non-slice value for repeated column errors", func(t *testing.T) {
 			f := qfield(bigquery.IntegerFieldType, true, 0, 0)
-			_, err := convert(f, int64(1))
+			_, err := qvalueFromBigQueryValue(f, int64(1))
 			require.Error(t, err)
 		})
 	})
@@ -750,7 +574,7 @@ func TestQValueFromBigQueryValue(t *testing.T) {
 	t.Run("unsupported Go value type errors instead of silently misconverting", func(t *testing.T) {
 		f := qfield(bigquery.IntegerFieldType, false, 0, 0)
 		// e.g. a RECORD column's nested []bigquery.Value landing on a non-array qfield.
-		_, err := convert(f, []bigquery.Value{int64(1)})
+		_, err := qvalueFromBigQueryValue(f, []bigquery.Value{int64(1)})
 		require.Error(t, err)
 	})
 }

@@ -72,7 +72,7 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 			snapshotTime:          time.Date(2026, 8, 14, 12, 0, 0, 0, time.UTC),
 			expected: "EXPORT DATA OPTIONS(uri='gs://bucket/tbl/*.parquet', format='PARQUET', " +
 				"compression='GZIP', overwrite=true) AS " +
-				"SELECT `plain`, TO_JSON_STRING(`payload`) AS `payload`, ST_AsText(`geo`) AS `geo`, " +
+				"SELECT `plain`, IF(`payload` IS NULL, NULL, TO_JSON_STRING(`payload`)) AS `payload`, ST_AsText(`geo`) AS `geo`, " +
 				"CAST(`ts` AS TIMESTAMP) AS `ts` FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{
@@ -96,7 +96,7 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{
-			name:    "array elements, INTERVAL and RANGE are converted like CDC",
+			name:    "array elements, INTERVAL and RANGE are converted per value",
 			dsTable: datasetTable{dataset: "ds", table: "tbl"},
 			schema: bigquery.Schema{
 				{Name: "dts", Type: bigquery.DateTimeFieldType, Repeated: true},
@@ -122,17 +122,8 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 				"`raw`, " +
 				"ARRAY(SELECT TO_BASE64(e) FROM UNNEST(`raws`) AS e WITH OFFSET AS o ORDER BY o) AS `raws`, " +
 				"`ints`, " +
-				`REGEXP_REPLACE(CAST(` + "`iv`" + ` AS STRING), r'(\.[0-9]*[1-9])0+$', r'\1') AS ` + "`iv`, " +
-				"IF(`rd` IS NULL, NULL, CONCAT('[', IFNULL(CAST(RANGE_START(`rd`) AS STRING), 'UNBOUNDED'), ', ', " +
-				"IFNULL(CAST(RANGE_END(`rd`) AS STRING), 'UNBOUNDED'), ')')) AS `rd`, " +
-				"IF(`rdt` IS NULL, NULL, CONCAT('[', IFNULL(FORMAT_DATETIME(IF(EXTRACT(MICROSECOND FROM RANGE_START(`rdt`)) = 0, " +
-				"'%F %T', '%F %H:%M:%E6S'), RANGE_START(`rdt`)), 'UNBOUNDED'), ', ', " +
-				"IFNULL(FORMAT_DATETIME(IF(EXTRACT(MICROSECOND FROM RANGE_END(`rdt`)) = 0, " +
-				"'%F %T', '%F %H:%M:%E6S'), RANGE_END(`rdt`)), 'UNBOUNDED'), ')')) AS `rdt`, " +
-				"ARRAY(SELECT IF(e IS NULL, NULL, CONCAT('[', " +
-				"IFNULL(CONCAT(FORMAT_TIMESTAMP('%F %H:%M:%E*S', RANGE_START(e), 'UTC'), ' UTC'), 'UNBOUNDED'), ', ', " +
-				"IFNULL(CONCAT(FORMAT_TIMESTAMP('%F %H:%M:%E*S', RANGE_END(e), 'UTC'), ' UTC'), 'UNBOUNDED'), ')')) " +
-				"FROM UNNEST(`rts`) AS e WITH OFFSET AS o ORDER BY o) AS `rts` " +
+				"CAST(`iv` AS STRING) AS `iv`, CAST(`rd` AS STRING) AS `rd`, CAST(`rdt` AS STRING) AS `rdt`, " +
+				"ARRAY(SELECT CAST(e AS STRING) FROM UNNEST(`rts`) AS e WITH OFFSET AS o ORDER BY o) AS `rts` " +
 				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{

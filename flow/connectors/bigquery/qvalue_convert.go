@@ -1,12 +1,8 @@
 package connbigquery
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"math"
 	"math/big"
-	"strings"
 	"time"
 
 	"cloud.google.com/go/bigquery"
@@ -231,94 +227,144 @@ func BigQueryFieldToQField(bqField *bigquery.FieldSchema) types.QField {
 	}
 }
 
-func qvalueFromBigQueryValue(
-	qfield types.QField, value bigquery.Value, field *bigquery.FieldSchema,
-) (types.QValue, error) {
+// bigQueryColumnSelectSQL returns the SELECT list entry for a source column. Both the
+// snapshot export and the CDC pull queries select columns through it, so BigQuery
+// does every conversion the destination needs and both paths land identical values:
+// Parquet export and the Go client then only see types they read natively.
+func bigQueryColumnSelectSQL(field *bigquery.FieldSchema) string {
+	name := quotedIdentifier(field.Name)
+	if field.Repeated {
+		if field.Type == bigquery.JSONFieldType {
+			// QValueKindArrayJSON is a single JSON array string.
+			return fmt.Sprintf("TO_JSON_STRING(%s) AS %s", name, name)
+		}
+		element := bigQueryValueSelectSQL(field, "e")
+		if element == "e" {
+			return name
+		}
+		return fmt.Sprintf("ARRAY(SELECT %s FROM UNNEST(%s) AS e WITH OFFSET AS o ORDER BY o) AS %s", element, name, name)
+	}
+	if value := bigQueryValueSelectSQL(field, name); value != name {
+		// TO_JSON_STRING returns 'null' for NULL, and arrays never hold NULL, so only scalars need the IF.
+		if field.Type == bigquery.JSONFieldType || field.Type == bigquery.RecordFieldType {
+			value = fmt.Sprintf("IF(%s IS NULL, NULL, %s)", name, value)
+		}
+		return value + " AS " + name
+	}
+	return name
+}
+
+// bigQueryValueSelectSQL converts one value of field, or one element when field is repeated.
+func bigQueryValueSelectSQL(field *bigquery.FieldSchema, value string) string {
+	switch field.Type {
+	case bigquery.JSONFieldType, bigquery.RecordFieldType:
+		// Parquet has no JSON type, and reads a STRUCT as a ClickHouse Tuple.
+		return fmt.Sprintf("TO_JSON_STRING(%s)", value)
+	case bigquery.GeographyFieldType:
+		return fmt.Sprintf("ST_AsText(%s)", value)
+	case bigquery.DateTimeFieldType:
+		// The wall-clock reading as a UTC TIMESTAMP, which Parquet carries to ClickHouse intact.
+		return fmt.Sprintf("CAST(%s AS TIMESTAMP)", value)
+	case bigquery.IntervalFieldType, bigquery.RangeFieldType:
+		// Parquet export rejects INTERVAL, and the Go client misreads some INTERVAL and nested RANGE values.
+		return fmt.Sprintf("CAST(%s AS STRING)", value)
+	case bigquery.BytesFieldType:
+		if field.Repeated {
+			// QValueKindArrayString holds text.
+			return fmt.Sprintf("TO_BASE64(%s)", value)
+		}
+	}
+	return value
+}
+
+// qvalueFromBigQueryValue converts a value selected by bigQueryColumnSelectSQL into
+// qfield's kind, which BigQueryFieldToQField derived from the source column.
+func qvalueFromBigQueryValue(qfield types.QField, value bigquery.Value) (types.QValue, error) {
 	if value == nil {
 		return types.QValueNull(qfield.Type), nil
 	}
 
-	if field.Repeated {
-		values, ok := value.([]bigquery.Value)
-		if !ok {
-			return nil, fmt.Errorf("expected []bigquery.Value for repeated column %s, got %T", qfield.Name, value)
-		}
-		return qvalueArrayFromBigQueryValues(field, qfield, values)
-	}
-
-	switch field.Type {
-	case bigquery.BooleanFieldType:
+	switch qfield.Type {
+	case types.QValueKindBoolean:
 		v, ok := value.(bool)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueBoolean{Val: v}, nil
-	case bigquery.IntegerFieldType:
+	case types.QValueKindInt64:
 		v, ok := value.(int64)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueInt64{Val: v}, nil
-	case bigquery.FloatFieldType:
+	case types.QValueKindFloat64:
 		v, ok := value.(float64)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueFloat64{Val: v}, nil
-	case bigquery.BytesFieldType:
+	case types.QValueKindBytes:
 		v, ok := value.([]byte)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueBytes{Val: v}, nil
-	case bigquery.StringFieldType:
+	case types.QValueKindString:
 		v, ok := value.(string)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueString{Val: v}, nil
-	case bigquery.JSONFieldType:
+	case types.QValueKindJSON:
 		v, ok := value.(string)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueJSON{Val: v}, nil
-	case bigquery.GeographyFieldType:
+	case types.QValueKindArrayJSON:
+		v, ok := value.(string)
+		if !ok {
+			return nil, unexpectedBigQueryValueType(qfield, value)
+		}
+		return types.QValueArrayJSON{Val: v}, nil
+	case types.QValueKindGeography:
 		v, ok := value.(string)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueGeography{Val: v}, nil
-	case bigquery.TimestampFieldType:
+	case types.QValueKindInterval:
+		v, ok := value.(string)
+		if !ok {
+			return nil, unexpectedBigQueryValueType(qfield, value)
+		}
+		return types.QValueInterval{Val: v}, nil
+	case types.QValueKindTimestampTZ:
 		v, ok := value.(time.Time)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
-		// BigQuery TIMESTAMP is an absolute instant, so it carries a zone --
-		// QValueKindTimestampTZ, unlike DATETIME below.
 		return types.QValueTimestampTZ{Val: v}, nil
-	case bigquery.DateFieldType:
+	case types.QValueKindTimestamp:
+		// DATETIME, selected as a UTC TIMESTAMP.
+		v, ok := value.(time.Time)
+		if !ok {
+			return nil, unexpectedBigQueryValueType(qfield, value)
+		}
+		return types.QValueTimestamp{Val: v.UTC()}, nil
+	case types.QValueKindDate:
 		v, ok := value.(civil.Date)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueDate{Val: v.In(time.UTC)}, nil
-	case bigquery.DateTimeFieldType:
-		v, ok := value.(civil.DateTime)
-		if !ok {
-			return nil, unexpectedBigQueryValueType(qfield, value)
-		}
-		// BigQuery DATETIME is timezone-unaware, so BigQueryTypeToQValueKind maps it
-		// to the zoneless QValueKindTimestamp. The wall-clock reading is carried as a
-		// UTC time.Time, matching the snapshot-export path's CAST(... AS TIMESTAMP).
-		return types.QValueTimestamp{Val: v.In(time.UTC)}, nil
-	case bigquery.TimeFieldType:
+	case types.QValueKindTime:
 		v, ok := value.(civil.Time)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
 		}
 		return types.QValueTime{Val: civilTimeToDuration(v)}, nil
-	case bigquery.NumericFieldType, bigquery.BigNumericFieldType:
+	case types.QValueKindNumeric:
 		v, ok := value.(*big.Rat)
 		if !ok {
 			return nil, unexpectedBigQueryValueType(qfield, value)
@@ -332,40 +378,19 @@ func qvalueFromBigQueryValue(
 			Precision: qfield.Precision,
 			Scale:     qfield.Scale,
 		}, nil
-	case bigquery.IntervalFieldType:
-		v, ok := value.(*bigquery.IntervalValue)
-		if !ok {
-			return nil, unexpectedBigQueryValueType(qfield, value)
-		}
-		return types.QValueInterval{Val: v.String()}, nil
-	case bigquery.RangeFieldType:
-		v, ok := value.(*bigquery.RangeValue)
-		if !ok {
-			return nil, unexpectedBigQueryValueType(qfield, value)
-		}
-		return types.QValueString{Val: bigQueryRangeString(v)}, nil
-	case bigquery.RecordFieldType:
-		v, ok := value.([]bigquery.Value)
-		if !ok {
-			return nil, unexpectedBigQueryValueType(qfield, value)
-		}
-		jsonValue, err := bigQueryRecordJSONString(field.Schema, v)
-		if err != nil {
-			return nil, fmt.Errorf("failed to encode record column %s: %w", qfield.Name, err)
-		}
-		return types.QValueJSON{Val: jsonValue}, nil
-	default:
-		return nil, fmt.Errorf("unsupported BigQuery field type %s for column %s", field.Type, qfield.Name)
 	}
-}
 
-func qvalueArrayFromBigQueryValues(
-	field *bigquery.FieldSchema, qfield types.QField, values []bigquery.Value,
-) (types.QValue, error) {
+	values, ok := value.([]bigquery.Value)
+	if !ok {
+		return nil, unexpectedBigQueryValueType(qfield, value)
+	}
 	switch qfield.Type {
 	case types.QValueKindArrayString:
-		arr, err := bigQueryStringArray(field, qfield, values)
+		arr, err := castBigQueryArray[string](qfield, values)
 		return types.QValueArrayString{Val: arr}, err
+	case types.QValueKindArrayInterval:
+		arr, err := castBigQueryArray[string](qfield, values)
+		return types.QValueArrayInterval{Val: arr}, err
 	case types.QValueKindArrayInt64:
 		arr, err := castBigQueryArray[int64](qfield, values)
 		return types.QValueArrayInt64{Val: arr}, err
@@ -376,17 +401,12 @@ func qvalueArrayFromBigQueryValues(
 		arr, err := castBigQueryArray[bool](qfield, values)
 		return types.QValueArrayBoolean{Val: arr}, err
 	case types.QValueKindArrayTimestamp:
-		// Only ARRAY<DATETIME> reaches this kind -- ARRAY<TIMESTAMP> is zone-aware and
-		// maps to QValueKindArrayTimestampTZ below -- so the elements are civil.DateTime.
-		dateTimes, err := castBigQueryArray[civil.DateTime](qfield, values)
-		if err != nil {
-			return nil, err
+		// ARRAY<DATETIME>, selected as UTC TIMESTAMPs.
+		arr, err := castBigQueryArray[time.Time](qfield, values)
+		for i := range arr {
+			arr[i] = arr[i].UTC()
 		}
-		arr := make([]time.Time, len(dateTimes))
-		for i, dateTime := range dateTimes {
-			arr[i] = dateTime.In(time.UTC)
-		}
-		return types.QValueArrayTimestamp{Val: arr}, nil
+		return types.QValueArrayTimestamp{Val: arr}, err
 	case types.QValueKindArrayTimestampTZ:
 		arr, err := castBigQueryArray[time.Time](qfield, values)
 		return types.QValueArrayTimestampTZ{Val: arr}, err
@@ -424,245 +444,13 @@ func qvalueArrayFromBigQueryValues(
 			arr[i] = decimal.NewFromBigRat(r, int32(scale))
 		}
 		return types.QValueArrayNumeric{Val: arr, Precision: qfield.Precision, Scale: qfield.Scale}, nil
-	case types.QValueKindArrayInterval:
-		intervals, err := castBigQueryArray[*bigquery.IntervalValue](qfield, values)
-		if err != nil {
-			return nil, err
-		}
-		arr := make([]string, len(intervals))
-		for i, interval := range intervals {
-			arr[i] = interval.String()
-		}
-		return types.QValueArrayInterval{Val: arr}, nil
-	case types.QValueKindArrayJSON:
-		jsonValues, err := castBigQueryArray[string](qfield, values)
-		if err != nil {
-			return nil, err
-		}
-		rawValues := make([]json.RawMessage, len(jsonValues))
-		for i, jsonValue := range jsonValues {
-			rawValues[i] = json.RawMessage(jsonValue)
-		}
-		encoded, err := json.Marshal(rawValues)
-		if err != nil {
-			return nil, fmt.Errorf("failed to encode JSON array column %s: %w", qfield.Name, err)
-		}
-		return types.QValueArrayJSON{Val: string(encoded)}, nil
 	default:
-		return nil, fmt.Errorf("unsupported repeated BigQuery column type for %s: %s", qfield.Name, qfield.Type)
+		return nil, fmt.Errorf("unsupported BigQuery column kind %s for column %s", qfield.Type, qfield.Name)
 	}
 }
 
 func unexpectedBigQueryValueType(qfield types.QField, value bigquery.Value) error {
 	return fmt.Errorf("unexpected BigQuery value type %T for column %s", value, qfield.Name)
-}
-
-func bigQueryStringArray(
-	field *bigquery.FieldSchema, qfield types.QField, values []bigquery.Value,
-) ([]string, error) {
-	arr := make([]string, len(values))
-	for i, value := range values {
-		switch field.Type {
-		case bigquery.StringFieldType, bigquery.GeographyFieldType:
-			v, ok := value.(string)
-			if !ok {
-				return nil, fmt.Errorf("array column %s: element %d has unexpected type %T", qfield.Name, i, value)
-			}
-			arr[i] = v
-		case bigquery.BytesFieldType:
-			v, ok := value.([]byte)
-			if !ok {
-				return nil, fmt.Errorf("array column %s: element %d has unexpected type %T", qfield.Name, i, value)
-			}
-			arr[i] = base64.StdEncoding.EncodeToString(v)
-		case bigquery.RangeFieldType:
-			v, ok := value.(*bigquery.RangeValue)
-			if !ok {
-				return nil, fmt.Errorf("array column %s: element %d has unexpected type %T", qfield.Name, i, value)
-			}
-			arr[i] = bigQueryRangeString(v)
-		case bigquery.RecordFieldType:
-			v, ok := value.([]bigquery.Value)
-			if !ok {
-				return nil, fmt.Errorf("array column %s: element %d has unexpected type %T", qfield.Name, i, value)
-			}
-			encoded, err := bigQueryRecordJSONString(field.Schema, v)
-			if err != nil {
-				return nil, fmt.Errorf("array column %s: failed to encode record element %d: %w", qfield.Name, i, err)
-			}
-			arr[i] = encoded
-		default:
-			return nil, fmt.Errorf("unsupported repeated BigQuery string representation for %s: %s", qfield.Name, field.Type)
-		}
-	}
-	return arr, nil
-}
-
-func bigQueryRecordJSONString(schema bigquery.Schema, values []bigquery.Value) (string, error) {
-	if len(schema) != len(values) {
-		return "", fmt.Errorf("record schema has %d fields but value has %d elements", len(schema), len(values))
-	}
-	// Build the object by hand: a map would sort keys alphabetically and
-	// collapse unnamed fields into a single "" key.
-	var buf strings.Builder
-	buf.WriteByte('{')
-	for i, field := range schema {
-		name := field.Name
-		if name == "" {
-			// Same naming BigQuery uses for anonymous fields in TO_JSON_STRING.
-			name = fmt.Sprintf("_field_%d", i+1)
-		}
-		value, err := bigQueryValueForJSON(field, values[i])
-		if err != nil {
-			return "", fmt.Errorf("field %s: %w", name, err)
-		}
-		encodedName, err := json.Marshal(name)
-		if err != nil {
-			return "", err
-		}
-		encodedValue, err := json.Marshal(value)
-		if err != nil {
-			return "", fmt.Errorf("field %s: %w", name, err)
-		}
-		if i > 0 {
-			buf.WriteByte(',')
-		}
-		buf.Write(encodedName)
-		buf.WriteByte(':')
-		buf.Write(encodedValue)
-	}
-	buf.WriteByte('}')
-	return buf.String(), nil
-}
-
-func bigQueryValueForJSON(field *bigquery.FieldSchema, value bigquery.Value) (any, error) {
-	if value == nil {
-		return nil, nil
-	}
-	if field.Repeated {
-		values, ok := value.([]bigquery.Value)
-		if !ok {
-			return nil, fmt.Errorf("expected []bigquery.Value, got %T", value)
-		}
-		elementField := *field
-		elementField.Repeated = false
-		arr := make([]any, len(values))
-		for i, element := range values {
-			converted, err := bigQueryValueForJSON(&elementField, element)
-			if err != nil {
-				return nil, fmt.Errorf("element %d: %w", i, err)
-			}
-			arr[i] = converted
-		}
-		return arr, nil
-	}
-
-	switch field.Type {
-	case bigquery.RecordFieldType:
-		values, ok := value.([]bigquery.Value)
-		if !ok {
-			return nil, fmt.Errorf("expected []bigquery.Value, got %T", value)
-		}
-		encoded, err := bigQueryRecordJSONString(field.Schema, values)
-		if err != nil {
-			return nil, err
-		}
-		return json.RawMessage(encoded), nil
-	case bigquery.BytesFieldType:
-		v, ok := value.([]byte)
-		if !ok {
-			return nil, fmt.Errorf("expected []byte, got %T", value)
-		}
-		return base64.StdEncoding.EncodeToString(v), nil
-	case bigquery.DateFieldType:
-		v, ok := value.(civil.Date)
-		if !ok {
-			return nil, fmt.Errorf("expected civil.Date, got %T", value)
-		}
-		return v.String(), nil
-	case bigquery.TimeFieldType:
-		v, ok := value.(civil.Time)
-		if !ok {
-			return nil, fmt.Errorf("expected civil.Time, got %T", value)
-		}
-		return bigquery.CivilTimeString(v), nil
-	case bigquery.DateTimeFieldType:
-		v, ok := value.(civil.DateTime)
-		if !ok {
-			return nil, fmt.Errorf("expected civil.DateTime, got %T", value)
-		}
-		return bigquery.CivilDateTimeString(v), nil
-	case bigquery.TimestampFieldType:
-		v, ok := value.(time.Time)
-		if !ok {
-			return nil, fmt.Errorf("expected time.Time, got %T", value)
-		}
-		return v.UTC().Format(time.RFC3339Nano), nil
-	case bigquery.FloatFieldType:
-		v, ok := value.(float64)
-		if !ok {
-			return nil, fmt.Errorf("expected float64, got %T", value)
-		}
-		// json.Marshal rejects these; TO_JSON_STRING on the snapshot path emits them as strings.
-		switch {
-		case math.IsNaN(v):
-			return "NaN", nil
-		case math.IsInf(v, 1):
-			return "Infinity", nil
-		case math.IsInf(v, -1):
-			return "-Infinity", nil
-		}
-		return v, nil
-	case bigquery.NumericFieldType, bigquery.BigNumericFieldType:
-		v, ok := value.(*big.Rat)
-		if !ok {
-			return nil, fmt.Errorf("expected *big.Rat, got %T", value)
-		}
-		scale := bigquery.NumericScaleDigits
-		if field.Type == bigquery.BigNumericFieldType {
-			scale = bigquery.BigNumericScaleDigits
-		}
-		return json.Number(decimal.NewFromBigRat(v, int32(scale)).String()), nil
-	case bigquery.JSONFieldType:
-		v, ok := value.(string)
-		if !ok {
-			return nil, fmt.Errorf("expected string, got %T", value)
-		}
-		return json.RawMessage(v), nil
-	case bigquery.IntervalFieldType:
-		v, ok := value.(*bigquery.IntervalValue)
-		if !ok {
-			return nil, fmt.Errorf("expected *bigquery.IntervalValue, got %T", value)
-		}
-		return v.String(), nil
-	case bigquery.RangeFieldType:
-		v, ok := value.(*bigquery.RangeValue)
-		if !ok {
-			return nil, fmt.Errorf("expected *bigquery.RangeValue, got %T", value)
-		}
-		return bigQueryRangeString(v), nil
-	default:
-		return value, nil
-	}
-}
-
-func bigQueryRangeString(value *bigquery.RangeValue) string {
-	return fmt.Sprintf("[%s, %s)", bigQueryRangeBoundString(value.Start), bigQueryRangeBoundString(value.End))
-}
-
-func bigQueryRangeBoundString(value bigquery.Value) string {
-	switch v := value.(type) {
-	case nil:
-		return "UNBOUNDED"
-	case civil.Date:
-		return v.String()
-	case civil.DateTime:
-		return bigquery.CivilDateTimeString(v)
-	case time.Time:
-		return v.UTC().Format("2006-01-02 15:04:05.999999 UTC")
-	default:
-		return fmt.Sprint(v)
-	}
 }
 
 // castBigQueryArray asserts every element of a REPEATED column's values to T,
