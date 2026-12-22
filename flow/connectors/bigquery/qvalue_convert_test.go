@@ -1,7 +1,9 @@
 package connbigquery
 
 import (
+	"maps"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -618,4 +620,16 @@ func TestBigQueryNumericPrecisionAndScale(t *testing.T) {
 			assert.Equal(t, tt.scale, scale)
 		})
 	}
+}
+
+// Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match in e2e/bigquery_clickhouse has a scalar and an array
+// column for each of these types. A type added to bqTypeKinds needs columns there before it is added here.
+func TestBigQueryTypesCoveredBySnapshotCDCMatch(t *testing.T) {
+	covered := []bigquery.FieldType{
+		bigquery.StringFieldType, bigquery.BytesFieldType, bigquery.IntegerFieldType, bigquery.FloatFieldType,
+		bigquery.BooleanFieldType, bigquery.TimestampFieldType, bigquery.DateTimeFieldType, bigquery.DateFieldType,
+		bigquery.TimeFieldType, bigquery.NumericFieldType, bigquery.BigNumericFieldType, bigquery.GeographyFieldType,
+		bigquery.JSONFieldType, bigquery.IntervalFieldType, bigquery.RangeFieldType, bigquery.RecordFieldType,
+	}
+	require.ElementsMatch(t, covered, slices.Collect(maps.Keys(bqTypeKinds)))
 }

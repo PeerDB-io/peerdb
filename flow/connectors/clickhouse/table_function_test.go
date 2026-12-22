@@ -84,6 +84,57 @@ func TestBuildInsertFromTableFunctionQueryArrayTime(t *testing.T) {
 		query)
 }
 
+// TestBuildInsertFromTableFunctionQueryBigQueryExport checks the BigQuery snapshot applies the binary
+// format and the date and timestamp clamping that the normalize query applies to CDC rows.
+func TestBuildInsertFromTableFunctionQueryBigQueryExport(t *testing.T) {
+	schema := types.QRecordSchema{Fields: []types.QField{
+		{Name: "b", Type: types.QValueKindBytes, Nullable: true},
+		{Name: "ts", Type: types.QValueKindTimestampTZ, Nullable: true},
+		{Name: "dt", Type: types.QValueKindTimestamp, Nullable: true},
+		{Name: "d", Type: types.QValueKindDate, Nullable: true},
+		{Name: "ts_arr", Type: types.QValueKindArrayTimestampTZ},
+		{Name: "d_arr", Type: types.QValueKindArrayDate},
+		{Name: "ts_as_string", Type: types.QValueKindTimestampTZ, Nullable: true},
+	}}
+	clampedDateTimes := clampTimestamps("`ts`") + "," + clampTimestamps("`dt`") + "," + clampDates("`d`") + "," +
+		"arrayMap(x -> " + clampTimestamps("x") + ", `ts_arr`),`d_arr`,`ts_as_string`"
+	for _, tc := range []struct {
+		binaryFormat string
+		bytes        string
+	}{
+		{binaryFormat: "raw", bytes: "`b`"},
+		{binaryFormat: "hex", bytes: "hex(`b`)"},
+		{binaryFormat: "base64", bytes: "base64Encode(`b`)"},
+	} {
+		t.Run(tc.binaryFormat, func(t *testing.T) {
+			config := &insertFromTableFunctionConfig{
+				destinationTable: "t1",
+				schema:           schema,
+				config: &protos.QRepConfig{
+					Env: map[string]string{
+						"PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN": "false",
+						"PEERDB_CLICKHOUSE_BINARY_FORMAT":            tc.binaryFormat,
+						"PEERDB_NULLABLE":                            "true",
+					},
+					Columns: []*protos.ColumnSetting{{SourceName: "ts_as_string", DestinationType: "String"}},
+				},
+				connector:                 &ClickHouseConnector{chVersion: &chproto.Version{Major: 26, Minor: 8}},
+				stagedFormat:              "parquet",
+				fieldExpressionConverters: objectSyncBigQueryExportFieldExpressionConverters,
+			}
+
+			query, err := buildInsertFromTableFunctionQuery(
+				context.Background(), config, "url('https://bucket/key', 'parquet')", nil,
+			)
+			require.NoError(t, err)
+			require.Equal(t,
+				"INSERT INTO `t1`(`b`,`ts`,`dt`,`d`,`ts_arr`,`d_arr`,`ts_as_string`) SELECT "+tc.bytes+","+clampedDateTimes+
+					" FROM url('https://bucket/key', 'parquet')",
+				query)
+		})
+	}
+}
+
 // TestBuildInsertFromTableFunctionQueryDestinationName checks a renamed column is inserted under its
 // destination name while still being read from the staged field with the source name.
 func TestBuildInsertFromTableFunctionQueryDestinationName(t *testing.T) {
