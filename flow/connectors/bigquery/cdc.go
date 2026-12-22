@@ -223,7 +223,7 @@ func (c *BigQueryConnector) pullTableAppends(
 	}
 
 	var changeCols bigQueryChangeColumns
-	located := false
+	changeColsLocated := false
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -234,9 +234,9 @@ func (c *BigQueryConnector) pullTableAppends(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if !located {
+		if !changeColsLocated {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
-			located = true
+			changeColsLocated = true
 		}
 
 		// _CHANGE_TIMESTAMP is APPENDS()'s own commit-time signal for the row;
@@ -553,7 +553,7 @@ func (c *BigQueryConnector) pullTableChanges(
 	}
 
 	var changeCols bigQueryChangeColumns
-	located := false
+	changeColsLocated := false
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -564,9 +564,9 @@ func (c *BigQueryConnector) pullTableChanges(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if !located {
+		if !changeColsLocated {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
-			located = true
+			changeColsLocated = true
 		}
 
 		var changeType string
