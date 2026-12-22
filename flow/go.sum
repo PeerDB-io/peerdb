@@ -141,8 +141,8 @@ github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.14 h1:JjUdAnz7ctGg9nBQqPTb0e
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.14/go.mod h1:mmN/lwBl+goOEAExMmKGu00uLfofhTxai7tQFzOrBus=
 github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.17 h1:2BBM3mSsynRtHGGSW31SB9ZEtu1fbZvAHQWJGZU3THw=
 github.com/aws/aws-sdk-go-v2/feature/rds/auth v1.7.17/go.mod h1:U3quH5R2GMz++NUG0OjiWXhU3G6gprMdw3voFdSWEyo=
-github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.7 h1:q/zzdK3OCswUcGMmypZePxTRhyz781atKmFpbF/c958=
-github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.7/go.mod h1:ess/tqxsrbRrZxhwX0/ywb+hqBXni5bEhTyAI6Wvyp0=
+github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.2 h1:Gz78rCMRtVu8ql1HfvvWNbEUu1rtCrET8TSFsqBKcfY=
+github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.2/go.mod h1:s5BLX4/DGIwiel+Olx6wDFKNi97WzprhsV8X2CMGZeM=
 github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.17 h1:vGpVYF/MpOuWbeeznUi4ZMu+95jRynbu3C2AItF81rE=
 github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.17/go.mod h1:DzGXPtvefWkPJeuKuU75XKcWLlAkvNbrojYmT4DPNPU=
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17 h1:k3CyGjg2nU8W4FXnQQY/4PWxMDAmhYd0GLDUkblHcKk=
@@ -159,8 +159,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 h1:Zs0Gv0644yw0L
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17/go.mod h1:3ri6+tYetbuEX+LFqxDQNUmRHaCMUrQ8QLkUelNhg3w=
 github.com/aws/aws-sdk-go-v2/service/kms v1.65.0 h1:5WkehQ63iRAsiIuuZmjX2j9GLgfSWd96gYZEOeifcIw=
 github.com/aws/aws-sdk-go-v2/service/kms v1.65.0/go.mod h1:gHJAqUK8ohtpFtxblIwk0pKwRXGR+OO7WEiCFsOH1Gw=
-github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0 h1:o3qPU0MI3/JaytTmZfQlsWwNpywIOrsOea81QEydfRk=
-github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0/go.mod h1:lHs8VyM62EivAPFD6GATgrfFGwx/NkNmn2ZTSdS4rrs=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1 h1:fOeEIKMlgwKbMFSNMM+pLo2NPRJ1dSKbaAuZYGXUVR0=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1/go.mod h1:xHaAZkbYuIc9UtLZxdoeyhzmx06g1paDjPkHgljJU/I=
 github.com/aws/aws-sdk-go-v2/service/ses v1.45.0 h1:AI95ae+GRGsw/L26ATnigyvvBCrIJg7P/AxJxuBH8jY=
 github.com/aws/aws-sdk-go-v2/service/ses v1.45.0/go.mod h1:VGaY5B99wuE0scOBfZ/w8TX/UnvOzJX4pmQuaYZgol8=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 h1:q5GJt9g3e94kEtHhtqfABAfthOv1V+weSXTCUsj0+8U=
