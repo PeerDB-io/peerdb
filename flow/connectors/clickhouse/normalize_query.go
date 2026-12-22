@@ -206,8 +206,11 @@ func (t *NormalizeQueryGenerator) BuildQuery(ctx context.Context) (string, error
 		}
 
 		defaultExpr := destinationDefaultExpr(column, t.flags)
+		// Only batches up to the one that added the column can hold rows without its key; checking
+		// for the key parses the row again, so later batches skip it.
+		mayLackColumn := column.AddedInBatchId != nil && t.lastNormBatchID < *column.AddedInBatchId
 		project := func(source string) string {
-			if defaultExpr == nil {
+			if defaultExpr == nil || !mayLackColumn {
 				return extract(source)
 			}
 			// Rows synced before the column was added have no key for it. Extracting would write the

@@ -347,6 +347,8 @@ message FieldDescription {
   bool nullable = 4;
   string type_schema_name = 5;
   optional string default_expr = 6;
+  // CDC batch whose schema change added the column. Rows synced after it always carry the column.
+  optional int64 added_in_batch_id = 7;
 }
 
 message SetupTableSchemaBatchInput {

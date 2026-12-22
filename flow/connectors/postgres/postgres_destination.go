@@ -228,7 +228,7 @@ func syncRecordsCore[Items model.Items](
 		syncedRecordsCount, rawTableIdentifier))
 
 	if len(req.Records.SchemaDeltas) != 0 {
-		if err := c.prepareSyncSchema(ctx, req.FlowJobName, req.Records.SchemaDeltas); err != nil {
+		if err := c.prepareSyncSchema(ctx, req.FlowJobName, req.SyncBatchID, req.Records.SchemaDeltas); err != nil {
 			return nil, err
 		}
 	}
@@ -254,7 +254,9 @@ func syncRecordsCore[Items model.Items](
 
 // Destination DDL must commit before the catalog schema: once the catalog knows a
 // column, source replay may no longer emit its schema delta.
-func (c *PostgresConnector) prepareSyncSchema(ctx context.Context, flowName string, deltas []*protos.TableSchemaDelta) error {
+func (c *PostgresConnector) prepareSyncSchema(
+	ctx context.Context, flowName string, syncBatchID int64, deltas []*protos.TableSchemaDelta,
+) error {
 	// c.conn has an open transaction containing the raw records. Use a separate
 	// connection so DDL can commit before that transaction saves the checkpoint.
 	ddlConn, err := NewPostgresConnFromConfig(ctx, c.conn.Config(), c.Config.TlsHost, c.rdsAuth, c.cloudSQLDialer, c.ssh)
@@ -269,7 +271,7 @@ func (c *PostgresConnector) prepareSyncSchema(ctx context.Context, flowName stri
 	if err != nil {
 		return err
 	}
-	return internal.ApplySchemaDeltasToCatalog(ctx, catalogPool, flowName, deltas)
+	return internal.ApplySchemaDeltasToCatalog(ctx, catalogPool, flowName, syncBatchID, deltas)
 }
 
 func (c *PostgresConnector) NormalizeRecords(

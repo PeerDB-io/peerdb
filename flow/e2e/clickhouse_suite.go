@@ -2392,6 +2392,14 @@ func (s ClickHouseSuite) Test_PG_AlterTableAddColumnDefault() {
 	EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc add column with default",
 		srcTableName, dstTableName, strings.Join(names, ","))
 
+	// Row 4 lands in a batch after the one that added the columns, where normalize no longer checks
+	// for missing keys. Its c_changed and c_now differ from the destination defaults, so they have to
+	// come through its raw data.
+	require.NoError(s.t, s.source.Exec(s.t.Context(),
+		fmt.Sprintf("INSERT INTO %s (id, c_dropped) VALUES (4, 'explicit dropped')", srcFullName)))
+	EnvWaitForEqualTablesWithNames(env, s, "waiting on batch after add column with default",
+		srcTableName, dstTableName, strings.Join(names, ","))
+
 	env.Cancel(s.t.Context())
 	RequireEnvCanceled(s.t, env)
 }

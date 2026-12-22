@@ -232,6 +232,8 @@ func TestFinishBatchSavesSchemaChangesWithCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, schema.Columns, 2)
 	require.Equal(t, "added", schema.Columns[1].Name)
+	require.Equal(t, int64(2), schema.Columns[1].GetAddedInBatchId())
+	require.Nil(t, schema.Columns[0].AddedInBatchId)
 
 	require.NoError(t, metadata.FinishBatch(ctx, flowName, 2, model.CdcCheckpoint{ID: 20, Text: "second"}, deltas))
 	schema, err = internal.LoadTableSchemaFromCatalog(ctx, pool, flowName, tableName)

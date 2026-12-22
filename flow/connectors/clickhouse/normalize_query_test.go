@@ -248,15 +248,22 @@ func TestBuildQueryNullableJSON(t *testing.T) {
 func TestBuildQueryAddedColumnDefault(t *testing.T) {
 	region := "'US'"
 	start := "'13:14:15'"
-	newSchema := func() map[string]*protos.TableSchema {
+	addedInBatchID := int64(5)
+	newSchema := func(addedInBatchID *int64) map[string]*protos.TableSchema {
 		return map[string]*protos.TableSchema{"t1_dst": {
 			TableIdentifier:   "src.t1",
 			PrimaryKeyColumns: []string{"id"},
 			System:            protos.TypeSystem_Q,
 			Columns: []*protos.FieldDescription{
 				{Name: "id", Type: string(types.QValueKindInt64), TypeModifier: -1},
-				{Name: "Data_Region", Type: string(types.QValueKindString), TypeModifier: -1, DefaultExpr: &region},
-				{Name: "start", Type: string(types.QValueKindTime), TypeModifier: -1, DefaultExpr: &start},
+				{
+					Name: "Data_Region", Type: string(types.QValueKindString), TypeModifier: -1,
+					DefaultExpr: &region, AddedInBatchId: addedInBatchID,
+				},
+				{
+					Name: "start", Type: string(types.QValueKindTime), TypeModifier: -1,
+					DefaultExpr: &start, AddedInBatchId: addedInBatchID,
+				},
 			},
 		}}
 	}
@@ -265,11 +272,11 @@ func TestBuildQueryAddedColumnDefault(t *testing.T) {
 		DestinationTableIdentifier: "t1_dst",
 		Columns:                    []*protos.ColumnSetting{{SourceName: "Data_Region", DestinationType: "LowCardinality(String)"}},
 	}}
-	build := func(t *testing.T, flags []string) string {
+	build := func(t *testing.T, flags []string, addedInBatchID *int64, lastNormBatchID int64) string {
 		t.Helper()
 		query, err := NewNormalizeQueryGenerator(
-			"t1_dst", newSchema(), mappings,
-			1, 0,
+			"t1_dst", newSchema(addedInBatchID), mappings,
+			lastNormBatchID+4, lastNormBatchID,
 			true, false,
 			nil, "_peerdb_raw_t1", &chproto.Version{Major: 25, Minor: 8}, false, "", shared.InternalVersion_Latest, flags,
 			protos.DBType_MYSQL,
@@ -279,7 +286,7 @@ func TestBuildQueryAddedColumnDefault(t *testing.T) {
 	}
 
 	t.Run("string default", func(t *testing.T) {
-		query := build(t, nil)
+		query := build(t, nil, &addedInBatchID, 4)
 		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'Data_Region'), "+
 			"JSONExtract(_peerdb_data, 'Data_Region', 'LowCardinality(String)'), "+
 			"CAST(materialize('US'), 'LowCardinality(String)')) AS `Data_Region`,")
@@ -291,15 +298,39 @@ func TestBuildQueryAddedColumnDefault(t *testing.T) {
 	})
 
 	t.Run("time default with Time64", func(t *testing.T) {
-		query := build(t, []string{shared.Flag_ClickHouseTime64Enabled})
+		query := build(t, []string{shared.Flag_ClickHouseTime64Enabled}, &addedInBatchID, 4)
 		require.Contains(t, query, "if(JSONHas(_peerdb_data, 'start'), "+
 			"toTime64OrNull(JSONExtractString(_peerdb_data, 'start'), 6), CAST(materialize('13:14:15'), 'Time64(6)')) AS `start`,")
 	})
 
 	t.Run("time default without Time64 is not applied", func(t *testing.T) {
 		// legacy DateTime64 time holds an offset from the epoch, which the literal does not describe
-		query := build(t, nil)
+		query := build(t, nil, &addedInBatchID, 4)
 		require.NotContains(t, query, "JSONHas(_peerdb_data, 'start')")
 		require.NotContains(t, query, "13:14:15")
+	})
+
+	t.Run("default is only applied up to the batch that added the column", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			addedInBatchID  *int64
+			lastNormBatchID int64
+			jsonHasCount    int
+		}{
+			{"backlog before the adding batch", &addedInBatchID, 2, 2},
+			{"adding batch is next", &addedInBatchID, 4, 2},
+			{"adding batch already normalized", &addedInBatchID, 5, 0},
+			{"adding batch unknown", nil, 0, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				query := build(t, nil, tc.addedInBatchID, tc.lastNormBatchID)
+				require.Equal(t, tc.jsonHasCount, strings.Count(query, "JSONHas("))
+				if tc.jsonHasCount == 0 {
+					require.Contains(t, query,
+						"JSONExtract(_peerdb_data, 'Data_Region', 'LowCardinality(String)') AS `Data_Region`,")
+					require.NotContains(t, query, "'US'")
+				}
+			})
+		}
 	})
 }

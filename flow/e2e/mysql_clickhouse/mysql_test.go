@@ -1675,6 +1675,13 @@ func (s MySQLClickHouseSuite) Test_MySQL_AlterTableAddColumnDefault() {
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc add column with default",
 		srcTableName, dstTableName, strings.Join(names, ","))
 
+	// Row 4 lands in a batch after the one that added the columns, where normalize no longer checks
+	// for missing keys; the source defaults have to come through its raw data.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
+		fmt.Sprintf("INSERT INTO %s (id) VALUES (4)", srcFullName)))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on batch after add column with default",
+		srcTableName, dstTableName, strings.Join(names, ","))
+
 	env.Cancel(s.T().Context())
 	e2e.RequireEnvCanceled(s.T(), env)
 }

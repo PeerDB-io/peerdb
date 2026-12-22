@@ -245,7 +245,7 @@ func (p *PostgresMetadata) FinishBatch(ctx context.Context, jobName string, sync
 		_, err = p.pool.Exec(ctx, finishBatchSQL, jobName, offset.ID, offset.Text, syncBatchID)
 	} else {
 		err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-			if err := internal.ApplySchemaDeltasToCatalogTx(ctx, tx, jobName, schemaDeltas); err != nil {
+			if err := internal.ApplySchemaDeltasToCatalogTx(ctx, tx, jobName, syncBatchID, schemaDeltas); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, finishBatchSQL, jobName, offset.ID, offset.Text, syncBatchID)

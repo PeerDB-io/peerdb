@@ -11,7 +11,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/shared"
 )
 
-func ApplySchemaDeltasToCatalog(ctx context.Context, catalogPool shared.CatalogPool, flowName string,
+func ApplySchemaDeltasToCatalog(ctx context.Context, catalogPool shared.CatalogPool, flowName string, syncBatchID int64,
 	schemaDeltas []*protos.TableSchemaDelta,
 ) error {
 	if len(schemaDeltas) == 0 {
@@ -23,13 +23,15 @@ func ApplySchemaDeltasToCatalog(ctx context.Context, catalogPool shared.CatalogP
 		return fmt.Errorf("failed to begin schema transaction: %w", err)
 	}
 	defer shared.RollbackTx(tx, LoggerFromCtx(ctx))
-	if err := ApplySchemaDeltasToCatalogTx(ctx, tx, flowName, schemaDeltas); err != nil {
+	if err := ApplySchemaDeltasToCatalogTx(ctx, tx, flowName, syncBatchID, schemaDeltas); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func ApplySchemaDeltasToCatalogTx(ctx context.Context, tx pgx.Tx, flowName string, schemaDeltas []*protos.TableSchemaDelta) error {
+func ApplySchemaDeltasToCatalogTx(ctx context.Context, tx pgx.Tx, flowName string, syncBatchID int64,
+	schemaDeltas []*protos.TableSchemaDelta,
+) error {
 	if len(schemaDeltas) == 0 {
 		return nil
 	}
@@ -65,7 +67,9 @@ func ApplySchemaDeltasToCatalogTx(ctx context.Context, tx pgx.Tx, flowName strin
 					for _, newCol := range schemaDelta.GetAddedColumns() {
 						// only add columns that don't already exist
 						if _, exists := columnNames[newCol.Name]; !exists {
-							schema.Columns = append(schema.Columns, newCol)
+							addedCol := proto.CloneOf(newCol)
+							addedCol.AddedInBatchId = &syncBatchID
+							schema.Columns = append(schema.Columns, addedCol)
 							columnNames[newCol.Name] = struct{}{}
 						} else {
 							logger.Warn(fmt.Sprintf("skip adding duplicated column '%s' (type '%s') in table %s",
