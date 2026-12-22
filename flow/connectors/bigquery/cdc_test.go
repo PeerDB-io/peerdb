@@ -103,7 +103,7 @@ func TestLocateBigQueryChangeColumns(t *testing.T) {
 			{Name: changeTimestampColumnProjection, Type: bigquery.TimestampFieldType},
 			{Name: changeIsForUpdateColumnProjection, Type: bigquery.BooleanFieldType},
 		})
-		assert.Equal(t, bigQueryChangeColumns{changeType: 1, changeTimestamp: 2, isForUpdate: 3}, cols)
+		assert.Equal(t, &bigQueryChangeColumns{changeType: 1, changeTimestamp: 2, isForUpdate: 3}, cols)
 	})
 
 	t.Run("original columns remain supported", func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestLocateBigQueryChangeColumns(t *testing.T) {
 			{Name: changeTimestampColumnProjection, Type: bigquery.TimestampFieldType},
 			{Name: changeTypeColumnProjection, Type: bigquery.StringFieldType},
 		})
-		assert.Equal(t, bigQueryChangeColumns{changeType: 1, changeTimestamp: 0, isForUpdate: -1}, cols)
+		assert.Equal(t, &bigQueryChangeColumns{changeType: 1, changeTimestamp: 0, isForUpdate: -1}, cols)
 	})
 }
 

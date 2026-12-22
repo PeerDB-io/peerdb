@@ -222,8 +222,7 @@ func (c *BigQueryConnector) pullTableAppends(
 		return 0, fmt.Errorf("failed to run APPENDS query for table %s: %w", sourceTableIdentifier, err)
 	}
 
-	var changeCols bigQueryChangeColumns
-	changeColsLocated := false
+	var changeCols *bigQueryChangeColumns
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -234,9 +233,8 @@ func (c *BigQueryConnector) pullTableAppends(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if !changeColsLocated {
+		if changeCols == nil {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
-			changeColsLocated = true
 		}
 
 		// _CHANGE_TIMESTAMP is APPENDS()'s own commit-time signal for the row;
@@ -505,8 +503,8 @@ type bigQueryChangeColumns struct {
 	isForUpdate     int
 }
 
-func locateBigQueryChangeColumns(schema bigquery.Schema) bigQueryChangeColumns {
-	cols := bigQueryChangeColumns{changeType: -1, changeTimestamp: -1, isForUpdate: -1}
+func locateBigQueryChangeColumns(schema bigquery.Schema) *bigQueryChangeColumns {
+	cols := &bigQueryChangeColumns{changeType: -1, changeTimestamp: -1, isForUpdate: -1}
 	for i, field := range schema {
 		switch field.Name {
 		case changeTypeColumnProjection:
@@ -552,8 +550,7 @@ func (c *BigQueryConnector) pullTableChanges(
 		return 0, fmt.Errorf("failed to run CHANGES query for table %s: %w", sourceTableIdentifier, err)
 	}
 
-	var changeCols bigQueryChangeColumns
-	changeColsLocated := false
+	var changeCols *bigQueryChangeColumns
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -564,9 +561,8 @@ func (c *BigQueryConnector) pullTableChanges(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if !changeColsLocated {
+		if changeCols == nil {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
-			changeColsLocated = true
 		}
 
 		var changeType string
