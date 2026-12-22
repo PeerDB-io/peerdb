@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"cloud.google.com/go/bigquery"
@@ -403,4 +405,36 @@ func TestPullReleasesStorageReadWorkersOnError(t *testing.T) {
 			require.ErrorIs(t, err, errRecord)
 		})
 	}
+}
+
+// stuckArrowIterator fails once with err and then behaves as if a worker never exits.
+type stuckArrowIterator struct {
+	bigquery.ArrowIterator
+	err error
+}
+
+func (it *stuckArrowIterator) Next() (*bigquery.ArrowRecordBatch, error) {
+	if err := it.err; err != nil {
+		it.err = nil
+		return nil, err
+	}
+	return nil, context.Canceled
+}
+
+func TestStopStorageReadWorkersGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := &BigQueryConnector{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		start := time.Now()
+		c.stopStorageReadWorkers(ctx, "ds.tbl", &stuckArrowIterator{err: errors.New("stream broken")})
+		require.Equal(t, storageReadStopTimeout, time.Since(start))
+
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		require.Len(t, lines, 2)
+		require.Contains(t, lines[0], "stream broken")
+		require.Contains(t, lines[1], "Storage Read workers did not exit")
+	})
 }

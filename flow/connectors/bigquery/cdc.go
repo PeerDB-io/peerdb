@@ -28,6 +28,9 @@ import (
 const (
 	pullTableProgressLogInterval = 50_000
 
+	// How long to wait for the Storage Read workers of a finished pull to exit.
+	storageReadStopTimeout = 30 * time.Second
+
 	// Pseudo-columns APPENDS()/CHANGES() add on top of the base table's real
 	// columns. These are metadata, not data columns, and must not be copied into
 	// the record.
@@ -215,13 +218,14 @@ func (c *BigQueryConnector) pullTableAppends(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
+	it, stop, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
 		start, end, func(cols []string) string {
 			return buildEventsPullQuery("APPENDS", dsTable.stringQuoted(), cols)
 		})
 	if err != nil {
 		return 0, fmt.Errorf("failed to run APPENDS query for table %s: %w", sourceTableIdentifier, err)
 	}
+	defer stop()
 
 	var qfields []types.QField
 	var changeCols bigQueryChangeColumns
@@ -339,11 +343,13 @@ type pullQueryBuilder func(columns []string) string
 // BigQuery rejects a selected column as unrecognized; then the missing set is
 // (re)computed from table metadata and the query retried once. If a required column
 // is missing, the query fails instead of removing it from the SELECT list.
+// The caller must call the returned function once it is done with the iterator.
 func (c *BigQueryConnector) runPullQuery(
 	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string,
 	start, end time.Time,
 	buildQuery pullQueryBuilder,
-) (*bigquery.RowIterator, error) {
+) (*bigquery.RowIterator, func(), error) {
+	ctx, cancel := context.WithCancel(ctx)
 	effective := c.knownSourceTableColumns(sourceTableIdentifier, columns)
 	for attempt := 0; ; attempt++ {
 		q := c.client.Query(buildQuery(effective))
@@ -359,20 +365,56 @@ func (c *BigQueryConnector) runPullQuery(
 			c.logger.Info("[bigquery] pull query initialized",
 				slog.String("table", sourceTableIdentifier),
 				slog.Bool("useStorageReadAPI", it.IsAccelerated()))
-			return it, nil
+			return it, func() {
+				cancel()
+				// ArrowIterator fails for results read over REST, which have no workers to stop
+				if arrowIterator, err := it.ArrowIterator(); err == nil {
+					c.stopStorageReadWorkers(ctx, sourceTableIdentifier, arrowIterator)
+				}
+			}, nil
 		}
 
 		missingCol, ok := missingSourceColumn(err, effective)
 		if !ok || attempt > 0 {
-			return nil, exceptions.NewBigQueryError(err)
+			cancel()
+			return nil, nil, exceptions.NewBigQueryError(err)
 		}
 		c.logger.Warn("[bigquery] column no longer exists on source table, refreshing column list from table metadata",
 			slog.String("table", sourceTableIdentifier), slog.String("column", missingCol))
 		effective, err = c.refreshSourceTableColumns(ctx, sourceTableIdentifier, columns, requiredColumns)
 		if err != nil {
-			return nil, err
+			cancel()
+			return nil, nil, err
 		}
 	}
+}
+
+// stopStorageReadWorkers waits for the client's Storage Read workers to exit after ctx has
+// been canceled. Canceling is not enough: workers send batches to a bounded channel without
+// watching ctx, so with nobody reading they block forever and keep the batches in memory.
+// Discard batches until iterator.Done, which means that all workers have exited.
+func (c *BigQueryConnector) stopStorageReadWorkers(
+	ctx context.Context, sourceTableIdentifier string, it bigquery.ArrowIterator,
+) {
+	deadline := time.Now().Add(storageReadStopTimeout)
+	for time.Now().Before(deadline) {
+		_, err := it.Next()
+		switch {
+		case err == nil:
+			// a discarded batch
+		case errors.Is(err, iterator.Done):
+			return
+		case errors.Is(err, ctx.Err()):
+			// nothing to discard right now, but workers can still send batches gRPC had already received
+			time.Sleep(time.Millisecond)
+		default:
+			c.logger.Warn("[bigquery] unexpected error while stopping Storage Read workers",
+				slog.String("table", sourceTableIdentifier), slog.Any("error", err))
+		}
+	}
+	// leaking the workers is better than blocking this table's replication
+	c.logger.Error("[bigquery] Storage Read workers did not exit, their memory is leaked",
+		slog.String("table", sourceTableIdentifier), slog.Duration("timeout", storageReadStopTimeout))
 }
 
 func filterMissingColumns(columns []string, missing map[string]struct{}) []string {
@@ -536,13 +578,14 @@ func (c *BigQueryConnector) pullTableChanges(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
+	it, stop, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
 		start, end, func(cols []string) string {
 			return buildEventsPullQuery("CHANGES", dsTable.stringQuoted(), cols)
 		})
 	if err != nil {
 		return 0, fmt.Errorf("failed to run CHANGES query for table %s: %w", sourceTableIdentifier, err)
 	}
+	defer stop()
 
 	var qfields []types.QField
 	var changeCols bigQueryChangeColumns
@@ -642,13 +685,14 @@ func (c *BigQueryConnector) pullTableQuery(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, []string{watermarkColumn},
+	it, stop, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, []string{watermarkColumn},
 		start, end, func(cols []string) string {
 			return buildWatermarkPullQuery(dsTable.stringQuoted(), watermarkColumn, cols)
 		})
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("failed to run watermark query for table %s: %w", sourceTableIdentifier, err)
 	}
+	defer stop()
 
 	maxSeenWatermarkColumnValue := start
 	var qfields []types.QField
