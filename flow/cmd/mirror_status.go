@@ -734,10 +734,10 @@ func (h *FlowRequestHandler) CDCTableTotalCounts(
 	req *protos.CDCTableTotalCountsRequest,
 ) (*protos.CDCTableTotalCountsResponse, APIError) {
 	config, err := h.getFlowConfigFromCatalog(ctx, req.FlowJobName)
-        if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-                return nil, NewInternalApiError(fmt.Errorf("unable to get flow config: %w", err))
-        }
-        if config != nil && config.GetBigqueryCdcConfig() != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, NewInternalApiError(fmt.Errorf("unable to get flow config: %w", err))
+	}
+	if config != nil && config.GetBigqueryCdcConfig() != nil {
 		state, apiErr := h.GetQueryCDCReplicationState(ctx, &protos.GetQueryCDCReplicationStateRequest{
 			FlowJobName: req.FlowJobName,
 		})
