@@ -400,12 +400,10 @@ func sourceFieldsForColumns(columns []string, schema bigquery.Schema) ([]*bigque
 	return fields, missing
 }
 
-// sourceTableFields returns the source schema fields of those of columns that still
-// exist on the source table. The schema is read from table metadata on the first call
-// for a table, or when refresh is set, and remembered for the connector's lifetime. A
-// required column missing on the source is an error rather than a column to drop, and
-// that schema is not cached, so the next poll checks the source again. Each source table
-// has a single pull loop, so the mutex only guards the shared map, not the entry.
+// sourceTableFields returns the fields of columns that still exist on the source table.
+// The schema is cached per table until refresh is set. A missing required column is an
+// error and skips the cache, so the next poll checks again. The mutex guards only the
+// map, since each table has a single pull loop.
 func (c *BigQueryConnector) sourceTableFields(
 	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string, refresh bool,
 ) ([]*bigquery.FieldSchema, error) {
