@@ -1,17 +1,36 @@
 package connbigquery
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"cloud.google.com/go/bigquery"
+	"cloud.google.com/go/bigquery/storage/apiv1/storagepb"
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
+	bqapi "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/googleapi"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
+	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -222,4 +241,166 @@ func TestBuildPullQuery(t *testing.T) {
 			"WHERE TIMESTAMP(`updated_at`) > @start AND TIMESTAMP(`updated_at`) <= @end",
 		buildWatermarkPullQuery("`ds`.`tbl`", "updated_at", []string{"id", "name"}),
 	)
+}
+
+// fakeStorageReadServer serves one read session whose streams never run out of batches.
+type fakeStorageReadServer struct {
+	storagepb.UnimplementedBigQueryReadServer
+	arrowSchema []byte
+	arrowBatch  []byte
+}
+
+func (s *fakeStorageReadServer) CreateReadSession(
+	_ context.Context, req *storagepb.CreateReadSessionRequest,
+) (*storagepb.ReadSession, error) {
+	streams := make([]*storagepb.ReadStream, req.PreferredMinStreamCount)
+	for i := range streams {
+		streams[i] = &storagepb.ReadStream{Name: fmt.Sprintf("stream-%d", i)}
+	}
+	return &storagepb.ReadSession{
+		Schema: &storagepb.ReadSession_ArrowSchema{
+			ArrowSchema: &storagepb.ArrowSchema{SerializedSchema: s.arrowSchema},
+		},
+		Streams: streams,
+	}, nil
+}
+
+func (s *fakeStorageReadServer) ReadRows(
+	_ *storagepb.ReadRowsRequest, stream storagepb.BigQueryRead_ReadRowsServer,
+) error {
+	for {
+		if err := stream.Send(&storagepb.ReadRowsResponse{
+			RowCount: 1,
+			Rows: &storagepb.ReadRowsResponse_ArrowRecordBatch{
+				ArrowRecordBatch: &storagepb.ArrowRecordBatch{SerializedRecordBatch: s.arrowBatch},
+			},
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+// newFakeStorageReadConnector returns a connector whose BigQuery client talks to in-process
+// REST and Storage Read servers. Every query returns the same endless single-row batches.
+func newFakeStorageReadConnector(t *testing.T) *BigQueryConnector {
+	t.Helper()
+
+	arrowSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "payload", Type: arrow.BinaryTypes.String},
+		{Name: changeTypeColumnProjection, Type: arrow.BinaryTypes.String},
+	}, nil)
+	builder := array.NewRecordBuilder(memory.DefaultAllocator, arrowSchema)
+	defer builder.Release()
+	builder.Field(0).(*array.StringBuilder).Append(strings.Repeat("x", 64<<10))
+	builder.Field(1).(*array.StringBuilder).Append(bigQueryChangeTypeInsert)
+	record := builder.NewRecordBatch()
+	defer record.Release()
+
+	// BigQuery sends the schema and batch messages separately, without the end-of-stream marker
+	const endOfStreamLen = 8
+	var schemaBuf, streamBuf bytes.Buffer
+	require.NoError(t, ipc.NewWriter(&schemaBuf, ipc.WithSchema(arrowSchema)).Close())
+	writer := ipc.NewWriter(&streamBuf, ipc.WithSchema(arrowSchema))
+	require.NoError(t, writer.Write(record))
+	require.NoError(t, writer.Close())
+	schemaBytes := schemaBuf.Bytes()[:schemaBuf.Len()-endOfStreamLen]
+	batchBytes := streamBuf.Bytes()[len(schemaBytes) : streamBuf.Len()-endOfStreamLen]
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	grpcServer := grpc.NewServer()
+	storagepb.RegisterBigQueryReadServer(grpcServer, &fakeStorageReadServer{
+		arrowSchema: schemaBytes, arrowBatch: batchBytes,
+	})
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(grpcServer.Stop)
+
+	tableSchema := &bqapi.TableSchema{Fields: []*bqapi.TableFieldSchema{
+		{Name: "payload", Type: "STRING"},
+		{Name: changeTypeColumnProjection, Type: "STRING"},
+	}}
+	jobRef := &bqapi.JobReference{ProjectId: "test-project", JobId: "test-job"}
+	respond := func(response any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.NewEncoder(w).Encode(response))
+		}
+	}
+	mux := http.NewServeMux()
+	// a page token makes the client switch from REST to Storage Read
+	mux.Handle("POST /projects/{project}/queries", respond(&bqapi.QueryResponse{
+		JobComplete: true, JobReference: jobRef, PageToken: "next", Schema: tableSchema,
+	}))
+	mux.Handle("GET /projects/{project}/jobs/{job}", respond(&bqapi.Job{
+		JobReference: jobRef,
+		Status:       &bqapi.JobStatus{State: "DONE"},
+		Configuration: &bqapi.JobConfiguration{Query: &bqapi.JobConfigurationQuery{
+			DestinationTable: &bqapi.TableReference{ProjectId: "test-project", DatasetId: "results", TableId: "result"},
+		}},
+	}))
+	mux.Handle("GET /projects/{project}/datasets/{dataset}/tables/{table}", respond(&bqapi.Table{Schema: tableSchema}))
+	restServer := httptest.NewServer(mux)
+	t.Cleanup(restServer.Close)
+
+	client, err := bigquery.NewClient(t.Context(), "test-project",
+		option.WithEndpoint(restServer.URL), option.WithoutAuthentication())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, client.EnableStorageReadClient(t.Context(),
+		option.WithEndpoint(listener.Addr().String()), option.WithoutAuthentication(),
+		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials()))))
+
+	return &BigQueryConnector{
+		client:               client,
+		projectID:            "test-project",
+		logger:               internal.LoggerFromCtx(t.Context()),
+		missingSourceColumns: make(map[string]map[string]struct{}),
+	}
+}
+
+// A poll that fails partway through a result must not leave the client's Storage Read workers
+// behind: each one holds a batch and keeps the iterator's buffered batches reachable, so a
+// table that keeps failing would leak memory on every retry.
+func TestPullReleasesStorageReadWorkersOnError(t *testing.T) {
+	type addRecordFunc = func(context.Context, model.Record[model.RecordItems]) error
+	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	columns := []string{"payload"}
+
+	for _, tc := range []struct {
+		pull func(context.Context, *BigQueryConnector, addRecordFunc) error
+		name string
+	}{
+		{name: "appends", pull: func(ctx context.Context, c *BigQueryConnector, addRecord addRecordFunc) error {
+			_, err := c.pullTableAppends(ctx, "ds.tbl", "dst", columns, start, end, addRecord)
+			return err
+		}},
+		{name: "changes", pull: func(ctx context.Context, c *BigQueryConnector, addRecord addRecordFunc) error {
+			_, err := c.pullTableChanges(ctx, "ds.tbl", "dst", columns, start, end, addRecord)
+			return err
+		}},
+		{name: "query", pull: func(ctx context.Context, c *BigQueryConnector, addRecord addRecordFunc) error {
+			_, _, err := c.pullTableQuery(ctx, "updated_at", "ds.tbl", "dst", columns, start, end, addRecord)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// registered first so that it runs last, after the client and servers are closed
+			alreadyRunning := goleak.IgnoreCurrent()
+			t.Cleanup(func() { goleak.VerifyNone(t, alreadyRunning) })
+
+			c := newFakeStorageReadConnector(t)
+			// same lifecycle as a poll: its context is canceled as soon as the pull fails
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			errRecord := errors.New("record rejected")
+			err := tc.pull(ctx, c, func(context.Context, model.Record[model.RecordItems]) error {
+				// let the workers fill the iterator's buffer and block behind it
+				time.Sleep(200 * time.Millisecond)
+				return errRecord
+			})
+			require.ErrorIs(t, err, errRecord)
+		})
+	}
 }
