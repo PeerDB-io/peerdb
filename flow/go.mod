@@ -33,7 +33,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/ses v1.45.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.0
-	github.com/aws/smithy-go v1.31.0
+	github.com/aws/smithy-go v1.30.1
 	github.com/cockroachdb/pebble/v2 v2.1.7
 	github.com/elastic/go-elasticsearch/v8 v8.19.7
 	github.com/go-logr/logr v1.4.4
