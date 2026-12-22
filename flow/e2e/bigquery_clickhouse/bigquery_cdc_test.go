@@ -1194,38 +1194,105 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	e2e.RequireEnvCanceled(t, env)
 }
 
-// Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match checks that columns the snapshot
-// export rewrites in SQL land the same as when CDC converts them in Go.
+// bqSnapshotCDCMatchColumns has a scalar and an array column for every BigQuery type, each with
+// a regular value and an edge value. TestBigQueryTypesCoveredBySnapshotCDCMatch fails until a
+// type added to bqTypeKinds gets columns here.
+var bqSnapshotCDCMatchColumns = []struct {
+	name, ddl, value, edge string
+}{
+	{"str_col", "STRING", "'text'", `'ü "q"\n😀'`},
+	{"bytes_col", "BYTES", "b'hi'", `b'\x00\xff'`},
+	{"int_col", "INT64", "-42", "-9223372036854775808"},
+	{"float_col", "FLOAT64", "3.5", "1.7976931348623157e308"},
+	{"bool_col", "BOOL", "TRUE", "FALSE"},
+	{"ts_col", "TIMESTAMP", "TIMESTAMP '2024-01-02 03:04:05.123456+00'", "TIMESTAMP '0001-01-01 12:34:56.123456+00'"},
+	{"date_col", "DATE", "DATE '2024-01-02'", "DATE '9999-12-31'"},
+	{"time_col", "TIME", "TIME '03:04:05.123456'", "TIME '23:59:59.999999'"},
+	{"datetime_col", "DATETIME", "DATETIME '2024-01-02 03:04:05.123456'", "DATETIME '9999-12-31 23:59:59.999999'"},
+	{"numeric_col", "NUMERIC", "NUMERIC '123.456789123'", "NUMERIC '-99999999999999999999999999999.999999999'"},
+	{
+		"bignumeric_col", "BIGNUMERIC", "BIGNUMERIC '0.12345678901234567890123456789012345678'",
+		"BIGNUMERIC '-12345678901234567890123456789012345678.12345678901234567890123456789012345678'",
+	},
+	{"geography_col", "GEOGRAPHY", "ST_GEOGPOINT(1, 2)", "ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')"},
+	{"json_col", "JSON", `JSON '{"b":1,"a":"x"}'`, `JSON '{"a":[1,"ü"],"n":null}'`},
+	{"interval_col", "INTERVAL", "INTERVAL '1-2 3 4:5:6.5' YEAR TO SECOND", "INTERVAL '-1-2 -3 -4:5:6.5' YEAR TO SECOND"},
+	{"range_date", "RANGE<DATE>", "RANGE<DATE> '[2024-01-01, UNBOUNDED)'", "RANGE<DATE> '[UNBOUNDED, UNBOUNDED)'"},
+	{
+		"range_datetime", "RANGE<DATETIME>", "RANGE<DATETIME> '[2024-01-02 03:04:05.1, 2024-01-02 03:04:06)'",
+		"RANGE<DATETIME> '[0001-01-01 00:00:00, UNBOUNDED)'",
+	},
+	{"range_ts", "RANGE<TIMESTAMP>", "RANGE<TIMESTAMP> '[2024-01-02 03:04:05.1+00, UNBOUNDED)'", "RANGE<TIMESTAMP> '[UNBOUNDED, UNBOUNDED)'"},
+	{"record_col", "STRUCT<a STRING, n INT64>", "STRUCT('x', 1)", "STRUCT(CAST(NULL AS STRING), -1)"},
+	{"array_str", "ARRAY<STRING>", "['a', 'b']", "['', 'ü']"},
+	{"array_bytes", "ARRAY<BYTES>", "[b'hi', b'bye']", `[b'\x00\xff']`},
+	{"array_int", "ARRAY<INT64>", "[1, 2]", "[-9223372036854775808]"},
+	{"array_float", "ARRAY<FLOAT64>", "[1.5, 2.5]", "[1.7976931348623157e308]"},
+	{"array_bool", "ARRAY<BOOL>", "[TRUE, FALSE]", "[FALSE]"},
+	{
+		"array_ts", "ARRAY<TIMESTAMP>", "[TIMESTAMP '2024-01-02 03:04:05+00']",
+		"[TIMESTAMP '0001-01-01 12:34:56.123456+00', TIMESTAMP '9999-12-31 23:59:59.999999+00']",
+	},
+	{"array_date", "ARRAY<DATE>", "[DATE '2024-01-02']", "[DATE '0001-01-01', DATE '9999-12-31']"},
+	{
+		"array_datetime", "ARRAY<DATETIME>", "[DATETIME '2024-01-02 03:04:05.123456', DATETIME '2024-01-03 00:00:00']",
+		"[DATETIME '0001-01-01 12:34:56']",
+	},
+	{"array_time", "ARRAY<TIME>", "[TIME '03:04:05.123456']", "[TIME '23:59:59.999999']"},
+	{"array_numeric", "ARRAY<NUMERIC>", "[NUMERIC '1.123456789']", "[NUMERIC '-99999999999999999999999999999.999999999']"},
+	{
+		"array_bignumeric", "ARRAY<BIGNUMERIC>", "[BIGNUMERIC '0.12345678901234567890123456789012345678']",
+		"[BIGNUMERIC '-12345678901234567890123456789012345678.12345678901234567890123456789012345678']",
+	},
+	{"array_geography", "ARRAY<GEOGRAPHY>", "[ST_GEOGPOINT(1, 2), ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')]", "[ST_GEOGPOINT(-180, -90)]"},
+	{"array_json", "ARRAY<JSON>", `[JSON '{"x":1}', JSON '[true]']`, `[JSON 'null', JSON '"ü"']`},
+	{"array_interval", "ARRAY<INTERVAL>", "[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND]", "[INTERVAL -1 DAY]"},
+	{
+		"array_range", "ARRAY<RANGE<TIMESTAMP>>",
+		"[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)']",
+		"[RANGE<TIMESTAMP> '[UNBOUNDED, UNBOUNDED)']",
+	},
+	{"array_record", "ARRAY<STRUCT<a STRING>>", "[STRUCT('y'), STRUCT('z')]", "[STRUCT(CAST(NULL AS STRING))]"},
+}
+
+// Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match checks that every BigQuery type lands the same
+// whether a row arrives through the snapshot's Parquet export or through CDC. The two paths load
+// into ClickHouse differently, so the binary formats that change that loading are each covered.
 func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match() {
-	t := s.T()
+	for _, binaryFormat := range []string{"raw", "hex"} {
+		s.T().Run(binaryFormat, func(t *testing.T) {
+			s.testBigQuerySnapshotAndCDCTypesMatch(t, binaryFormat)
+		})
+	}
+}
+
+func (s BigQueryClickhouseSuite) testBigQuerySnapshotAndCDCTypesMatch(t *testing.T, binaryFormat string) {
+	t.Helper()
 	ctx := t.Context()
 
 	source := s.Source().(*bigQuerySource)
-	srcTable := e2e.AddSuffix(s, "cdc_types_match")
+	srcTable := e2e.AddSuffix(s, "cdc_types_match_"+binaryFormat)
 	dstTable := srcTable + "_dst"
 	tableFQN := fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, srcTable)
-	columns := []string{
-		"interval_col", "range_date", "range_datetime", "range_ts",
-		"array_bytes", "array_datetime", "array_geography", "array_interval", "array_range",
-		"json_col", "record_col", "array_json", "array_record",
+
+	columns := make([]string, 0, len(bqSnapshotCDCMatchColumns))
+	columnDDL := make([]string, 0, len(bqSnapshotCDCMatchColumns))
+	values := make([]string, 0, len(bqSnapshotCDCMatchColumns))
+	edges := make([]string, 0, len(bqSnapshotCDCMatchColumns))
+	nulls := make([]string, 0, len(bqSnapshotCDCMatchColumns))
+	for _, col := range bqSnapshotCDCMatchColumns {
+		columns = append(columns, col.name)
+		columnDDL = append(columnDDL, col.name+" "+col.ddl)
+		values = append(values, col.value)
+		edges = append(edges, col.edge)
+		if strings.HasPrefix(col.ddl, "ARRAY<") {
+			nulls = append(nulls, "[]")
+		} else {
+			nulls = append(nulls, "NULL")
+		}
 	}
-	require.NoError(t, source.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s (
-		id INT64 NOT NULL,
-		interval_col INTERVAL,
-		range_date RANGE<DATE>,
-		range_datetime RANGE<DATETIME>,
-		range_ts RANGE<TIMESTAMP>,
-		array_bytes ARRAY<BYTES>,
-		array_datetime ARRAY<DATETIME>,
-		array_geography ARRAY<GEOGRAPHY>,
-		array_interval ARRAY<INTERVAL>,
-		array_range ARRAY<RANGE<TIMESTAMP>>,
-		json_col JSON,
-		record_col STRUCT<a STRING, n INT64>,
-		array_json ARRAY<JSON>,
-		array_record ARRAY<STRUCT<a STRING>>,
-		PRIMARY KEY(id) NOT ENFORCED
-	)`, quoteBigQueryTableFQN(tableFQN))), "should create BigQuery CDC source table %s", srcTable)
+	require.NoError(t, source.Exec(ctx, fmt.Sprintf("CREATE TABLE %s (id INT64 NOT NULL, %s, PRIMARY KEY(id) NOT ENFORCED)",
+		quoteBigQueryTableFQN(tableFQN), strings.Join(columnDDL, ", "))), "should create BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
 		table := source.client.DatasetInProject(source.config.ProjectId, source.config.DatasetId).Table(srcTable)
 		if err := table.Delete(context.Background()); err != nil {
@@ -1233,34 +1300,24 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 		}
 	})
 
-	insertRows := func(valuesID, nullsID int64) {
+	// inserts a row of values, one of edge values and one of NULLs, with ids from firstID
+	insertRows := func(firstID int64) {
 		t.Helper()
-		require.NoError(t, source.Exec(ctx, fmt.Sprintf(`INSERT INTO %s VALUES (
-			%d,
-			INTERVAL '1-2 3 4:5:6.5' YEAR TO SECOND,
-			RANGE<DATE> '[2024-01-01, UNBOUNDED)',
-			RANGE<DATETIME> '[2024-01-02 03:04:05.1, 2024-01-02 03:04:06)',
-			RANGE<TIMESTAMP> '[2024-01-02 03:04:05.1+00, UNBOUNDED)',
-			[b'hi', b'bye'],
-			[DATETIME '2024-01-02 03:04:05.123456', DATETIME '2024-01-03 00:00:00'],
-			[ST_GEOGPOINT(1, 2), ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')],
-			[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND],
-			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)'],
-			JSON '{"b":1,"a":"x"}',
-			STRUCT('x', 1),
-			[JSON '{"x":1}', JSON '[true]'],
-			[STRUCT('y'), STRUCT('z')]
-		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [], NULL, NULL, [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
-			"should insert rows %d and %d", valuesID, nullsID)
+		require.NoError(t, source.Exec(ctx, fmt.Sprintf("INSERT INTO %s VALUES (%d, %s), (%d, %s), (%d, %s)",
+			quoteBigQueryTableFQN(tableFQN),
+			firstID, strings.Join(values, ", "),
+			firstID+1, strings.Join(edges, ", "),
+			firstID+2, strings.Join(nulls, ", "))), "should insert rows from %d", firstID)
 	}
 
 	// present before the mirror exists - land via the initial snapshot.
-	insertRows(1, 3)
+	insertRows(1)
 
 	flowConnConfig := bqCdcFlowConnectionConfig(s, srcTable, dstTable, bqCdcFlowParams{
 		eventsFunction:    protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
 		replicationMethod: protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS,
 	})
+	flowConnConfig.Env["PEERDB_CLICKHOUSE_BINARY_FORMAT"] = binaryFormat
 
 	tc := e2e.NewTemporalClient(t)
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
@@ -1277,36 +1334,46 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 			return len(rows.Records) == n
 		})
 	}
-	waitForRows("snapshot rows landed", 2)
+	waitForRows("snapshot rows landed", 3)
 
 	// inserted after the snapshot - land via CDC.
-	insertRows(2, 4)
-	waitForRows("CDC rows landed", 4)
+	insertRows(4)
+	waitForRows("CDC rows landed", 6)
 
 	rows, err := s.GetRows(dstTable, "id,"+strings.Join(columns, ","))
 	require.NoError(t, err)
-	require.Len(t, rows.Records, 4)
+	require.Len(t, rows.Records, 6)
 	for i, record := range rows.Records {
 		require.Equal(t, int64(i+1), record[0].Value())
 	}
+	value := func(id int, col string) any {
+		return rows.Records[id-1][slices.Index(columns, col)+1].Value()
+	}
 
 	// equal rows prove nothing if both paths dropped the values
-	for i, col := range columns {
-		require.NotEmpty(t, rows.Records[1][i+1].Value(), "CDC %s", col)
+	for _, col := range columns {
+		require.NotEmpty(t, value(4, col), "CDC %s", col)
+	}
+	// both paths clamp to ClickHouse's 1900-2299 range, keeping the time of day
+	require.Equal(t, time.Date(1900, 1, 1, 12, 34, 56, 123456000, time.UTC), value(5, "ts_col").(time.Time).UTC())
+	require.Equal(t, time.Date(2299, 12, 31, 0, 0, 0, 0, time.UTC), value(5, "date_col").(time.Time).UTC())
+	if binaryFormat == "hex" {
+		require.Equal(t, "00FF", value(5, "bytes_col"))
+	} else {
+		require.Equal(t, "\x00\xff", value(5, "bytes_col"))
 	}
 	// Both paths share one projection, so comparing them can't catch a projection that
 	// turns NULL into TO_JSON_STRING's 'null'.
-	for _, record := range rows.Records[2:] {
+	for _, id := range []int{3, 6} {
 		for _, col := range []string{"json_col", "record_col"} {
-			require.Empty(t, record[slices.Index(columns, col)+1].Value(), "row %v %s", record[0].Value(), col)
+			require.Empty(t, value(id, col), "row %d %s", id, col)
 		}
 	}
 
-	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
-		snapshotRow, cdcRow := rows.Records[pair[0]], rows.Records[pair[1]]
-		for i, col := range columns {
-			require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(),
-				"snapshot row %d and CDC row %d should match for %s", pair[0]+1, pair[1]+1, col)
+	for snapshotID := 1; snapshotID <= 3; snapshotID++ {
+		for _, col := range columns {
+			require.Equal(t, value(snapshotID+3, col), value(snapshotID, col),
+				"snapshot row %d and CDC row %d should match for %s", snapshotID, snapshotID+3, col)
 		}
 	}
 

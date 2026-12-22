@@ -1161,25 +1161,19 @@ func (s BigQueryClickhouseSuite) Test_Out_Of_Range_Dates() {
 	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
 	e2e.EnvWaitForCount(env, s, "out of range dates replicated", dstTable, "id", 3)
 
-	// date_col is Date32: older ClickHouse versions saturate to 1900-01-01..2299-12-31, newer ones store the value
-	// as is, so the expected value is what toDate32 yields on the same server. array_date is Array(Date), which
-	// saturates to 1970-01-01..2149-06-06 everywhere.
-	rows, err := s.GetRows(dstTable, "id,toString(date_col),arrayStringConcat(arrayMap(x -> toString(x), array_date), ','),"+
-		"toString(toDate32('0001-01-01')),toString(toDate32('9999-12-31'))")
+	// date_col is Date32, clamped to 1900-01-01..2299-12-31 like CDC rows on every ClickHouse version.
+	// array_date is Array(Date), which saturates to 1970-01-01..2149-06-06.
+	rows, err := s.GetRows(dstTable, "id,toString(date_col),arrayStringConcat(arrayMap(x -> toString(x), array_date), ',')")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 3)
-	chMin := rows.Records[0][3].Value().(string)
-	chMax := rows.Records[0][4].Value().(string)
-	require.Contains(t, []string{"1900-01-01", "0001-01-01"}, chMin)
-	require.Contains(t, []string{"2299-12-31", "9999-12-31"}, chMax)
 
 	actual := make([][]any, 0, len(rows.Records))
 	for _, record := range rows.Records {
 		actual = append(actual, []any{record[0].Value(), record[1].Value(), record[2].Value()})
 	}
 	require.Equal(t, [][]any{
-		{int64(1), chMax, "1970-01-01,2024-01-15,2149-06-06"},
-		{int64(2), chMin, ""},
+		{int64(1), "2299-12-31", "1970-01-01,2024-01-15,2149-06-06"},
+		{int64(2), "1900-01-01", ""},
 		{int64(3), "2024-01-15", "2024-01-15"},
 	}, actual)
 
