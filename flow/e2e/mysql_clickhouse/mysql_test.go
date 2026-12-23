@@ -781,9 +781,7 @@ func (s MySQLClickHouseSuite) Test_MySQL_TransactionPayloadCompression() {
 	}
 	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insert.String()))
 
-	// Without a LIMIT, MySQL reads past the last complete event of the active binlog and fails
-	// if a parallel test is in the middle of writing one, so step through single events instead.
-	// https://github.com/mysql/mysql-server/blob/mysql-9.5.0/sql/binlog.cc#L3422-L3437
+	// Without LIMIT, MySQL can fail on events that parallel tests are still writing
 	var payloadEndPos uint32
 	for pos := posBefore.Pos; payloadEndPos == 0; {
 		rs, err := mySource.Execute(s.T().Context(),
