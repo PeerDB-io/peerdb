@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	rand "math/rand/v2"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -784,9 +783,7 @@ func (s MySQLClickHouseSuite) Test_MySQL_TransactionPayloadCompression() {
 
 	// Without LIMIT, MySQL can fail on events that parallel tests are still writing
 	var payloadEndPos uint32
-	queries, start := 0, time.Now()
 	for pos := posBefore.Pos; payloadEndPos == 0; {
-		queries++
 		rs, err := mySource.Execute(s.T().Context(),
 			fmt.Sprintf("SHOW BINLOG EVENTS IN '%s' FROM %d LIMIT 1", posBefore.Name, pos))
 		require.NoError(s.T(), err)
@@ -801,11 +798,6 @@ func (s MySQLClickHouseSuite) Test_MySQL_TransactionPayloadCompression() {
 			payloadEndPos = pos
 		}
 	}
-	elapsed := time.Since(start)
-	require.NoError(s.T(), os.MkdirAll("../../../logs", 0o755))
-	require.NoError(s.T(), os.WriteFile(
-		fmt.Sprintf("../../../logs/payload-scan-%s.txt", strings.ReplaceAll(s.T().Name(), "/", "_")),
-		fmt.Appendf(nil, "queries=%d elapsed=%s\n", queries, elapsed), 0o600))
 
 	// for GTID "SHOW BINLOG EVENTS" returns really complex format and it's different
 	// across versions/flavors.
