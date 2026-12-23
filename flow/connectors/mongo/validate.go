@@ -37,9 +37,13 @@ func (c *MongoConnector) ValidateMirrorSource(ctx context.Context, cfg *protos.F
 		return err
 	}
 
-	// no need to check oplog retention for initial-snapshot-only mirrors
+	// the remaining checks only matter for CDC mirrors.
 	if cfg.DoInitialSnapshot && cfg.InitialSnapshotOnly {
 		return nil
+	}
+
+	if err := shared_mongo.ValidateDocumentDBChangeStreams(ctx, c.client, tables); err != nil {
+		return err
 	}
 
 	if len(deletePreimageTables) > 0 {
