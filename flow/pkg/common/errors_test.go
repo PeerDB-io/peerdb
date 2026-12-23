@@ -26,3 +26,16 @@ func TestTableErrorsLimitDisplayedTables(t *testing.T) {
 		require.Equal(t, MaxTablesInErrorDetails, strings.Count(message, "public.table_"))
 	}
 }
+
+func TestChangeStreamsNotEnabledError(t *testing.T) {
+	t.Parallel()
+
+	err := &ChangeStreamsNotEnabledError{Tables: []QualifiedTable{
+		{Namespace: "db1", Table: "Orders"},
+		{Namespace: "db2", Table: "events"},
+	}}
+	require.Equal(t,
+		"change streams are not enabled for collections: db1.Orders, db2.events; "+
+			`enable them with db.adminCommand({modifyChangeStreams: 1, database: "<db>", collection: "<collection>", enable: true})`,
+		err.Error())
+}

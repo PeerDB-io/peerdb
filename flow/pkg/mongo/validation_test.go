@@ -91,16 +91,3 @@ func TestCollectionsWithoutChangeStreams(t *testing.T) {
 		})
 	}
 }
-
-func TestChangeStreamsNotEnabledError(t *testing.T) {
-	t.Parallel()
-
-	err := &common.ChangeStreamsNotEnabledError{Tables: []common.QualifiedTable{
-		{Namespace: "db1", Table: "Orders"},
-		{Namespace: "db2", Table: "events"},
-	}}
-	require.Equal(t,
-		"change streams are not enabled for collections: db1.Orders, db2.events; "+
-			`enable them with db.adminCommand({modifyChangeStreams: 1, database: "<db>", collection: "<collection>", enable: true})`,
-		err.Error())
-}

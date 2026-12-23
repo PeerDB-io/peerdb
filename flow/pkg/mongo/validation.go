@@ -143,6 +143,22 @@ func listChangeStreamsCollections(ctx context.Context, client *mongo.Client) ([]
 	return results, nil
 }
 
+func collectionsWithoutChangeStreams(tables []*common.QualifiedTable, enabled []collectionRef) []common.QualifiedTable {
+	var missing []common.QualifiedTable
+	for _, t := range tables {
+		if !slices.ContainsFunc(enabled, func(e collectionRef) bool {
+			// NB: if e.Database is empty, the changestream covers all DBs.
+			// if e.Collection is empty, the changestream covers all collections
+			// in that DB.
+			return (e.Database == "" || e.Database == t.Namespace) &&
+				(e.Collection == "" || e.Collection == t.Table)
+		}) {
+			missing = append(missing, *t)
+		}
+	}
+	return missing
+}
+
 func ValidateDocumentDBChangeStreams(ctx context.Context, client *mongo.Client, tables []*common.QualifiedTable) error {
 	ss, err := GetServerStatus(ctx, client)
 	if err != nil {
@@ -161,22 +177,6 @@ func ValidateDocumentDBChangeStreams(ctx context.Context, client *mongo.Client, 
 		return &common.ChangeStreamsNotEnabledError{Tables: missing}
 	}
 	return nil
-}
-
-func collectionsWithoutChangeStreams(tables []*common.QualifiedTable, enabled []collectionRef) []common.QualifiedTable {
-	var missing []common.QualifiedTable
-	for _, t := range tables {
-		if !slices.ContainsFunc(enabled, func(e collectionRef) bool {
-			// NB: if e.Database is empty, the changestream covers all DBs.
-			// if e.Collection is empty, the changestream covers all collections
-			// in that DB.
-			return (e.Database == "" || e.Database == t.Namespace) &&
-				(e.Collection == "" || e.Collection == t.Table)
-		}) {
-			missing = append(missing, *t)
-		}
-	}
-	return missing
 }
 
 func ValidateCollections(ctx context.Context, client *mongo.Client, tables []*common.QualifiedTable) error {
