@@ -1583,6 +1583,13 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		}
 	}
 
+	if _, ok := errors.AsType[*exceptions.MySQLGTIDGapError](err); ok {
+		return ErrorNotifyBinlogInvalid, ErrorInfo{
+			Source: ErrorSourceMySQL,
+			Code:   "GTID_GAP",
+		}
+	}
+
 	if partialRowEventError, ok := errors.AsType[*exceptions.MySQLUnsupportedPartialRowEventError](err); ok {
 		return ErrorNotifyBinlogPartialRowEventUnsupported, ErrorInfo{
 			Source: ErrorSourceMySQL,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -795,4 +796,52 @@ func TestPipeTablesDecodeRowsEvent(t *testing.T) {
 		require.Equal(t, "db.outside_pipe", qualifiedTableName(ev.Table))
 		require.Empty(t, ev.Rows)
 	})
+}
+
+func TestCheckPreviousGTIDs(t *testing.T) {
+	c := &MySqlConnector{logger: log.NewStructuredLogger(slog.Default())}
+	const u1 = "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+	const u2 = "8c8d2f3a-4b1e-11ee-be56-0242ac120002"
+
+	for _, tc := range []struct {
+		name     string
+		streamed string
+		previous string
+		gap      bool
+	}{
+		// stream started past u1:94871 because a file's Previous_gtids omitted it
+		{name: "skipped transaction", streamed: u1 + ":1-94870:94872-94900", previous: u1 + ":1-94871", gap: true},
+		{name: "skipped by a never-streamed UUID", streamed: u1 + ":1-94900", previous: u1 + ":1-94900," + u2 + ":1-5", gap: true},
+		{name: "streamed past previous", streamed: u1 + ":1-94900", previous: u1 + ":1-94871"},
+		{name: "equal", streamed: u1 + ":1-94871", previous: u1 + ":1-94871"},
+		{name: "multiple UUIDs", streamed: u1 + ":1-10," + u2 + ":1-7", previous: u1 + ":1-10," + u2 + ":1-5"},
+		{name: "gap in gtid_executed kept by both", streamed: u1 + ":1-10:20-30", previous: u1 + ":1-10:20-25"},
+		{name: "first binlog", streamed: u1 + ":1-3", previous: ""},
+		{name: "tagged", streamed: u1 + ":1-10:mytag:1-7", previous: u1 + ":1-10:mytag:1-5"},
+		{name: "skipped tagged transaction", streamed: u1 + ":1-10:mytag:1-3:5-7", previous: u1 + ":1-10:mytag:1-5", gap: true},
+		{name: "tag streamed untagged", streamed: u1 + ":1-10", previous: u1 + ":1-10:mytag:1-5", gap: true},
+		{name: "UUID with only tagged GTIDs", streamed: u1 + ":1-10," + u2 + ":mytag:1-5", previous: u1 + ":1-10," + u2 + ":mytag:1-3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			streamed, err := mysql.ParseMysqlGTIDSet(tc.streamed)
+			require.NoError(t, err)
+			err = c.checkPreviousGTIDs(streamed, &replication.PreviousGTIDsEvent{GTIDSets: tc.previous}, "mysql-bin.001672")
+			if !tc.gap {
+				require.NoError(t, err)
+				return
+			}
+			gapErr, ok := errors.AsType[*exceptions.MySQLGTIDGapError](err)
+			require.True(t, ok, "expected MySQLGTIDGapError, got %v", err)
+			require.Equal(t, &exceptions.MySQLGTIDGapError{
+				BinlogFile:    "mysql-bin.001672",
+				PreviousGTIDs: tc.previous,
+				StreamedGTIDs: streamed.String(),
+			}, gapErr)
+		})
+	}
+
+	streamed, err := mysql.ParseMysqlGTIDSet(u1 + ":1-10")
+	require.NoError(t, err)
+	err = c.checkPreviousGTIDs(streamed, &replication.PreviousGTIDsEvent{GTIDSets: ":mytag:1-5"}, "mysql-bin.001672")
+	require.ErrorContains(t, err, `failed to parse Previous_gtids ":mytag:1-5" of binlog mysql-bin.001672`)
 }

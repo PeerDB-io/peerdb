@@ -814,6 +814,10 @@ func (c *MySqlConnector) PullRecords(
 		}
 	}
 
+	// unlike gset, includes DDL transactions
+	streamedGset := gset
+	var binlogFile string
+
 	advanceCheckpoint := func(evGSet mysql.GTIDSet, logPos uint32) {
 		if gset != nil {
 			gset = evGSet
@@ -839,8 +843,18 @@ func (c *MySqlConnector) PullRecords(
 		switch ev := event.Event.(type) {
 		case *replication.XIDEvent:
 			advanceCheckpoint(ev.GSet, event.Header.LogPos)
+			if ev.GSet != nil {
+				streamedGset = ev.GSet
+			}
 			inTx = false
+		case *replication.PreviousGTIDsEvent:
+			if streamedGset != nil && !isMariaDb {
+				if err := c.checkPreviousGTIDs(streamedGset, ev, binlogFile); err != nil {
+					return err
+				}
+			}
 		case *replication.RotateEvent:
+			binlogFile = string(ev.NextLogName)
 			if gset == nil && (event.Header.Timestamp != 0 || string(ev.NextLogName) != pos.Name) {
 				pos.Name = string(ev.NextLogName)
 				pos.Pos = uint32(ev.Position)
@@ -894,6 +908,9 @@ func (c *MySqlConnector) PullRecords(
 				recordUnsupportedEvent(ctx, event, "Generic")
 			}
 		case *replication.QueryEvent:
+			if ev.GSet != nil {
+				streamedGset = ev.GSet
+			}
 			if !inTx && gset == nil && event.Header.LogPos > pos.Pos {
 				pos.Pos = event.Header.LogPos
 				updatedOffset = posToOffsetText(pos)
@@ -1154,7 +1171,7 @@ func (c *MySqlConnector) PullRecords(
 					int64(event.Header.Timestamp),
 				)
 			}
-		case *replication.FormatDescriptionEvent, *replication.PreviousGTIDsEvent,
+		case *replication.FormatDescriptionEvent,
 			*replication.HeartbeatEvent, *replication.RowsQueryEvent, *replication.IntVarEvent,
 			*replication.BeginLoadQueryEvent, *replication.ExecuteLoadQueryEvent,
 			*replication.MariadbAnnotateRowsEvent, *replication.MariadbBinlogCheckPointEvent,
@@ -1241,6 +1258,25 @@ func (c *MySqlConnector) PullRecords(
 			}
 		}
 		otelManager.Metrics.CDCProcessTimeCounter.Add(ctx, int64(time.Since(processStart)))
+	}
+	return nil
+}
+
+// Requested plus received GTIDs must cover every Previous_gtids the stream sends; otherwise the source skipped
+// transactions and the checkpoint would carry a hole that makes every reconnect rescan old binlogs.
+func (c *MySqlConnector) checkPreviousGTIDs(
+	streamed mysql.GTIDSet, ev *replication.PreviousGTIDsEvent, binlogFile string,
+) error {
+	previous, err := mysql.ParseMysqlGTIDSet(ev.GTIDSets)
+	if err != nil {
+		return fmt.Errorf("failed to parse Previous_gtids %q of binlog %s: %w", ev.GTIDSets, binlogFile, err)
+	}
+	if !streamed.Contain(previous) {
+		c.logger.Error("[mysql] binlog stream skipped transactions listed in Previous_gtids",
+			slog.String("binlogFile", binlogFile),
+			slog.String("previousGTIDs", ev.GTIDSets),
+			slog.String("streamedGTIDs", streamed.String()))
+		return exceptions.NewMySQLGTIDGapError(binlogFile, ev.GTIDSets, streamed.String())
 	}
 	return nil
 }

@@ -348,3 +348,63 @@ func TestSourceLagIgnoresBinlogFileHeaders(t *testing.T) {
 		require.Lessf(t, lag, binlogFileAge.Milliseconds(), "source lags %v include the binlog file's age", lags)
 	}
 }
+
+func TestPreviousGTIDsCheckAcrossBinlogRotation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	connector := newTestConnector(t, ctx)
+
+	dbName := testDBName("prev_gtids")
+	createTestDB(t, ctx, connector, dbName)
+	table := dbName + ".T"
+	quotedTable := "`" + dbName + "`.`T`"
+	_, err := connector.Execute(ctx, "CREATE TABLE "+quotedTable+" (id INT PRIMARY KEY)")
+	require.NoError(t, err)
+	schemas, err := connector.GetTableSchema(ctx, nil, shared.InternalVersion_Latest, protos.TypeSystem_Q,
+		[]*protos.TableMapping{{SourceTableIdentifier: table}})
+	require.NoError(t, err)
+
+	req, otelManager := setupCDCPullRecords(ctx, t, connector, "test_previous_gtids_rotation")
+	req.IdleTimeout = time.Second
+	req.TableNameMapping = map[string]model.SourceTableMapping{table: {Name: table}}
+	req.TableNameSchemaMapping = map[string]*protos.TableSchema{table: schemas[table]}
+
+	_, err = connector.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (1)")
+	require.NoError(t, err)
+	// commits with a QueryEvent, so the next file's Previous_gtids lists a GTID no XIDEvent carries
+	_, err = connector.Execute(ctx, "CREATE TABLE `"+dbName+"`.`other` (id INT PRIMARY KEY)")
+	require.NoError(t, err)
+	if connector.config.Flavor == protos.MySqlFlavor_MYSQL_MYSQL &&
+		connector.config.ReplicationMechanism == protos.MySqlReplicationMechanism_MYSQL_GTID {
+		cmp, err := connector.CompareServerVersion(ctx, "8.3.0")
+		require.NoError(t, err)
+		if cmp >= 0 {
+			// the next file's Previous_gtids then has a tagged entry for the check to decode
+			_, err = connector.Execute(ctx, "SET gtid_next = 'AUTOMATIC:peerdb'")
+			require.NoError(t, err)
+			_, err = connector.Execute(ctx, "INSERT INTO `"+dbName+"`.`other` VALUES (1)")
+			require.NoError(t, err)
+			_, err = connector.Execute(ctx, "SET gtid_next = 'AUTOMATIC'")
+			require.NoError(t, err)
+		}
+	}
+	_, err = connector.Execute(ctx, "FLUSH BINARY LOGS")
+	require.NoError(t, err)
+	_, err = connector.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (2)")
+	require.NoError(t, err)
+
+	pullDone := concurrency.NewLatch[error]()
+	go func() {
+		pullDone.Set(connector.PullRecords(ctx, shared.CatalogPool{}, otelManager, req))
+	}()
+	var ids []int64
+	for record := range req.RecordStream.GetRecords() {
+		if insert, ok := record.(*model.InsertRecord[model.RecordItems]); ok {
+			id, err := insert.Items.GetValueByColName("id")
+			require.NoError(t, err)
+			ids = append(ids, int64(id.Value().(int32)))
+		}
+	}
+	require.NoError(t, pullDone.Wait())
+	require.Equal(t, []int64{1, 2}, ids)
+}

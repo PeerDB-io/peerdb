@@ -207,3 +207,22 @@ func (e *MySQLUnsupportedPartialRowEventError) Error() string {
 		"unsupported MariaDB PARTIAL_ROW_DATA_EVENT (type %d): fragmented oversized row events cannot be processed; a resync is required",
 		e.EventType)
 }
+
+// MySQLGTIDGapError means the source never sent transactions that a binlog file's Previous_gtids lists.
+type MySQLGTIDGapError struct {
+	BinlogFile    string
+	PreviousGTIDs string
+	StreamedGTIDs string
+}
+
+func NewMySQLGTIDGapError(binlogFile string, previousGTIDs string, streamedGTIDs string) *MySQLGTIDGapError {
+	return &MySQLGTIDGapError{BinlogFile: binlogFile, PreviousGTIDs: previousGTIDs, StreamedGTIDs: streamedGTIDs}
+}
+
+func (e *MySQLGTIDGapError) Error() string {
+	return fmt.Sprintf(
+		"MySQL binlog stream skipped transactions: Previous_gtids of binlog %s is %s, but only %s was replicated; "+
+			"GTID_SUBTRACT of the two lists the skipped transactions. A resync is required, or add them to "+
+			"PEERDB_MYSQL_SKIP_GTID_SET if they do not touch replicated tables",
+		e.BinlogFile, e.PreviousGTIDs, e.StreamedGTIDs)
+}
