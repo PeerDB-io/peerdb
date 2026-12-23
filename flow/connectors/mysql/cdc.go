@@ -621,8 +621,7 @@ func (c *MySqlConnector) startCdcStreamingGtid(
 	if err != nil {
 		return nil, nil, nil, mysql.Position{}, err
 	}
-	// the syncer mutates its set concurrently
-	stream, err := syncer.StartSyncGTID(gset.Clone())
+	stream, err := syncer.StartSyncGTID(gset)
 	if err != nil {
 		syncer.Close()
 		return nil, nil, nil, mysql.Position{}, exceptions.NewMySQLExecuteError(err)
@@ -1271,16 +1270,6 @@ func (c *MySqlConnector) checkPreviousGTIDs(
 	previous, err := mysql.ParseMysqlGTIDSet(ev.GTIDSets)
 	if err != nil {
 		return fmt.Errorf("failed to parse Previous_gtids %q of binlog %s: %w", ev.GTIDSets, binlogFile, err)
-	}
-	// go-mysql decodes tagged entries without their UUID, so the parsed set can't be trusted
-	for _, tags := range *previous.(*mysql.MysqlGTIDSet) {
-		for tag := range tags {
-			if tag != (mysql.Tag{}) {
-				c.logger.Warn("[mysql] Previous_gtids has tagged GTIDs, skipping GTID gap check",
-					slog.String("binlogFile", binlogFile), slog.String("previousGTIDs", ev.GTIDSets))
-				return nil
-			}
-		}
 	}
 	if !streamed.Contain(previous) {
 		c.logger.Error("[mysql] binlog stream skipped transactions listed in Previous_gtids",

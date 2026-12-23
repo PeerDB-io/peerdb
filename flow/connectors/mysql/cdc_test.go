@@ -817,7 +817,10 @@ func TestCheckPreviousGTIDs(t *testing.T) {
 		{name: "multiple UUIDs", streamed: u1 + ":1-10," + u2 + ":1-7", previous: u1 + ":1-10," + u2 + ":1-5"},
 		{name: "gap in gtid_executed kept by both", streamed: u1 + ":1-10:20-30", previous: u1 + ":1-10:20-25"},
 		{name: "first binlog", streamed: u1 + ":1-3", previous: ""},
-		{name: "tagged", streamed: u1 + ":1-10", previous: u1 + ":1-10:mytag:1-5"},
+		{name: "tagged", streamed: u1 + ":1-10:mytag:1-7", previous: u1 + ":1-10:mytag:1-5"},
+		{name: "skipped tagged transaction", streamed: u1 + ":1-10:mytag:1-3:5-7", previous: u1 + ":1-10:mytag:1-5", gap: true},
+		{name: "tag streamed untagged", streamed: u1 + ":1-10", previous: u1 + ":1-10:mytag:1-5", gap: true},
+		{name: "UUID with only tagged GTIDs", streamed: u1 + ":1-10," + u2 + ":mytag:1-5", previous: u1 + ":1-10," + u2 + ":mytag:1-3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			streamed, err := mysql.ParseMysqlGTIDSet(tc.streamed)

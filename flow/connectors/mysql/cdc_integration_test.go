@@ -374,6 +374,20 @@ func TestPreviousGTIDsCheckAcrossBinlogRotation(t *testing.T) {
 	// commits with a QueryEvent, so the next file's Previous_gtids lists a GTID no XIDEvent carries
 	_, err = connector.Execute(ctx, "CREATE TABLE `"+dbName+"`.`other` (id INT PRIMARY KEY)")
 	require.NoError(t, err)
+	if connector.config.Flavor == protos.MySqlFlavor_MYSQL_MYSQL &&
+		connector.config.ReplicationMechanism == protos.MySqlReplicationMechanism_MYSQL_GTID {
+		cmp, err := connector.CompareServerVersion(ctx, "8.3.0")
+		require.NoError(t, err)
+		if cmp >= 0 {
+			// the next file's Previous_gtids then has a tagged entry for the check to decode
+			_, err = connector.Execute(ctx, "SET gtid_next = 'AUTOMATIC:peerdb'")
+			require.NoError(t, err)
+			_, err = connector.Execute(ctx, "INSERT INTO `"+dbName+"`.`other` VALUES (1)")
+			require.NoError(t, err)
+			_, err = connector.Execute(ctx, "SET gtid_next = 'AUTOMATIC'")
+			require.NoError(t, err)
+		}
+	}
 	_, err = connector.Execute(ctx, "FLUSH BINARY LOGS")
 	require.NoError(t, err)
 	_, err = connector.Execute(ctx, "INSERT INTO "+quotedTable+" VALUES (2)")
