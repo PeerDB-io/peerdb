@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -108,6 +109,74 @@ func ValidateOplogRetention(ctx context.Context, client *mongo.Client) error {
 		// TODO: run validation on shard
 		return nil
 	}
+}
+
+type collectionRef struct {
+	Database   string `bson:"database"`
+	Collection string `bson:"collection"`
+}
+
+func listChangeStreamsCollections(ctx context.Context, client *mongo.Client) ([]collectionRef, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	cmd := bson.D{
+		{Key: "aggregate", Value: 1},
+		{Key: "pipeline", Value: mongo.Pipeline{
+			{{Key: "$listChangeStreams", Value: 1}},
+		}},
+		{Key: "cursor", Value: bson.D{
+			{Key: "batchSize", Value: 1000},
+		}},
+	}
+
+	cursor, err := client.Database("admin").RunCommandCursor(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var results []collectionRef
+	if err := cursor.All(ctx, &results); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func collectionsWithoutChangeStreams(tables []*common.QualifiedTable, enabled []collectionRef) []common.QualifiedTable {
+	var missing []common.QualifiedTable
+	for _, t := range tables {
+		if !slices.ContainsFunc(enabled, func(e collectionRef) bool {
+			// NB: if e.Database is empty, the changestream covers all DBs.
+			// if e.Collection is empty, the changestream covers all collections
+			// in that DB.
+			return (e.Database == "" || e.Database == t.Namespace) &&
+				(e.Collection == "" || e.Collection == t.Table)
+		}) {
+			missing = append(missing, *t)
+		}
+	}
+	return missing
+}
+
+func ValidateDocumentDBChangeStreams(ctx context.Context, client *mongo.Client, tables []*common.QualifiedTable) error {
+	ss, err := GetServerStatus(ctx, client)
+	if err != nil {
+		return fmt.Errorf("failed to get server status: %w", err)
+	}
+	if !strings.Contains(ss.Host, DocumentDBDomain) {
+		// Not DocumentDB.
+		return nil
+	}
+
+	enabled, err := listChangeStreamsCollections(ctx, client)
+	if err != nil {
+		return fmt.Errorf("failed to list DocumentDB change streams: %w", err)
+	}
+	if missing := collectionsWithoutChangeStreams(tables, enabled); len(missing) > 0 {
+		return &common.ChangeStreamsNotEnabledError{Tables: missing}
+	}
+	return nil
 }
 
 func ValidateCollections(ctx context.Context, client *mongo.Client, tables []*common.QualifiedTable) error {

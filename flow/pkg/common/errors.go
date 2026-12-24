@@ -40,6 +40,15 @@ func (e *SourceTablesMissingError) Error() string {
 	return "source tables do not exist: " + formatTablesForError(e.Tables)
 }
 
+type ChangeStreamsNotEnabledError struct {
+	Tables []QualifiedTable
+}
+
+func (e *ChangeStreamsNotEnabledError) Error() string {
+	return "change streams are not enabled for collections: " + formatTablesForError(e.Tables) +
+		`; enable them with db.adminCommand({modifyChangeStreams: 1, database: "<db>", collection: "<collection>", enable: true})`
+}
+
 type TablesNotInPublicationError struct {
 	Publication string
 	Tables      []QualifiedTable
