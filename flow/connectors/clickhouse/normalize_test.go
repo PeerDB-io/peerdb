@@ -325,7 +325,7 @@ func TestBuildQuery_WithPrimaryUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, query, "UNION ALL SELECT")
 	require.Contains(t, query, "JSONExtract(_peerdb_match_data, 'id', 'Int64') AS `id`")
-	require.Contains(t, query, "_peerdb_match_data != ''")
+	require.Contains(t, query, "_peerdb_match_data NOT IN ('', '{}')")
 	require.Contains(t, query, "_peerdb_record_type = 1")
 }
 
