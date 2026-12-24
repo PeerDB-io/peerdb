@@ -46,7 +46,7 @@ const (
 
 const (
 	MongoShutdownInProgress              = "(ShutdownInProgress)"
-	MongoInterruptedDueToReplStateChange = "(InterruptedDueToReplStateChange) operation was interrupted"
+	MongoInterruptedDueToReplStateChange = "(InterruptedDueToReplStateChange)"
 	MongoIncompleteReadOfMessageHeader   = "incomplete read of message header"
 	MongoUnableToWriteWireMessage        = "unable to write wire message to network"
 	MongoTLSInvalidServerCertSignature   = "tls: invalid signature by the server certificate"
@@ -1025,29 +1025,38 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 	}
 
 	if mongoCmdErr, ok := errors.AsType[mongo.CommandError](err); ok {
+		// When opening a connection fails, the driver wraps the server error in one without a code or message,
+		// and mongo.CommandError copies only the outer one.
+		// https://github.com/mongodb/mongo-go-driver/blob/v2.10.1/x/mongo/driver/topology/connection.go#L94-L97
+		mongoErrCode := mongoCmdErr.Code
+		for driverErr, ok := errors.AsType[driver.Error](mongoCmdErr.Wrapped); ok && mongoErrCode == 0; {
+			mongoErrCode = driverErr.Code
+			driverErr, ok = errors.AsType[driver.Error](driverErr.Wrapped)
+		}
+		mongoErrMsg := mongoCmdErr.Error()
 		mongoErrorInfo := ErrorInfo{
 			Source: ErrorSourceMongoDB,
-			Code:   strconv.Itoa(int(mongoCmdErr.Code)),
+			Code:   strconv.Itoa(int(mongoErrCode)),
 		}
 
-		if mongoCmdErr.HasErrorMessage("connection reset by peer") {
+		if strings.Contains(mongoErrMsg, "connection reset by peer") {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 
-		if mongoCmdErr.HasErrorMessage(MongoIncompleteReadOfMessageHeader) {
+		if strings.Contains(mongoErrMsg, MongoIncompleteReadOfMessageHeader) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 
 		// The driver closes a connection whose socket write failed, so the retry runs on a new one.
 		// https://github.com/mongodb/mongo-go-driver/blob/v2.10.1/x/mongo/driver/topology/connection.go#L420-L429
-		if mongoCmdErr.HasErrorMessage(MongoUnableToWriteWireMessage) {
+		if strings.Contains(mongoErrMsg, MongoUnableToWriteWireMessage) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 
 		// this often happens on Mongo Atlas as part of maintenance and should recover
 		// (ShutdownInProgress code should be 91, but we have observed 0 in the past, so string match to be safe)
 		// The message differs between mongod and mongos, so only the code name is matched.
-		if mongoCmdErr.HasErrorMessage(MongoShutdownInProgress) {
+		if strings.Contains(mongoErrMsg, MongoShutdownInProgress) {
 			return ErrorIgnoreConnTemporary, mongoErrorInfo
 		}
 
@@ -1058,22 +1067,22 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 
 		// TLS handshake failures during connection checkout is typically retryable. We've observed
 		// Atlas briefly serving a mismatched cert/key pair during rolling cert rotation that auto-recovers
-		if strings.Contains(err.Error(), MongoTLSInvalidServerCertSignature) {
+		if strings.Contains(mongoErrMsg, MongoTLSInvalidServerCertSignature) {
 			return ErrorRetryRecoverable, mongoErrorInfo
 		}
 
 		// https://www.mongodb.com/docs/manual/reference/error-codes/
-		switch mongoCmdErr.Code {
+		switch mongoErrCode {
 		case 2: // BadValue
 			// DocumentDB reports open-cursor limit as BadValue
-			if mongoCmdErr.HasErrorMessage(MongoTooManyCursorsOpened) {
+			if strings.Contains(mongoErrMsg, MongoTooManyCursorsOpened) {
 				return ErrorNotifyTooManyCursorsOpened, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
 		case 6: // HostUnreachable
 			return ErrorRetryRecoverable, mongoErrorInfo
 		case 9: // FailedToParse
-			if mongoCmdErr.HasErrorMessage(MongoInvalidResumeToken) {
+			if strings.Contains(mongoErrMsg, MongoInvalidResumeToken) {
 				return ErrorNotifyChangeStreamHistoryLost, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
@@ -1083,13 +1092,13 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 			return ErrorNotifyConnectivity, mongoErrorInfo
 		case 29: // NonExistentPath
 			// observed with message "Socket IO error" on change streams, recovers on retry
-			if mongoCmdErr.HasErrorMessage(MongoSocketIOError) {
+			if strings.Contains(mongoErrMsg, MongoSocketIOError) {
 				return ErrorRetryRecoverable, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
 		case 36: // RemoteChangeDetected
 			// Amazon DocumentDB reuses this code for "Connection closed" on change streams, recovers on retry
-			if mongoCmdErr.HasErrorMessage(MongoConnectionClosed) {
+			if strings.Contains(mongoErrMsg, MongoConnectionClosed) {
 				return ErrorRetryRecoverable, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
@@ -1098,7 +1107,7 @@ func GetErrorClass(ctx context.Context, err error) (ErrorClass, ErrorInfo) {
 		case 43: // CursorNotFound
 			return ErrorRetryRecoverable, mongoErrorInfo
 		case 50: // MaxTimeMSExpired
-			if mongoCmdErr.HasErrorMessage(MongoWaitingForSnapshot) {
+			if strings.Contains(mongoErrMsg, MongoWaitingForSnapshot) {
 				return ErrorRetryRecoverable, mongoErrorInfo
 			}
 			return ErrorOther, mongoErrorInfo
