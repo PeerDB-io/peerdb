@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -215,16 +214,15 @@ func (c *BigQueryConnector) pullTableAppends(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
-		start, end, func(cols []string) string {
-			return buildEventsPullQuery("APPENDS", dsTable.stringQuoted(), cols)
+	it, qfields, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
+		start, end, func(fields []*bigquery.FieldSchema) string {
+			return buildEventsPullQuery("APPENDS", dsTable.stringQuoted(), fields)
 		})
 	if err != nil {
 		return 0, fmt.Errorf("failed to run APPENDS query for table %s: %w", sourceTableIdentifier, err)
 	}
 
-	var qfields []types.QField
-	var changeCols bigQueryChangeColumns
+	var changeCols *bigQueryChangeColumns
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -235,11 +233,7 @@ func (c *BigQueryConnector) pullTableAppends(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if qfields == nil {
-			qfields = make([]types.QField, len(it.Schema))
-			for i, field := range it.Schema {
-				qfields[i] = BigQueryFieldToQField(field)
-			}
+		if changeCols == nil {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
 		}
 
@@ -281,8 +275,8 @@ var bigQueryChangePseudoColumns = map[string]struct{}{
 // SELECT `id`, CONCAT(`_CHANGE_TYPE`, ”) AS `_PEERDB_BIGQUERY_CHANGE_TYPE`,
 // TIMESTAMP_MICROS(UNIX_MICROS(`_CHANGE_TIMESTAMP`)) AS `_PEERDB_BIGQUERY_CHANGE_TIMESTAMP`
 // FROM APPENDS(TABLE `ds`.`tbl`, @start, @end)
-func buildEventsPullQuery(fn string, dsTable string, columns []string) string {
-	projection := quotedColumnList(columns)
+func buildEventsPullQuery(fn string, dsTable string, fields []*bigquery.FieldSchema) string {
+	projection := bigQueryColumnSelectList(fields)
 	if projection != "" {
 		projection += ", "
 	}
@@ -304,19 +298,20 @@ func buildEventsPullQuery(fn string, dsTable string, columns []string) string {
 // watermarkColumn > @start AND watermarkColumn <= @end". Results are
 // intentionally unordered so Storage Read API can consume multiple streams in
 // parallel.
-func buildWatermarkPullQuery(dsTable string, watermarkColumn string, columns []string) string {
+func buildWatermarkPullQuery(dsTable string, watermarkColumn string, fields []*bigquery.FieldSchema) string {
 	col := quotedIdentifier(watermarkColumn)
 	return fmt.Sprintf("SELECT %s FROM %s WHERE TIMESTAMP(%s) > @start AND TIMESTAMP(%s) <= @end",
-		quotedColumnList(columns), dsTable, col, col)
+		bigQueryColumnSelectList(fields), dsTable, col, col)
 }
 
-// quotedColumnList renders columns as a comma-separated list of quoted identifiers.
-func quotedColumnList(columns []string) string {
-	quoted := make([]string, len(columns))
-	for i, name := range columns {
-		quoted[i] = quotedIdentifier(name)
+// bigQueryColumnSelectList renders the SELECT list for fields, converting each column
+// the same way as the snapshot export.
+func bigQueryColumnSelectList(fields []*bigquery.FieldSchema) string {
+	selects := make([]string, len(fields))
+	for i, field := range fields {
+		selects[i] = bigQueryColumnSelectSQL(field)
 	}
-	return strings.Join(quoted, ", ")
+	return strings.Join(selects, ", ")
 }
 
 // pullColumnNames returns tableSchema's column names, in schema order, minus any
@@ -332,21 +327,24 @@ func pullColumnNames(tableSchema *protos.TableSchema, exclude map[string]struct{
 	return columns
 }
 
-type pullQueryBuilder func(columns []string) string
+type pullQueryBuilder func(fields []*bigquery.FieldSchema) string
 
-// runPullQuery runs buildQuery over columns minus those known to be missing on the
-// source table for the [start, end) window. The catalog column list is trusted until
-// BigQuery rejects a selected column as unrecognized; then the missing set is
-// (re)computed from table metadata and the query retried once. If a required column
-// is missing, the query fails instead of removing it from the SELECT list.
+// runPullQuery runs buildQuery over those of columns that exist on the source table for
+// the [start, end) window, and returns the QField of every selected column by name.
+// The source schema is read once per table and trusted until BigQuery rejects a
+// selected column as unrecognized; then it is re-read and the query retried once. If a
+// required column is missing, the query fails instead of removing it from the SELECT list.
 func (c *BigQueryConnector) runPullQuery(
 	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string,
 	start, end time.Time,
 	buildQuery pullQueryBuilder,
-) (*bigquery.RowIterator, error) {
-	effective := c.knownSourceTableColumns(sourceTableIdentifier, columns)
+) (*bigquery.RowIterator, map[string]types.QField, error) {
+	fields, err := c.sourceTableFields(ctx, sourceTableIdentifier, columns, requiredColumns, false)
+	if err != nil {
+		return nil, nil, err
+	}
 	for attempt := 0; ; attempt++ {
-		q := c.client.Query(buildQuery(effective))
+		q := c.client.Query(buildQuery(fields))
 		q.Parameters = []bigquery.QueryParameter{
 			{Name: "start", Value: start},
 			{Name: "end", Value: end},
@@ -359,55 +357,64 @@ func (c *BigQueryConnector) runPullQuery(
 			c.logger.Info("[bigquery] pull query initialized",
 				slog.String("table", sourceTableIdentifier),
 				slog.Bool("useStorageReadAPI", it.IsAccelerated()))
-			return it, nil
+			qfields := make(map[string]types.QField, len(fields))
+			for _, field := range fields {
+				qfields[field.Name] = BigQueryFieldToQField(field)
+			}
+			return it, qfields, nil
 		}
 
-		missingCol, ok := missingSourceColumn(err, effective)
+		selected := make([]string, len(fields))
+		for i, field := range fields {
+			selected[i] = field.Name
+		}
+		missingCol, ok := missingSourceColumn(err, selected)
 		if !ok || attempt > 0 {
-			return nil, exceptions.NewBigQueryError(err)
+			return nil, nil, exceptions.NewBigQueryError(err)
 		}
-		c.logger.Warn("[bigquery] column no longer exists on source table, refreshing column list from table metadata",
+		c.logger.Warn("[bigquery] column no longer exists on source table, refreshing source schema",
 			slog.String("table", sourceTableIdentifier), slog.String("column", missingCol))
-		effective, err = c.refreshSourceTableColumns(ctx, sourceTableIdentifier, columns, requiredColumns)
+		fields, err = c.sourceTableFields(ctx, sourceTableIdentifier, columns, requiredColumns, true)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 }
 
-func filterMissingColumns(columns []string, missing map[string]struct{}) []string {
-	effective := make([]string, 0, len(columns))
-	for _, col := range columns {
-		if _, gone := missing[col]; !gone {
-			effective = append(effective, col)
-		}
-	}
-	return effective
-}
-
-func missingColumnsFromSchema(columns []string, schema bigquery.Schema) map[string]struct{} {
-	sourceColumns := make(map[string]struct{}, len(schema))
+// sourceFieldsForColumns returns the schema fields of columns, in columns order, and
+// the names of columns schema doesn't have.
+func sourceFieldsForColumns(columns []string, schema bigquery.Schema) ([]*bigquery.FieldSchema, []string) {
+	byName := make(map[string]*bigquery.FieldSchema, len(schema))
 	for _, field := range schema {
-		sourceColumns[field.Name] = struct{}{}
+		byName[field.Name] = field
 	}
-	missing := make(map[string]struct{})
+	fields := make([]*bigquery.FieldSchema, 0, len(columns))
+	var missing []string
 	for _, column := range columns {
-		if _, present := sourceColumns[column]; !present {
-			missing[column] = struct{}{}
+		if field, ok := byName[column]; ok {
+			fields = append(fields, field)
+		} else {
+			missing = append(missing, column)
 		}
 	}
-	return missing
+	return fields, missing
 }
 
-// refreshSourceTableColumns recomputes which of columns are missing on the source
-// table from its live metadata, remembers the result for the connector's lifetime,
-// and returns columns minus that set. A required column missing on the source is an
-// error rather than a column to drop, and is not cached, so the next poll checks the
-// source again. Each source table has a single pull loop, so the mutex only guards
-// the shared map, not the entry.
-func (c *BigQueryConnector) refreshSourceTableColumns(
-	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string,
-) ([]string, error) {
+// sourceTableFields returns the fields of columns that still exist on the source table.
+// The schema is cached per table until refresh is set. A missing required column is an
+// error and skips the cache, so the next poll checks again. The mutex guards only the
+// map, since each table has a single pull loop.
+func (c *BigQueryConnector) sourceTableFields(
+	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string, refresh bool,
+) ([]*bigquery.FieldSchema, error) {
+	c.sourceTableSchemasMu.Lock()
+	schema, cached := c.sourceTableSchemas[sourceTableIdentifier]
+	c.sourceTableSchemasMu.Unlock()
+	if cached && !refresh {
+		fields, _ := sourceFieldsForColumns(columns, schema)
+		return fields, nil
+	}
+
 	dsTable, err := c.convertToDatasetTable(sourceTableIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch source schema for table %s: %w", sourceTableIdentifier, err)
@@ -422,29 +429,22 @@ func (c *BigQueryConnector) refreshSourceTableColumns(
 			sourceTableIdentifier, exceptions.NewBigQueryError(err))
 	}
 
-	for column := range missingColumnsFromSchema(requiredColumns, metadata.Schema) {
+	if _, missing := sourceFieldsForColumns(requiredColumns, metadata.Schema); len(missing) > 0 {
 		return nil, exceptions.NewBigQueryWatermarkColumnMissingError(
-			fmt.Errorf("watermark column %q not found in source table schema", column), sourceTableIdentifier, column)
+			fmt.Errorf("watermark column %q not found in source table schema", missing[0]), sourceTableIdentifier, missing[0])
 	}
 
-	missing := missingColumnsFromSchema(columns, metadata.Schema)
-	c.missingSourceColumnsMu.Lock()
-	c.missingSourceColumns[sourceTableIdentifier] = missing
-	c.missingSourceColumnsMu.Unlock()
-	effective := filterMissingColumns(columns, missing)
-	c.logger.Warn("[bigquery] source table schema changed, selecting only columns that still exist on source",
-		slog.String("table", sourceTableIdentifier),
-		slog.Any("missingColumns", slices.Sorted(maps.Keys(missing))),
-		slog.Int("selectedColumns", len(effective)))
-	return effective, nil
-}
-
-// knownSourceTableColumns returns columns minus those already known to be missing on the source table.
-func (c *BigQueryConnector) knownSourceTableColumns(sourceTableIdentifier string, columns []string) []string {
-	c.missingSourceColumnsMu.Lock()
-	missing := c.missingSourceColumns[sourceTableIdentifier]
-	c.missingSourceColumnsMu.Unlock()
-	return filterMissingColumns(columns, missing)
+	c.sourceTableSchemasMu.Lock()
+	c.sourceTableSchemas[sourceTableIdentifier] = metadata.Schema
+	c.sourceTableSchemasMu.Unlock()
+	fields, missing := sourceFieldsForColumns(columns, metadata.Schema)
+	if len(missing) > 0 {
+		c.logger.Warn("[bigquery] mirrored columns missing on source table, selecting only columns that still exist",
+			slog.String("table", sourceTableIdentifier),
+			slog.Any("missingColumns", missing),
+			slog.Int("selectedColumns", len(fields)))
+	}
+	return fields, nil
 }
 
 // Matches BigQuery's error for a SELECT list column that doesn't exist on the source.
@@ -474,7 +474,7 @@ func missingSourceColumn(err error, candidates []string) (string, bool) {
 }
 
 func bigQueryRowToRecordItems(
-	schema bigquery.Schema, qfields []types.QField, row []bigquery.Value,
+	schema bigquery.Schema, qfields map[string]types.QField, row []bigquery.Value,
 ) (model.RecordItems, error) {
 	items := model.NewRecordItems(len(row))
 	for i, field := range schema {
@@ -482,7 +482,11 @@ func bigQueryRowToRecordItems(
 			continue
 		}
 
-		qval, err := qvalueFromBigQueryValue(qfields[i], row[i], field)
+		qfield, ok := qfields[field.Name]
+		if !ok {
+			return model.RecordItems{}, fmt.Errorf("pull query returned unexpected column %s", field.Name)
+		}
+		qval, err := qvalueFromBigQueryValue(qfield, row[i])
 		if err != nil {
 			return model.RecordItems{}, fmt.Errorf("failed to convert column %s: %w", field.Name, err)
 		}
@@ -497,8 +501,8 @@ type bigQueryChangeColumns struct {
 	isForUpdate     int
 }
 
-func locateBigQueryChangeColumns(schema bigquery.Schema) bigQueryChangeColumns {
-	cols := bigQueryChangeColumns{changeType: -1, changeTimestamp: -1, isForUpdate: -1}
+func locateBigQueryChangeColumns(schema bigquery.Schema) *bigQueryChangeColumns {
+	cols := &bigQueryChangeColumns{changeType: -1, changeTimestamp: -1, isForUpdate: -1}
 	for i, field := range schema {
 		switch field.Name {
 		case changeTypeColumnProjection:
@@ -536,16 +540,15 @@ func (c *BigQueryConnector) pullTableChanges(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
-		start, end, func(cols []string) string {
-			return buildEventsPullQuery("CHANGES", dsTable.stringQuoted(), cols)
+	it, qfields, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, nil,
+		start, end, func(fields []*bigquery.FieldSchema) string {
+			return buildEventsPullQuery("CHANGES", dsTable.stringQuoted(), fields)
 		})
 	if err != nil {
 		return 0, fmt.Errorf("failed to run CHANGES query for table %s: %w", sourceTableIdentifier, err)
 	}
 
-	var qfields []types.QField
-	var changeCols bigQueryChangeColumns
+	var changeCols *bigQueryChangeColumns
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -556,11 +559,7 @@ func (c *BigQueryConnector) pullTableChanges(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if qfields == nil {
-			qfields = make([]types.QField, len(it.Schema))
-			for i, field := range it.Schema {
-				qfields[i] = BigQueryFieldToQField(field)
-			}
+		if changeCols == nil {
 			changeCols = locateBigQueryChangeColumns(it.Schema)
 		}
 
@@ -642,17 +641,17 @@ func (c *BigQueryConnector) pullTableQuery(
 	}
 
 	var bytesTransferred atomic.Int64
-	it, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, []string{watermarkColumn},
-		start, end, func(cols []string) string {
-			return buildWatermarkPullQuery(dsTable.stringQuoted(), watermarkColumn, cols)
+	it, qfields, err := c.runPullQuery(withByteCounter(ctx, &bytesTransferred), sourceTableIdentifier, columns, []string{watermarkColumn},
+		start, end, func(fields []*bigquery.FieldSchema) string {
+			return buildWatermarkPullQuery(dsTable.stringQuoted(), watermarkColumn, fields)
 		})
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("failed to run watermark query for table %s: %w", sourceTableIdentifier, err)
 	}
 
 	maxSeenWatermarkColumnValue := start
-	var qfields []types.QField
 	watermarkColIdx := -1
+	located := false
 	for {
 		var row []bigquery.Value
 		if err := it.Next(&row); err != nil {
@@ -663,14 +662,11 @@ func (c *BigQueryConnector) pullTableQuery(
 		}
 
 		// it.Schema is only guaranteed populated after the first Next() call
-		if qfields == nil {
-			qfields = make([]types.QField, len(it.Schema))
-			for i, field := range it.Schema {
-				qfields[i] = BigQueryFieldToQField(field)
-			}
+		if !located {
 			watermarkColIdx = slices.IndexFunc(it.Schema, func(field *bigquery.FieldSchema) bool {
 				return field.Name == watermarkColumn
 			})
+			located = true
 		}
 
 		// The watermark column is this row's own commit-time signal, used as

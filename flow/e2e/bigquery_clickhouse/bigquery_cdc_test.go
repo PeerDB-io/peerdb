@@ -1114,6 +1114,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 		array_record ARRAY<STRUCT<item_name STRING, item_count INT64>>,
 		float_record STRUCT<nan_val FLOAT64, pos_inf FLOAT64, neg_inf FLOAT64, finite FLOAT64>,
 		event_params ARRAY<STRUCT<key STRING, value STRUCT<double_value FLOAT64>>>,
+		typed_record STRUCT<i INT64, wide INT64, f FLOAT64, wide_f FLOAT64, n NUMERIC, n_int NUMERIC, bn BIGNUMERIC,
+			s STRING, b BYTES, d DATE, dt DATETIME, t TIME, ts TIMESTAMP, g GEOGRAPHY, j JSON, iv INTERVAL,
+			ints ARRAY<INT64>, empty ARRAY<STRING>>,
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(tableFQN))), "should create struct BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
@@ -1130,7 +1133,11 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 			STRUCT('nested', 7, STRUCT('zz', 1)),
 			[STRUCT('item', 9), STRUCT('other', 3)],
 			STRUCT(CAST('NaN' AS FLOAT64), CAST('inf' AS FLOAT64), CAST('-inf' AS FLOAT64), 1.5),
-			[STRUCT('k1', STRUCT(CAST('NaN' AS FLOAT64))), STRUCT('k2', STRUCT(2.25))]
+			[STRUCT('k1', STRUCT(CAST('NaN' AS FLOAT64))), STRUCT('k2', STRUCT(2.25))],
+			STRUCT(7, 9007199254740993, 0.1, 1e20, NUMERIC '1.5', NUMERIC '42', BIGNUMERIC '0.12345678901234567890123456789012345678',
+				'a<b>&c', b'hi', DATE '2024-01-02', DATETIME '2024-01-02 03:04:05.1', TIME '03:04:05.123456',
+				TIMESTAMP '2024-01-02 03:04:05.1234+00', ST_GEOGFROMTEXT('POINT(1 2)'), JSON '{"b":1,"a":"x<y"}',
+				INTERVAL '1-2 -3 4:5:6.5' YEAR TO SECOND, [1, 2], ARRAY<STRING>[])
 		)`, quoteBigQueryTableFQN(tableFQN), id)), "should insert struct row %d", id)
 	}
 
@@ -1163,7 +1170,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	insertRow(2)
 	waitForRows("CDC row landed", 2)
 
-	rows, err := s.GetRows(dstTable, "id,record_col,array_record,float_record,event_params")
+	rows, err := s.GetRows(dstTable, "id,record_col,array_record,float_record,event_params,typed_record")
 	require.NoError(t, err)
 	require.Len(t, rows.Records, 2)
 	snapshotRow, cdcRow := rows.Records[0], rows.Records[1]
@@ -1178,8 +1185,129 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Struct_JSON_
 	require.Equal(t, expectedArray, cdcRow[2].Value(), "CDC array_record")
 	require.Equal(t, expectedFloatRecord, cdcRow[3].Value(), "CDC float_record")
 	require.Equal(t, expectedEventParams, cdcRow[4].Value(), "CDC event_params")
-	for i, col := range []string{"record_col", "array_record", "float_record", "event_params"} {
+	require.NotEmpty(t, cdcRow[5].Value(), "CDC typed_record")
+	for i, col := range []string{"record_col", "array_record", "float_record", "event_params", "typed_record"} {
 		require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(), "snapshot and CDC %s should match", col)
+	}
+
+	env.Cancel(ctx)
+	e2e.RequireEnvCanceled(t, env)
+}
+
+// Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match checks that columns the snapshot
+// export rewrites in SQL land the same as when CDC converts them in Go.
+func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match() {
+	t := s.T()
+	ctx := t.Context()
+
+	source := s.Source().(*bigQuerySource)
+	srcTable := e2e.AddSuffix(s, "cdc_types_match")
+	dstTable := srcTable + "_dst"
+	tableFQN := fmt.Sprintf("%s.%s.%s", source.config.ProjectId, source.config.DatasetId, srcTable)
+	columns := []string{
+		"interval_col", "range_date", "range_datetime", "range_ts",
+		"array_bytes", "array_datetime", "array_geography", "array_interval", "array_range",
+		"json_col", "record_col", "array_json", "array_record",
+	}
+	require.NoError(t, source.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s (
+		id INT64 NOT NULL,
+		interval_col INTERVAL,
+		range_date RANGE<DATE>,
+		range_datetime RANGE<DATETIME>,
+		range_ts RANGE<TIMESTAMP>,
+		array_bytes ARRAY<BYTES>,
+		array_datetime ARRAY<DATETIME>,
+		array_geography ARRAY<GEOGRAPHY>,
+		array_interval ARRAY<INTERVAL>,
+		array_range ARRAY<RANGE<TIMESTAMP>>,
+		json_col JSON,
+		record_col STRUCT<a STRING, n INT64>,
+		array_json ARRAY<JSON>,
+		array_record ARRAY<STRUCT<a STRING>>,
+		PRIMARY KEY(id) NOT ENFORCED
+	)`, quoteBigQueryTableFQN(tableFQN))), "should create BigQuery CDC source table %s", srcTable)
+	t.Cleanup(func() {
+		table := source.client.DatasetInProject(source.config.ProjectId, source.config.DatasetId).Table(srcTable)
+		if err := table.Delete(context.Background()); err != nil {
+			t.Logf("Warning: failed to delete test table %s: %v", srcTable, err)
+		}
+	})
+
+	insertRows := func(valuesID, nullsID int64) {
+		t.Helper()
+		require.NoError(t, source.Exec(ctx, fmt.Sprintf(`INSERT INTO %s VALUES (
+			%d,
+			INTERVAL '1-2 3 4:5:6.5' YEAR TO SECOND,
+			RANGE<DATE> '[2024-01-01, UNBOUNDED)',
+			RANGE<DATETIME> '[2024-01-02 03:04:05.1, 2024-01-02 03:04:06)',
+			RANGE<TIMESTAMP> '[2024-01-02 03:04:05.1+00, UNBOUNDED)',
+			[b'hi', b'bye'],
+			[DATETIME '2024-01-02 03:04:05.123456', DATETIME '2024-01-03 00:00:00'],
+			[ST_GEOGPOINT(1, 2), ST_GEOGFROMTEXT('LINESTRING(0 0, 1 1)')],
+			[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND],
+			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)'],
+			JSON '{"b":1,"a":"x"}',
+			STRUCT('x', 1),
+			[JSON '{"x":1}', JSON '[true]'],
+			[STRUCT('y'), STRUCT('z')]
+		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [], NULL, NULL, [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
+			"should insert rows %d and %d", valuesID, nullsID)
+	}
+
+	// present before the mirror exists - land via the initial snapshot.
+	insertRows(1, 3)
+
+	flowConnConfig := bqCdcFlowConnectionConfig(s, srcTable, dstTable, bqCdcFlowParams{
+		eventsFunction:    protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
+		replicationMethod: protos.BigQueryReplicationMethod_BIGQUERY_REPLICATION_METHOD_EVENTS,
+	})
+
+	tc := e2e.NewTemporalClient(t)
+	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
+	e2e.SetupCDCFlowStatusQuery(t, env, flowConnConfig)
+
+	waitForRows := func(reason string, n int) {
+		t.Helper()
+		e2e.EnvWaitFor(t, env, 4*time.Minute, reason, func() bool {
+			rows, err := s.GetRows(dstTable, "id")
+			if err != nil {
+				t.Log(err)
+				return false
+			}
+			return len(rows.Records) == n
+		})
+	}
+	waitForRows("snapshot rows landed", 2)
+
+	// inserted after the snapshot - land via CDC.
+	insertRows(2, 4)
+	waitForRows("CDC rows landed", 4)
+
+	rows, err := s.GetRows(dstTable, "id,"+strings.Join(columns, ","))
+	require.NoError(t, err)
+	require.Len(t, rows.Records, 4)
+	for i, record := range rows.Records {
+		require.Equal(t, int64(i+1), record[0].Value())
+	}
+
+	// equal rows prove nothing if both paths dropped the values
+	for i, col := range columns {
+		require.NotEmpty(t, rows.Records[1][i+1].Value(), "CDC %s", col)
+	}
+	// Both paths share one projection, so comparing them can't catch a projection that
+	// turns NULL into TO_JSON_STRING's 'null'.
+	for _, record := range rows.Records[2:] {
+		for _, col := range []string{"json_col", "record_col"} {
+			require.Empty(t, record[slices.Index(columns, col)+1].Value(), "row %v %s", record[0].Value(), col)
+		}
+	}
+
+	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
+		snapshotRow, cdcRow := rows.Records[pair[0]], rows.Records[pair[1]]
+		for i, col := range columns {
+			require.Equal(t, cdcRow[i+1].Value(), snapshotRow[i+1].Value(),
+				"snapshot row %d and CDC row %d should match for %s", pair[0]+1, pair[1]+1, col)
+		}
 	}
 
 	env.Cancel(ctx)

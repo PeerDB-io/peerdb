@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strings"
 	"time"
 
 	"cloud.google.com/go/bigquery"
@@ -473,8 +472,7 @@ func (c *BigQueryConnector) currentBigQueryTimestamp(ctx context.Context) (time.
 
 // bigQueryExportQueryStatement builds the EXPORT DATA SQL statement for exporting data from BigQuery to GCS in Parquet format.
 // BigQuery SDK does not support query_statement overrides for export jobs.
-// Parquet export does not support JSON columns, so we need to cast them.
-// Therefore, we build a custom EXPORT DATA statement with the necessary casting.
+// Columns are selected through bigQueryColumnSelectSQL, the same as CDC pull queries.
 // See: https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/export-statements#syntax
 func (c *BigQueryConnector) bigQueryExportQueryStatement(
 	ctx context.Context,
@@ -507,37 +505,6 @@ func buildBigQueryExportSQL(
 	bound time.Time,
 	watermarkColumn string,
 ) string {
-	columnSelects := make([]string, 0, len(schema))
-	for _, field := range schema {
-		quotedName := quotedIdentifier(field.Name)
-		columnSelect := quotedName
-		switch field.Type {
-		case bigquery.JSONFieldType:
-			// Cast JSON to STRING since Parquet doesn't support JSON type
-			columnSelect = fmt.Sprintf("TO_JSON_STRING(%s) AS %s", quotedName, quotedName)
-		case bigquery.GeographyFieldType:
-			// Cast Geography to STRING since Parquet + ClickHouse doesn't support Geography type nicely
-			columnSelect = fmt.Sprintf("ST_AsText(%s) AS %s", quotedName, quotedName)
-		case bigquery.DateTimeFieldType:
-			// Cast DATETIME to TIMESTAMP for Parquet export since BigQuery DATETIME
-			// is timezone-unaware and its Parquet representation may not be compatible
-			// with ClickHouse. Casting to TIMESTAMP (UTC) preserves the value.
-			columnSelect = fmt.Sprintf("CAST(%s AS TIMESTAMP) AS %s", quotedName, quotedName)
-		case bigquery.RecordFieldType:
-			// Encode STRUCT as JSON here, matching CDC; otherwise ClickHouse reads the
-			// Parquet group as a Tuple and casts it to unnamed tuple text like ('a',1).
-			// TO_JSON_STRING keeps schema field order but returns 'null' for NULL, hence the IF.
-			if field.Repeated {
-				columnSelect = fmt.Sprintf(
-					"ARRAY(SELECT TO_JSON_STRING(e) FROM UNNEST(%s) AS e WITH OFFSET AS o ORDER BY o) AS %s",
-					quotedName, quotedName)
-			} else {
-				columnSelect = fmt.Sprintf("IF(%s IS NULL, NULL, TO_JSON_STRING(%s)) AS %s", quotedName, quotedName, quotedName)
-			}
-		}
-		columnSelects = append(columnSelects, columnSelect)
-	}
-
 	uri := fmt.Sprintf("%s/%s/*.parquet", snapshotStagingPath, url.PathEscape(sourceTableIdentifier))
 	boundLiteral := bound.UTC().Format("2006-01-02 15:04:05.999999")
 
@@ -550,7 +517,7 @@ func buildBigQueryExportSQL(
 	return fmt.Sprintf(
 		"EXPORT DATA OPTIONS(uri='%s', format='PARQUET', compression='GZIP', overwrite=true) AS SELECT %s FROM %s",
 		uri,
-		strings.Join(columnSelects, ", "),
+		bigQueryColumnSelectList(schema),
 		from,
 	)
 }
