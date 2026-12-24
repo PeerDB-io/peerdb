@@ -2375,11 +2375,14 @@ func (s ClickHouseSuite) Test_PG_AlterTableAddColumnDefault() {
 		vals[i] = c.val
 	}
 
+	// Row 3 is decoded before the ALTER but normalized after it, so its raw data has no key for the
+	// new columns; it has to fall back to their defaults.
 	require.NoError(s.t, s.source.Exec(s.t.Context(),
 		fmt.Sprintf(`BEGIN;
+			INSERT INTO %s (id) VALUES (3);
 			ALTER TABLE %s %s;
 			ALTER TABLE %s ALTER COLUMN c_changed SET DEFAULT 'current', ALTER COLUMN c_dropped DROP DEFAULT;
-		COMMIT`, srcFullName, strings.Join(adds, ", "), srcFullName)))
+		COMMIT`, srcFullName, srcFullName, strings.Join(adds, ", "), srcFullName)))
 
 	// Row 2 arrives through CDC carrying its own values, so the ordinary path is exercised alongside
 	// row 1's read-time default.
@@ -2387,6 +2390,14 @@ func (s ClickHouseSuite) Test_PG_AlterTableAddColumnDefault() {
 		srcFullName, strings.Join(names, ", "), strings.Join(vals, ", "))))
 
 	EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc add column with default",
+		srcTableName, dstTableName, strings.Join(names, ","))
+
+	// Row 4 lands in a batch after the one that added the columns, where normalize no longer checks
+	// for missing keys. Its c_changed and c_now differ from the destination defaults, so they have to
+	// come through its raw data.
+	require.NoError(s.t, s.source.Exec(s.t.Context(),
+		fmt.Sprintf("INSERT INTO %s (id, c_dropped) VALUES (4, 'explicit dropped')", srcFullName)))
+	EnvWaitForEqualTablesWithNames(env, s, "waiting on batch after add column with default",
 		srcTableName, dstTableName, strings.Join(names, ","))
 
 	env.Cancel(s.t.Context())

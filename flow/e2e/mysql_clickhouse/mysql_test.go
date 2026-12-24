@@ -1661,6 +1661,10 @@ func (s MySQLClickHouseSuite) Test_MySQL_AlterTableAddColumnDefault() {
 		vals[i] = c.val
 	}
 
+	// Row 3 is synced in the same batch as the ALTER but before it, so its raw data has no key for
+	// the new columns while normalize already writes them; it has to fall back to their defaults.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
+		fmt.Sprintf("INSERT INTO %s (id) VALUES (3)", srcFullName)))
 	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
 		fmt.Sprintf("ALTER TABLE %s %s", srcFullName, strings.Join(adds, ", "))))
 
@@ -1670,6 +1674,13 @@ func (s MySQLClickHouseSuite) Test_MySQL_AlterTableAddColumnDefault() {
 		srcFullName, strings.Join(names, ", "), strings.Join(vals, ", "))))
 
 	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on cdc add column with default",
+		srcTableName, dstTableName, strings.Join(names, ","))
+
+	// Row 4 lands in a batch after the one that added the columns, where normalize no longer checks
+	// for missing keys; the source defaults have to come through its raw data.
+	require.NoError(s.T(), s.Source().Exec(s.T().Context(),
+		fmt.Sprintf("INSERT INTO %s (id) VALUES (4)", srcFullName)))
+	e2e.EnvWaitForEqualTablesWithNames(env, s, "waiting on batch after add column with default",
 		srcTableName, dstTableName, strings.Join(names, ","))
 
 	env.Cancel(s.T().Context())

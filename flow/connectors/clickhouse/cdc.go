@@ -231,6 +231,19 @@ func extractSingleQuotedStrings(s string) []string {
 	return result
 }
 
+// destinationDefaultExpr is the source default a destination column carries, shared by ADD COLUMN and
+// normalize so rows synced before the column existed get the same value either way.
+func destinationDefaultExpr(column *protos.FieldDescription, flags []string) *string {
+	qvKind := types.QValueKind(column.Type)
+	if (qvKind == types.QValueKindTime || qvKind == types.QValueKindTimeTZ) &&
+		!slices.Contains(flags, shared.Flag_ClickHouseTime64Enabled) {
+		// on the legacy path time lands in DateTime64 as an offset from the epoch,
+		// which the source's 'HH:MM:SS' literal does not describe
+		return nil
+	}
+	return column.DefaultExpr
+}
+
 func (c *ClickHouseConnector) ReplayTableSchemaDeltas(
 	ctx context.Context,
 	env map[string]string,
@@ -282,14 +295,10 @@ func (c *ClickHouseConnector) ReplayTableSchemaDeltas(
 				return fmt.Errorf("failed to convert column type %s to ClickHouse type: %w", addedColumn.Type, err)
 			}
 
-			defaultExpr := addedColumn.DefaultExpr
-			if defaultExpr != nil && (qvKind == types.QValueKindTime || qvKind == types.QValueKindTimeTZ) &&
-				!slices.Contains(flags, shared.Flag_ClickHouseTime64Enabled) {
-				// on the legacy path time lands in DateTime64 as an offset from the epoch,
-				// which the source's 'HH:MM:SS' literal does not describe
+			defaultExpr := destinationDefaultExpr(addedColumn, flags)
+			if defaultExpr == nil && addedColumn.DefaultExpr != nil {
 				c.logger.Warn("[schema delta replay] omitting source default for time column without Time64 support",
-					slog.String("column", addedColumn.Name), slog.String("default", *defaultExpr))
-				defaultExpr = nil
+					slog.String("column", addedColumn.Name), slog.String("default", *addedColumn.DefaultExpr))
 			}
 
 			columnDef := clickHouseColType
@@ -313,6 +322,8 @@ func (c *ClickHouseConnector) ReplayTableSchemaDeltas(
 				c.logger.Warn("[schema delta replay] retrying added column without its source default",
 					slog.String("column", addedColumn.Name), slog.String("default", *defaultExpr),
 					slog.String("destination table name", tableName), slog.Any("error", err))
+				// the catalog schema saved with this batch must not hand normalize a default ClickHouse rejected
+				addedColumn.DefaultExpr = nil
 				return addColumn(tableName, clickHouseColType)
 			}
 
