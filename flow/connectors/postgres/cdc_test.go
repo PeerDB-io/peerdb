@@ -4,11 +4,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/postgres/ddl"
@@ -104,6 +106,75 @@ func TestProcessMessageInvalidMessage(t *testing.T) {
 	require.Nil(t, rec)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error parsing logical message (msgType=\"S\", walStart=0/1)")
+}
+
+// LoggerFromCtx reads the default logger, so this test cannot run in parallel.
+func TestInheritanceRelationLogging(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	p := newInheritanceTestCDCSource(t)
+	p.replicateDDL = true // only the tuple layout is needed
+	batch := model.NewCDCStream[model.RecordItems](0)
+	announce := func(id uint32, identity byte) string {
+		t.Helper()
+		logs.Reset()
+		// pgoutput Relation with no columns.
+		data := binary.BigEndian.AppendUint32([]byte{'R'}, id)
+		data = append(data, "public\x00parent\x00"...)
+		data = append(data, identity, 0, 0)
+		_, err := processMessage(t.Context(), p, batch, pglogrepl.XLogData{WALData: data}, 1, 0, qProcessor{}, nil)
+		require.NoError(t, err)
+		return logs.String()
+	}
+
+	const info = `level=INFO msg="processing RelationMessage"`
+	const remap = `msg="Detected child table in CDC stream, remapping to parent table"`
+	require.Contains(t, announce(inhParentRelID, 'd'), info)
+	first := announce(inhChildARelID, 'd')
+	require.Contains(t, first, `level=DEBUG msg="processing RelationMessage"`)
+	require.Contains(t, first, "level=DEBUG "+remap)
+	changed := announce(inhChildARelID, 'f')
+	require.Contains(t, changed, info)
+	require.NotContains(t, changed, remap)
+
+	p.idToRelKindMap[inhParentRelID] = 'p'
+	require.Contains(t, announce(inhChildBRelID, 'd'), info)
+	p.publishViaPartitionRoot = true
+	require.Empty(t, announce(inhChildBRelID, 'd'))
+	require.Equal(t, int64(4), p.relationMessages)
+	require.Equal(t, int64(3), p.childRelationMessages)
+}
+
+func TestInheritanceSkippedDDLLogging(t *testing.T) {
+	t.Parallel()
+	p := newInheritanceTestCDCSource(t)
+	var logs strings.Builder
+	p.logger = log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	p.otelManager.Metrics.ColumnTypeChangesCounter = noop.Int64Counter{}
+	p.tableNameMapping["public.parent"].Exclude["extra"] = struct{}{}
+
+	// The first announcement is at DEBUG, so each warning must identify the child on its own.
+	rel := childARelation()
+	rel.RelationName = "child_a"
+	rel.Columns[0].DataType = pgtype.TextOID
+	rel.Columns[3] = relColumn("extra", pgtype.TextOID) // n dropped, extra excluded
+	rec, err := processRelationMessage[model.RecordItems](t.Context(), p, 1, rel, inhParentRelID)
+	require.NoError(t, err)
+	require.Nil(t, rec)
+
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	require.Len(t, lines, 3)
+	require.Contains(t, lines[0], "column type change detected")
+	require.Contains(t, lines[1], "reason=excluded")
+	require.Contains(t, lines[2], "Detected dropped column")
+	for _, line := range lines {
+		require.Contains(t, line, "level=WARN")
+		require.Contains(t, line, "public.parent")
+		require.Contains(t, line, "childRelID=101 childNamespace=tenant_a childRelationName=child_a")
+	}
 }
 
 // ddlPayload is a captured ALTER TABLE describing relids 10 and 20.

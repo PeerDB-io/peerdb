@@ -65,6 +65,9 @@ type PostgresCDCSource struct {
 	// columns added in this pull, by table. Useful for detecting duplicated ADD COLUMN relation messages from inherited tables
 	addedColumnCache map[string]map[string]struct{}
 
+	relationMessages      int64
+	childRelationMessages int64
+
 	// for storing schema delta audit logs to catalog
 	catalogPool                              shared.CatalogPool
 	alerter                                  *alerting.Alerter
@@ -696,6 +699,8 @@ func PullCdcRecords[Items model.Items](
 			slog.Int64("records", totalRecords),
 			slog.Int64("bytes", totalFetchedBytes.Load()),
 			slog.Int("channelLen", records.ChannelLen()),
+			slog.Int64("relationMessages", p.relationMessages),
+			slog.Int64("childRelationMessages", p.childRelationMessages),
 			slog.Float64("elapsedMinutes", time.Since(pullStart).Minutes()))
 		if cdcRecordsStorage != nil {
 			if err := cdcRecordsStorage.Close(); err != nil {
@@ -1176,6 +1181,7 @@ func processMessage[Items model.Items](
 	case *pglogrepl.RelationMessage:
 		// a child's table and schema mapping is its parent's, but its tuples follow its own column layout,
 		// so the message keeps its own relid and is stored under it
+		_, knownChild := p.childToParentRelIDMapping[msg.RelationID]
 		mappedRelID, parentRelKind, err := p.checkIfUnknownTableInherits(ctx, msg.RelationID)
 		if err != nil {
 			return nil, err
@@ -1192,7 +1198,17 @@ func processMessage[Items model.Items](
 			return nil, nil
 		}
 
-		logger.Info("processing RelationMessage",
+		p.relationMessages++
+		logRelation := logger.Info
+		if msg.RelationID != mappedRelID {
+			p.childRelationMessages++
+			// Suppress the initial burst for known inheritance children. Keep reannouncements
+			// at INFO because they can be the only evidence of a layout change after DDL.
+			if knownChild && parentRelKind == 'r' && p.relationMessageMapping[msg.RelationID] == nil {
+				logRelation = logger.Debug
+			}
+		}
+		logRelation("processing RelationMessage",
 			slog.Any("LSN", currentClientXlogPos),
 			slog.Uint64("RelationID", uint64(msg.RelationID)),
 			slog.Uint64("MappedRelationID", uint64(mappedRelID)),
@@ -1552,6 +1568,17 @@ func processRelationMessage[Items model.Items](
 		return nil, err
 	}
 
+	// The initial child RelationMessage may only be logged at DEBUG.
+	warnSkippedDDL := func(msg string, attrs ...any) {
+		if currRel.RelationID != mappedRelID {
+			attrs = append(attrs,
+				slog.Uint64("childRelID", uint64(currRel.RelationID)),
+				slog.String("childNamespace", currRel.Namespace),
+				slog.String("childRelationName", currRel.RelationName))
+		}
+		p.logger.Warn(msg, attrs...)
+	}
+
 	for _, column := range currRel.Columns {
 		if shouldAddColumn(column.Name) {
 			catalogInfo := addedColumnCatalogInfo[column.Name]
@@ -1606,7 +1633,7 @@ func processRelationMessage[Items model.Items](
 			} else if _, isDuplicated := p.addedColumnCache[currRelName][column.Name]; isDuplicated {
 				skipReason = "duplicated"
 			}
-			p.logger.Warn("Detected new column, not propagating",
+			warnSkippedDDL("Detected new column, not propagating",
 				slog.String("table", schemaDelta.SrcTableName),
 				slog.String("column", column.Name),
 				slog.String("type", currRelMap[column.Name]),
@@ -1615,7 +1642,7 @@ func processRelationMessage[Items model.Items](
 			key := fmt.Sprintf("%s.%s.%s.%s", schemaDelta.SrcTableName, column.Name,
 				prevRelMap[column.Name], currRelMap[column.Name])
 			if _, ok := p.warnedTypeChanges.LoadOrStore(key, struct{}{}); !ok {
-				p.logger.Warn("column type change detected, not propagating",
+				warnSkippedDDL("column type change detected, not propagating",
 					slog.String("table", schemaDelta.SrcTableName),
 					slog.String("column", column.Name),
 					slog.String("from", prevRelMap[column.Name]),
@@ -1633,7 +1660,7 @@ func processRelationMessage[Items model.Items](
 	for _, column := range prevSchema.Columns {
 		// present in previous relation message, but not in current one, so dropped.
 		if _, ok := currRelMap[column.Name]; !ok {
-			p.logger.Warn(fmt.Sprintf("Detected dropped column %s in table %s, but not propagating", column,
+			warnSkippedDDL(fmt.Sprintf("Detected dropped column %s in table %s, but not propagating", column,
 				schemaDelta.SrcTableName))
 		}
 	}
@@ -1849,7 +1876,7 @@ func (p *PostgresCDCSource) getParentRelIDIfPartitioned(relID uint32) uint32 {
 	parentRelID, ok := p.childToParentRelIDMapping[relID]
 	if ok {
 		if _, ok := p.hushWarnUnknownTableDetected[relID]; !ok {
-			p.logger.Info("Detected child table in CDC stream, remapping to parent table",
+			p.logger.Debug("Detected child table in CDC stream, remapping to parent table",
 				slog.Uint64("childRelID", uint64(relID)),
 				slog.Uint64("parentRelID", uint64(parentRelID)),
 				slog.String("parentTableName", p.srcTableIDNameMapping[parentRelID]))
