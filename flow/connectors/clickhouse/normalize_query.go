@@ -380,7 +380,7 @@ func (t *NormalizeQueryGenerator) BuildQuery(ctx context.Context) (string, error
 		selectQuery.WriteString(" UNION ALL SELECT ")
 		selectQuery.WriteString(projectionUpdate.String())
 		fmt.Fprintf(&selectQuery,
-			" FROM %s WHERE _peerdb_match_data != '' AND _peerdb_batch_id > %d AND _peerdb_batch_id <= %d"+
+			" FROM %s WHERE _peerdb_match_data != '' AND _peerdb_match_data != '{}' AND _peerdb_batch_id > %d AND _peerdb_batch_id <= %d"+
 				" AND  _peerdb_destination_table_name = %s AND _peerdb_record_type = 1",
 			peerdb_clickhouse.QuoteIdentifier(t.rawTableName),
 			t.lastNormBatchID, t.endBatchID, peerdb_clickhouse.QuoteLiteral(t.TableName))
