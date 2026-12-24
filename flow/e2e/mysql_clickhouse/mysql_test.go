@@ -3,7 +3,6 @@
 package mysql_clickhouse
 
 import (
-	"context"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -782,24 +781,23 @@ func (s MySQLClickHouseSuite) Test_MySQL_TransactionPayloadCompression() {
 	}
 	require.NoError(s.T(), s.Source().Exec(s.T().Context(), insert.String()))
 
-	findPayloadEndPos := func(ctx context.Context, from mysql.Position) (bool, uint32, error) {
-		rs, err := mySource.Execute(ctx, fmt.Sprintf("SHOW BINLOG EVENTS IN '%s' FROM %d", from.Name, from.Pos))
-		if err != nil {
-			return false, 0, err
+	// Without LIMIT, MySQL can fail on events that parallel tests are still writing
+	var payloadEndPos uint32
+	for pos := posBefore.Pos; payloadEndPos == 0; {
+		rs, err := mySource.Execute(s.T().Context(),
+			fmt.Sprintf("SHOW BINLOG EVENTS IN '%s' FROM %d LIMIT 1", posBefore.Name, pos))
+		require.NoError(s.T(), err)
+		require.NotEmpty(s.T(), rs.Values, "expected a TRANSACTION_PAYLOAD_EVENT in the binlog")
+		// SHOW BINLOG EVENTS columns: Log_name, Pos, Event_type, Server_id, End_log_pos, Info
+		eventType, err := rs.GetString(0, 2)
+		require.NoError(s.T(), err)
+		endPos, err := rs.GetInt(0, 4)
+		require.NoError(s.T(), err)
+		pos = uint32(endPos)
+		if strings.Contains(strings.ToLower(eventType), "payload") {
+			payloadEndPos = pos
 		}
-		for i := range rs.Values {
-			// SHOW BINLOG EVENTS columns: Log_name, Pos, Event_type, Server_id, End_log_pos, Info
-			eventType, _ := rs.GetString(i, 2)
-			if strings.Contains(strings.ToLower(eventType), "payload") {
-				pos, _ := rs.GetInt(i, 4)
-				return true, uint32(pos), nil
-			}
-		}
-		return false, 0, nil
 	}
-	hasPayload, payloadEndPos, err := findPayloadEndPos(s.T().Context(), posBefore)
-	require.NoError(s.T(), err)
-	require.True(s.T(), hasPayload, "expected a TRANSACTION_PAYLOAD_EVENT in the binlog")
 
 	// for GTID "SHOW BINLOG EVENTS" returns really complex format and it's different
 	// across versions/flavors.
