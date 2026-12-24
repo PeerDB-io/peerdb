@@ -1455,7 +1455,7 @@ func processRelationMessage[Items model.Items](
 	// With DDL replication the captured DDL messages, which precede this RelationMessage in the
 	// stream, describe the change completely; the RelationMessage only gives the new tuple layout.
 	if p.replicateDDL {
-		p.relationMessageMapping[currRel.RelationID] = currRel
+		p.storeRelationMessage(currRel, mappedRelID)
 		return nil, nil
 	}
 
@@ -1638,7 +1638,7 @@ func processRelationMessage[Items model.Items](
 		}
 	}
 
-	p.relationMessageMapping[currRel.RelationID] = currRel
+	p.storeRelationMessage(currRel, mappedRelID)
 	// only log audit if there is actionable delta
 	if len(schemaDelta.AddedColumns) > 0 {
 		return &model.RelationRecord[Items]{
@@ -1859,6 +1859,38 @@ func (p *PostgresCDCSource) getParentRelIDIfPartitioned(relID uint32) uint32 {
 	}
 
 	return relID
+}
+
+// Bound the search even if every child has a different layout.
+const maxLayoutsPerParent = 64
+
+func (p *PostgresCDCSource) storeRelationMessage(rel *pglogrepl.RelationMessage, mappedRelID uint32) {
+	p.relationMessageMapping[rel.RelationID] = rel
+	if rel.RelationID == mappedRelID {
+		return
+	}
+
+	// Track child IDs so replacing a message after DDL doesn't pin its old layout.
+	if p.layoutRepresentatives == nil {
+		p.layoutRepresentatives = make(map[uint32][]uint32)
+	}
+	// A reannounced child may now match a sibling. Remove its old slot before comparing,
+	// along with any representatives no longer in the current relation map.
+	ids := slices.DeleteFunc(p.layoutRepresentatives[mappedRelID], func(id uint32) bool {
+		return id == rel.RelationID || p.relationMessageMapping[id] == nil
+	})
+	p.layoutRepresentatives[mappedRelID] = ids
+	for _, id := range ids {
+		// Tuple decoding is positional. Only share immutable columns if every field matches in order.
+		cols := p.relationMessageMapping[id].Columns
+		if slices.EqualFunc(cols, rel.Columns, func(a, b *pglogrepl.RelationMessageColumn) bool { return *a == *b }) {
+			rel.Columns = cols
+			return
+		}
+	}
+	if len(ids) < maxLayoutsPerParent {
+		p.layoutRepresentatives[mappedRelID] = append(ids, rel.RelationID)
+	}
 }
 
 // relationMessageFor returns the layout to decode a tuple of relation tupleRelID with, keyed by the tuple's own
