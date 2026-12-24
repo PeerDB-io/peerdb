@@ -317,9 +317,20 @@ func TestPublicationMembershipFastPath(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, explicit, ok)
 		validateErr := connector.CheckSourceTables(ctx, tables, mappings, pub, false, nil)
-		addErr := connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
-			PublicationName: pub, AdditionalTables: mappings,
-		})
+		var addErr error
+		for range 30 {
+			savepoint, err := tx.Begin(ctx)
+			require.NoError(t, err)
+			addErr = connector.AddTablesToReplication(ctx, &protos.AddTablesToReplicationInput{
+				PublicationName: pub, AdditionalTables: mappings,
+			})
+			require.NoError(t, savepoint.Rollback(ctx))
+			// FOR ALL TABLES can fail on tables that other tests drop, fixed in Postgres 16.15, 17.11 and 18.6
+			// https://github.com/postgres/postgres/commit/63e7a0d2c3
+			if addErr == nil || !strings.Contains(addErr.Error(), "could not open relation with OID") {
+				break
+			}
+		}
 		if missing == "" {
 			require.NoError(t, validateErr)
 			require.NoError(t, addErr)
