@@ -99,6 +99,13 @@ func (h *FlowRequestHandler) validateCDCMirrorImpl(
 			fmt.Errorf("invalid config: initial_snapshot_only is true but do_initial_snapshot is false"))
 	}
 
+	if len(connectionConfigs.TableMappings) == 0 {
+		return nil, NewFailedPreconditionApiError(errors.New("at least one table mapping is required"),
+			NewMirrorErrorInfo(map[string]string{
+				common.ErrorMetadataOffendingField: "table_mappings",
+			}))
+	}
+
 	if cronExpr := connectionConfigs.GetBigqueryCdcConfig().GetQueryCdc().GetSyncCron(); cronExpr != "" {
 		if _, err := common.ParseSyncCron(cronExpr); err != nil {
 			return nil, NewInvalidArgumentApiError(fmt.Errorf("invalid sync_cron %q: %w", cronExpr, err),
