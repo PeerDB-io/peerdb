@@ -406,18 +406,24 @@ func (c *PostgresConnector) GetVersion(ctx context.Context) (string, error) {
 }
 
 func (c *PostgresConnector) GetDatabaseVariant(ctx context.Context) (protos.DatabaseVariant, error) {
-	// First check for Aurora by trying to look up aurora_version()
-	var isAurora bool
-	err := c.conn.QueryRow(ctx, "SELECT to_regproc('pg_catalog.aurora_version') IS NOT NULL").Scan(&isAurora)
-	if err != nil {
-		c.logger.Error("failed to query to_regproc for determining variant", slog.Any("error", err))
+	// Aurora also has rds.* settings, rule out first
+	// ubi_wal_listener and pg_stat_ch can each exist outside ClickHouse Managed Postgres, require both
+	var isAurora, isClickHouseManaged bool
+	if err := c.conn.QueryRow(ctx, `
+		SELECT to_regproc('pg_catalog.aurora_version') IS NOT NULL,
+			EXISTS (SELECT FROM pg_roles WHERE rolname = 'ubi_wal_listener')
+			AND EXISTS (SELECT FROM pg_settings WHERE name = 'pg_stat_ch.extra_attributes' AND setting != '')`,
+	).Scan(&isAurora, &isClickHouseManaged); err != nil {
+		c.logger.Error("failed to query function and role markers for determining variant", slog.Any("error", err))
 		return protos.DatabaseVariant_VARIANT_UNKNOWN, err
 	}
 	if isAurora {
 		return protos.DatabaseVariant_AWS_AURORA, nil
 	}
+	if isClickHouseManaged {
+		return protos.DatabaseVariant_CLICKHOUSE_MANAGED_POSTGRES, nil
+	}
 
-	// It's not Aurora - continue checking other variants
 	settingsQuery := `
 		SELECT name, setting
 		FROM pg_settings
