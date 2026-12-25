@@ -917,18 +917,11 @@ func writeAvroFileCompressed(
 	require.NoError(t, err)
 	defer encoder.Close()
 
-	avroFields := avroSchema.Schema.Root().Fields
-	avroFieldNames := make([]string, len(avroFields))
-	for i := range avroFields {
-		avroFieldNames[i] = avroFields[i].Name
-	}
-
 	avroConverter, err := NewQRecordAvroConverter(
 		context.Background(),
 		env,
 		avroSchema,
 		protos.DBType_CLICKHOUSE,
-		avroFieldNames,
 		nil,
 	)
 	require.NoError(t, err)
@@ -940,7 +933,7 @@ func writeAvroFileCompressed(
 	for range numRecords {
 		record := genRecord()
 
-		avroMap, size, err := avroConverter.Convert(
+		avroRecord, size, err := avroConverter.Convert(
 			context.Background(),
 			env,
 			record,
@@ -950,7 +943,7 @@ func writeAvroFileCompressed(
 			true,
 		)
 		require.NoError(t, err)
-		err = encoder.Encode(avroMap)
+		err = encoder.Encode(avroRecord)
 		require.NoError(t, err)
 
 		bytes += size
