@@ -347,28 +347,33 @@ func (c *ClickHouseConnector) execWithLogging(ctx context.Context, query string)
 	return c.exec(ctx, query)
 }
 
+// findDestinationColumn looks up the ClickHouse column a source column is written to,
+// which is the mapped destination name when one is configured
+func findDestinationColumn(
+	srcColName string, dstSchema []peerdb_clickhouse.ClickHouseColumn, columns []*protos.ColumnSetting,
+) (peerdb_clickhouse.ClickHouseColumn, bool) {
+	dstColName := resolveDestinationColumnName(srcColName, columns)
+	idx := slices.IndexFunc(dstSchema, func(dstField peerdb_clickhouse.ClickHouseColumn) bool {
+		return dstField.Name == dstColName
+	})
+	if idx < 0 {
+		return peerdb_clickhouse.ClickHouseColumn{}, false
+	}
+	return dstSchema[idx], true
+}
+
 func (c *ClickHouseConnector) processTableComparison(dstTableName string, srcSchema *protos.TableSchema,
 	dstSchema []peerdb_clickhouse.ClickHouseColumn, peerDBColumns []string, tableMapping *protos.TableMapping,
 ) error {
 	for _, srcField := range srcSchema.Columns {
-		// if the column is mapped to a different name, find and use that name instead
-		colName := resolveDestinationColumnName(srcField.Name, tableMapping.GetColumns())
-		found := false
-		// compare either the source column name or the mapped destination column name to the ClickHouse schema
-		for _, dstField := range dstSchema {
-			// not doing type checks for now
-			if dstField.Name == colName {
-				if dstField.DefaultKind == "ALIAS" || dstField.DefaultKind == "MATERIALIZED" {
-					return fmt.Errorf("field %s in destination table %s is %s and doesn't support INSERTs",
-						srcField.Name, dstTableName, dstField.DefaultKind)
-				}
-
-				found = true
-				break
-			}
-		}
+		// not doing type checks for now
+		dstField, found := findDestinationColumn(srcField.Name, dstSchema, tableMapping.GetColumns())
 		if !found {
 			return fmt.Errorf("field %s not found in destination table %s", srcField.Name, dstTableName)
+		}
+		if dstField.DefaultKind == "ALIAS" || dstField.DefaultKind == "MATERIALIZED" {
+			return fmt.Errorf("field %s in destination table %s is %s and doesn't support INSERTs",
+				srcField.Name, dstTableName, dstField.DefaultKind)
 		}
 	}
 	foundPeerDBColumns := 0
