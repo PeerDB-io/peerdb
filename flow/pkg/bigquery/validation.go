@@ -122,26 +122,28 @@ const queryConcurrency = 8
 // tableColumnsQuery reads columns, keys and size of tables in one dataset,
 // excluding pseudo columns such as _PARTITIONTIME.
 const tableColumnsQuery = `SELECT
-  c.table_name, c.column_name, c.is_nullable, c.data_type, c.clustering_ordinal_position,
+  t.table_name, c.column_name, c.is_nullable, c.data_type, c.clustering_ordinal_position,
   k.ordinal_position AS pk_position, s.size_bytes
-FROM %[1]s.INFORMATION_SCHEMA.COLUMNS AS c
+FROM %[1]s.INFORMATION_SCHEMA.TABLES AS t
+LEFT JOIN %[1]s.INFORMATION_SCHEMA.COLUMNS AS c
+  ON c.table_name = t.table_name AND c.is_hidden = 'NO'
 LEFT JOIN %[1]s.INFORMATION_SCHEMA.TABLE_CONSTRAINTS AS tc
-  ON tc.table_name = c.table_name AND tc.constraint_type = 'PRIMARY KEY'
+  ON tc.table_name = t.table_name AND tc.constraint_type = 'PRIMARY KEY'
 LEFT JOIN %[1]s.INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
-  ON k.constraint_name = tc.constraint_name AND k.table_name = c.table_name AND k.column_name = c.column_name
+  ON k.constraint_name = tc.constraint_name AND k.table_name = t.table_name AND k.column_name = c.column_name
 LEFT JOIN %[1]s.__TABLES__ AS s
-  ON s.table_id = c.table_name
-WHERE c.table_name IN UNNEST(@table_names) AND c.is_hidden = 'NO'
-ORDER BY c.table_name, c.ordinal_position`
+  ON s.table_id = t.table_name
+WHERE t.table_name IN UNNEST(@table_names)
+ORDER BY t.table_name, c.ordinal_position`
 
 type tableColumnRow struct {
-	TableName          string             `bigquery:"table_name"`
-	ColumnName         string             `bigquery:"column_name"`
-	IsNullable         string             `bigquery:"is_nullable"`
-	DataType           string             `bigquery:"data_type"`
-	ClusteringPosition bigquery.NullInt64 `bigquery:"clustering_ordinal_position"`
-	PKPosition         bigquery.NullInt64 `bigquery:"pk_position"`
-	SizeBytes          bigquery.NullInt64 `bigquery:"size_bytes"`
+	TableName          string              `bigquery:"table_name"`
+	ColumnName         bigquery.NullString `bigquery:"column_name"`
+	IsNullable         bigquery.NullString `bigquery:"is_nullable"`
+	DataType           bigquery.NullString `bigquery:"data_type"`
+	ClusteringPosition bigquery.NullInt64  `bigquery:"clustering_ordinal_position"`
+	PKPosition         bigquery.NullInt64  `bigquery:"pk_position"`
+	SizeBytes          bigquery.NullInt64  `bigquery:"size_bytes"`
 }
 
 // GetTables reads table info with one INFORMATION_SCHEMA query per dataset.
@@ -275,23 +277,29 @@ func getDatasetTables(
 				info.SizeBytes = row.SizeBytes.Int64
 			}
 		}
-		fieldType, repeated := fieldTypeFromDataType(row.DataType)
-		info.Columns[row.ColumnName] = ColumnInfo{
+		// the LEFT JOIN yields a single row with NULL columns for a table that has none
+		if !row.ColumnName.Valid {
+			result[row.TableName] = info
+			continue
+		}
+		columnName := row.ColumnName.StringVal
+		fieldType, repeated := fieldTypeFromDataType(row.DataType.StringVal)
+		info.Columns[columnName] = ColumnInfo{
 			Type:       fieldType,
-			DataType:   row.DataType,
+			DataType:   row.DataType.StringVal,
 			IsRepeated: repeated,
-			IsNullable: strings.EqualFold(row.IsNullable, "YES"),
+			IsNullable: strings.EqualFold(row.IsNullable.StringVal, "YES"),
 			IsPK:       row.PKPosition.Valid,
 		}
-		info.ColumnNames = append(info.ColumnNames, row.ColumnName)
+		info.ColumnNames = append(info.ColumnNames, columnName)
 		result[row.TableName] = info
 
 		if row.PKPosition.Valid {
-			pks[row.TableName] = append(pks[row.TableName], positionedColumn{row.ColumnName, row.PKPosition.Int64})
+			pks[row.TableName] = append(pks[row.TableName], positionedColumn{columnName, row.PKPosition.Int64})
 		}
 		if row.ClusteringPosition.Valid {
 			clustering[row.TableName] = append(clustering[row.TableName],
-				positionedColumn{row.ColumnName, row.ClusteringPosition.Int64})
+				positionedColumn{columnName, row.ClusteringPosition.Int64})
 		}
 	}
 

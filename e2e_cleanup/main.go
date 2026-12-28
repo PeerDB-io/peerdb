@@ -122,7 +122,7 @@ func CleanupBQ(ctx context.Context) {
 	defer CheckedClose(client)
 
 	datasets := client.Datasets(ctx)
-	datasetPrefix := config["dataset_id"]
+	datasetPrefix := config["dataset_id"] + "_"
 	for {
 		ds, err := datasets.Next()
 		if handleIteratorError(err) {
