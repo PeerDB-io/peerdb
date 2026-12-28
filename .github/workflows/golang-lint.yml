@@ -37,15 +37,17 @@ jobs:
           version: v2.15.0
           working-directory: ./flow
           args: --timeout=10m
+      # Don't reinstall: overwriting the binary fails with "Text file busy" if the previous step's
+      # golangci-lint is still running.
       - name: golangci-lint flow/pkg
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0
+          install-mode: none
           working-directory: ./flow/pkg
           args: --config=../.golangci.yml --timeout=10m
       - name: golangci-lint e2e_cleanup
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0
+          install-mode: none
           working-directory: ./e2e_cleanup
           args: --timeout=10m
