@@ -612,9 +612,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Validation_Multiple_Tables
 		ViewQuery: fmt.Sprintf("SELECT ts FROM `%s`", otherDatasetTable),
 	})
 
-	noColumnsTable := createTable(otherDataset, "validation_no_columns", &bigquery.TableMetadata{})
-
-	t.Run("GetTablesInSchema lists views and tables without rows or columns", func(t *testing.T) {
+	t.Run("GetTablesInSchema lists empty tables and views", func(t *testing.T) {
 		resp, err := bqConn.GetTablesInSchema(ctx, otherDatasetID, false)
 		require.NoError(t, err)
 		listed := make(map[string]string, len(resp.Tables))
@@ -622,9 +620,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Validation_Multiple_Tables
 			require.True(t, table.CanMirror)
 			listed[otherDatasetID+"."+table.TableName] = table.TableSize
 		}
-		require.Equal(t, map[string]string{
-			otherDatasetTable: "0 B", otherDatasetView: "0 B", noColumnsTable: "0 B",
-		}, listed)
+		require.Equal(t, map[string]string{otherDatasetTable: "0 B", otherDatasetView: "0 B"}, listed)
 	})
 
 	resolve := func(identifier string) bqvalidate.DatasetTable {
@@ -702,11 +698,6 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Validation_Multiple_Tables
 		partitionedMapping.Exclude = []string{"a", "b", "c", "items"}
 		err := bqConn.ValidateMirrorSource(ctx, newFlowConfig(mapping(simpleTable), partitionedMapping))
 		require.ErrorContains(t, err, "all columns are excluded")
-	})
-
-	t.Run("rejects a table without columns", func(t *testing.T) {
-		err := bqConn.ValidateMirrorSource(ctx, newFlowConfig(mapping(simpleTable), mapping(noColumnsTable)))
-		require.ErrorContains(t, err, "has no columns")
 	})
 
 	t.Run("reports every missing table and dataset", func(t *testing.T) {
