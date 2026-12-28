@@ -1362,34 +1362,71 @@ func TestMongoShutdownInProgressErrorShouldBeIgnored(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
-func TestMongosShutdownInProgressDuringHandshakeShouldBeIgnored(t *testing.T) {
-	shutdownErr := driver.Error{
-		Code:    91,
-		Name:    "ShutdownInProgress",
-		Message: "Mongos is in quiesce mode and will shut down",
-	}
-	connErr := topology.ConnectionError{Wrapped: fmt.Errorf("handshake failure: %w", shutdownErr)}
-	// the driver wraps network errors without a code, which hides the inner code from mongo.CommandError
+// mongoHandshakeError wraps an error the way the driver does when it fails to open a pooled connection:
+// the outer driver.Error and the mongo.CommandError copied from it have no code, name or message.
+func mongoHandshakeError(handshakeErr error) error {
 	networkErr := driver.Error{
-		//nolint:lll
-		Message: "connection() error occurred during connection handshake: handshake failure: (ShutdownInProgress) Mongos is in quiesce mode and will shut down",
-		Labels:  []string{driver.NetworkError},
-		Wrapped: connErr,
+		Labels:  []string{driver.ErrSystemOverloadedError, driver.ErrRetryableError, driver.NetworkError},
+		Wrapped: topology.ConnectionError{Wrapped: handshakeErr},
 	}
-	cmdErr := mongo.CommandError{
-		Code:    networkErr.Code,
-		Message: networkErr.Message,
-		Labels:  networkErr.Labels,
-		Name:    networkErr.Name,
-		Wrapped: networkErr,
+	cmdErr := mongo.CommandError{Labels: networkErr.Labels, Wrapped: networkErr}
+	return fmt.Errorf("connection to source down: %w", fmt.Errorf("failed to ping MongoDB: %w", cmdErr))
+}
+
+func TestMongoServerErrorDuringHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message string
+		class   ErrorClass
+		code    int32
+	}{
+		{
+			name:    "InterruptedDueToReplStateChange",
+			message: "Cannot register READ intent due to ReplStateChange.",
+			class:   ErrorRetryRecoverable,
+			code:    11602,
+		},
+		{
+			name:    "InterruptedAtShutdown",
+			message: "Cannot register READ intent due to Shutdown.",
+			class:   ErrorRetryRecoverable,
+			code:    11600,
+		},
+		{
+			name:    "ShutdownInProgress",
+			message: "Mongos is in quiesce mode and will shut down",
+			class:   ErrorIgnoreConnTemporary,
+			code:    91,
+		},
+		{name: "Unauthorized", message: "not authorized", class: ErrorNotifyConnectivity, code: 13},
+		{name: "InternalError", message: "unexpected failure", class: ErrorOther, code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverErr := driver.Error{Code: tc.code, Name: tc.name, Message: tc.message}
+			errorClass, errInfo := GetErrorClass(t.Context(), mongoHandshakeError(fmt.Errorf("handshake failure: %w", serverErr)))
+			require.Equal(t, tc.class, errorClass)
+			require.Equal(t, ErrorInfo{
+				Source: ErrorSourceMongoDB,
+				Code:   strconv.Itoa(int(tc.code)),
+			}, errInfo)
+		})
 	}
-	err := fmt.Errorf("connection to source down: %w", fmt.Errorf("failed to ping MongoDB: %w", cmdErr))
-	errorClass, errInfo := GetErrorClass(t.Context(), err)
-	assert.Equal(t, ErrorIgnoreConnTemporary, errorClass, "Unexpected error class")
-	assert.Equal(t, ErrorInfo{
+}
+
+func TestMongoHandshakeReadTimeoutShouldBeRecoverable(t *testing.T) {
+	readErr := topology.ConnectionError{
+		ConnectionID: "db.example.com:27017[-9]",
+		Wrapped: fmt.Errorf("incomplete read of message header: %w: client timed out waiting for server response: "+
+			"read tcp 192.0.2.78:60758->198.51.100.212:27017: i/o timeout", context.DeadlineExceeded),
+	}
+	// reading the hello response fails inside the handshake, so the driver wraps it as a network error twice
+	helloErr := driver.Error{Message: readErr.Error(), Labels: []string{driver.NetworkError}, Wrapped: readErr}
+	errorClass, errInfo := GetErrorClass(t.Context(), mongoHandshakeError(fmt.Errorf("handshake failure: %w", helloErr)))
+	require.Equal(t, ErrorRetryRecoverable, errorClass)
+	require.Equal(t, ErrorInfo{
 		Source: ErrorSourceMongoDB,
 		Code:   "0",
-	}, errInfo, "Unexpected error info")
+	}, errInfo)
 }
 
 func TestMongoPingWriteTimeoutShouldBeRecoverable(t *testing.T) {
