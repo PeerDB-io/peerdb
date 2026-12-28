@@ -44,7 +44,7 @@
     "react-chartjs-2": "^5.3.0",
     "react-dom": "^19.2.1",
     "react-select": "^5.10.1",
-    "react-spinners": "^0.17.0",
+    "react-spinners": "^0.18.0",
     "react-toastify": "^11.0.5",
     "styled-components": "^6.1.17",
     "swr": "^2.3.3",
