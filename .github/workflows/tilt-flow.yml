@@ -326,9 +326,14 @@ jobs:
       - run: go mod download
         working-directory: ./flow
 
+      # install.sh downloads Tilt with its own curl, which doesn't retry, so retry the whole script.
       - name: Install Tilt
         run: |
-          curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
+          set -o pipefail
+          for delay in 5 10 20 40 0; do
+            curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash && break
+            sleep "$delay"
+          done
           tilt version
 
       # Load the flow images built once by the caller, so Tilt runs them instead
