@@ -150,10 +150,13 @@ func GetTables(
 	ctx context.Context, client *bigquery.Client, projectID string, tables []DatasetTable,
 ) (map[DatasetTable]TableInfo, error) {
 	tablesByDataset := make(map[string][]string)
+	seen := make(map[DatasetTable]struct{}, len(tables))
 	for _, dt := range tables {
-		if !slices.Contains(tablesByDataset[dt.Dataset], dt.Table) {
-			tablesByDataset[dt.Dataset] = append(tablesByDataset[dt.Dataset], dt.Table)
+		if _, ok := seen[dt]; ok {
+			continue
 		}
+		seen[dt] = struct{}{}
+		tablesByDataset[dt.Dataset] = append(tablesByDataset[dt.Dataset], dt.Table)
 	}
 
 	var mu sync.Mutex
