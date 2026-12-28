@@ -23,13 +23,14 @@ import (
 )
 
 type WorkerSetupOptions struct {
-	TemporalHostPort                   string
-	TemporalNamespace                  string
-	TemporalMaxConcurrentActivities    int
-	TemporalMaxConcurrentWorkflowTasks int
-	EnableOtelMetrics                  bool
-	EnableOtelTraces                   bool
-	UseMaintenanceTaskQueue            bool
+	TemporalHostPort                         string
+	TemporalNamespace                        string
+	TemporalMaxConcurrentActivities          int
+	TemporalMaxConcurrentWorkflowTasks       int
+	TemporalMaxConcurrentWorkflowTaskPollers int
+	EnableOtelMetrics                        bool
+	EnableOtelTraces                         bool
+	UseMaintenanceTaskQueue                  bool
 }
 
 type WorkerSetupResponse struct {
@@ -108,11 +109,13 @@ func WorkerSetup(ctx context.Context, opts *WorkerSetupOptions) (*WorkerSetupRes
 		slog.String("taskQueue", taskQueue),
 		slog.Int("workflowConcurrency", opts.TemporalMaxConcurrentWorkflowTasks),
 		slog.Int("activityConcurrency", opts.TemporalMaxConcurrentActivities),
+		slog.Int("workflowTaskPollers", opts.TemporalMaxConcurrentWorkflowTaskPollers),
 	)
 	w := worker.New(c, taskQueue, worker.Options{
 		EnableSessionWorker:                    true,
 		MaxConcurrentActivityExecutionSize:     opts.TemporalMaxConcurrentActivities,
 		MaxConcurrentWorkflowTaskExecutionSize: opts.TemporalMaxConcurrentWorkflowTasks,
+		MaxConcurrentWorkflowTaskPollers:       opts.TemporalMaxConcurrentWorkflowTaskPollers,
 		OnFatalError: func(err error) {
 			slog.ErrorContext(ctx, "Peerflow Worker failed", slog.Any("error", err))
 		},
