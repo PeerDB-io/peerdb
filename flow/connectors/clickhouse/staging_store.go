@@ -12,6 +12,9 @@ const stagingFormat = "Avro"
 // to spot in bucket listings if a test object is ever leaked.
 const stagingCheckObjectPrefix = "_peerdb_check_"
 
+// stagingDeleteParallelism is kept low because concurrent cleanups can share a bucket's rate limits.
+const stagingDeleteParallelism = 16
+
 // StagingStore abstracts cloud storage used for staging Avro files.
 // Files are written by PeerDB and read by ClickHouse via table functions
 // (s3(), url(), etc.).

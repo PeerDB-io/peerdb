@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
@@ -181,6 +182,10 @@ func (s *s3StagingStore) DeletePrefix(ctx context.Context, prefix string) error 
 	logger.Info("Deleting objects from S3",
 		slog.String("bucket", s.bucket), slog.String("prefix", prefix))
 
+	startTime := time.Now()
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(stagingDeleteParallelism)
+	var numObjects int
 	pages := s3.NewListObjectsV2Paginator(s3svc, &s3.ListObjectsV2Input{
 		Bucket: aws.String(s.bucket),
 		Prefix: aws.String(prefix),
@@ -188,21 +193,30 @@ func (s *s3StagingStore) DeletePrefix(ctx context.Context, prefix string) error 
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to list objects from bucket: %w", err)
+			listErr := exceptions.NewS3Error(fmt.Errorf("failed to list objects from bucket: %w", err))
+			return errors.Join(listErr, group.Wait())
 		}
 
 		for _, object := range page.Contents {
-			if _, err = s3svc.DeleteObject(ctx, &s3.DeleteObjectInput{
-				Bucket: aws.String(s.bucket),
-				Key:    object.Key,
-			}); err != nil {
-				return fmt.Errorf("failed to delete object from bucket: %w", err)
-			}
+			numObjects++
+			group.Go(func() error {
+				if _, err := s3svc.DeleteObject(groupCtx, &s3.DeleteObjectInput{
+					Bucket: aws.String(s.bucket),
+					Key:    object.Key,
+				}); err != nil {
+					return exceptions.NewS3Error(fmt.Errorf("failed to delete object %s from bucket: %w", aws.ToString(object.Key), err))
+				}
+				return nil
+			})
 		}
+	}
+	if err := group.Wait(); err != nil {
+		return err
 	}
 
 	logger.Info("Deleted objects from S3",
-		slog.String("bucket", s.bucket), slog.String("prefix", prefix))
+		slog.String("bucket", s.bucket), slog.String("prefix", prefix),
+		slog.Int("objects", numObjects), slog.Duration("duration", time.Since(startTime)))
 	return nil
 }
 

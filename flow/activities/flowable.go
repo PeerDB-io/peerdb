@@ -1019,6 +1019,11 @@ func (a *FlowableActivity) ConsolidateQRepPartitions(ctx context.Context, config
 }
 
 func (a *FlowableActivity) CleanupQRepFlow(ctx context.Context, config *protos.QRepConfig) error {
+	shutdown := common.HeartbeatRoutine(ctx, func() string {
+		return "cleaning up qrep flow"
+	})
+	defer shutdown()
+
 	ctx = context.WithValue(ctx, shared.FlowNameKey, config.FlowJobName)
 	dstConn, dstClose, err := connectors.GetByNameAs[connectors.QRepConsolidateConnector](
 		ctx, config.Env, a.CatalogPool, config.DestinationName)
