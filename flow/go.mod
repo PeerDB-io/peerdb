@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go v0.123.0
 	cloud.google.com/go/auth v0.24.7
 	cloud.google.com/go/bigquery v1.86.5
-	cloud.google.com/go/cloudsqlconn v1.27.3
+	cloud.google.com/go/cloudsqlconn v1.27.2
 	cloud.google.com/go/compute/metadata v0.10.0
 	cloud.google.com/go/kms v1.38.0
 	cloud.google.com/go/pubsub/v2 v2.3.0
@@ -44,7 +44,7 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
 	github.com/jackc/pglogrepl v0.0.0-20261204222550-53adf47f3b05
-	github.com/jackc/pgx/v5 v5.13.1-0.20261201022349-91e614867db0
+	github.com/jackc/pgx/v5 v5.13.0
 	github.com/json-iterator/go v1.1.12
 	github.com/lestrrat-go/httprc/v3 v3.0.6
 	github.com/lestrrat-go/jwx/v3 v3.5.1
