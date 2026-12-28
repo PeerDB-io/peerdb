@@ -2545,13 +2545,16 @@ func (s APITestSuite) TestCancelTableLevelResync() {
 
 	// Only count waiters on this table's lock. LOCK TABLE assigns an xid to lockTx, so concurrent
 	// tests creating replication slots also wait on lockTx and show up in pg_blocking_pids.
+	// Match the schema name because other tests can wait on this table too, by reading
+	// pg_publication_tables for a FOR ALL TABLES publication.
 	sourceReadBlocked := func() bool {
 		var blocked bool
 		require.NoError(s.t, pgSource.Conn().QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM pg_locks
-				WHERE locktype = 'relation' AND relation = $1::text::regclass AND NOT granted
-			)`, source).Scan(&blocked))
+				SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+				WHERE l.locktype = 'relation' AND l.relation = $1::text::regclass AND NOT l.granted
+					AND strpos(a.query, $2) > 0
+			)`, source, Schema(s)).Scan(&blocked))
 		return blocked
 	}
 	EnvWaitFor(s.t, env, 3*time.Minute, "wait for table resync to block on source table lock", func() bool {
