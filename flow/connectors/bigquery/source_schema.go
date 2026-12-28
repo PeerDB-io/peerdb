@@ -12,6 +12,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
 	"github.com/PeerDB-io/peerdb/flow/internal"
+	bqvalidate "github.com/PeerDB-io/peerdb/flow/pkg/bigquery"
 	"github.com/PeerDB-io/peerdb/flow/shared/datatypes"
 )
 
@@ -113,7 +114,7 @@ func (c *BigQueryConnector) GetTablesInSchema(ctx context.Context, schema string
 		return nil, fmt.Errorf("failed to get dataset metadata for %s: %w", schema, err)
 	}
 
-	var tables []*protos.TableResponse
+	var tableRefs []bqvalidate.DatasetTable
 	tablesIter := dataset.Tables(ctx)
 	for {
 		table, err := tablesIter.Next()
@@ -124,23 +125,21 @@ func (c *BigQueryConnector) GetTablesInSchema(ctx context.Context, schema string
 			return nil, fmt.Errorf("failed to list tables in dataset %s: %w", schema, err)
 		}
 
-		metadata, err := table.Metadata(ctx)
-		var tableSize string
-		if err != nil {
-			c.logger.Warn("failed to get table metadata for size calculation",
-				slog.String("table", table.TableID),
-				slog.Any("error", err))
-			tableSize = "Unknown"
-		} else {
-			tableSize = utils.HumanReadableBytes(metadata.NumBytes)
-		}
+		tableRefs = append(tableRefs, bqvalidate.DatasetTable{Dataset: schema, Table: table.TableID})
+	}
 
-		tableResponse := &protos.TableResponse{
-			TableName: table.TableID,
+	tablesInfo, err := bqvalidate.GetTables(ctx, c.client, c.projectID, tableRefs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get table info in dataset %s: %w", schema, err)
+	}
+
+	tables := make([]*protos.TableResponse, 0, len(tableRefs))
+	for _, ref := range tableRefs {
+		tables = append(tables, &protos.TableResponse{
+			TableName: ref.Table,
 			CanMirror: true,
-			TableSize: tableSize,
-		}
-		tables = append(tables, tableResponse)
+			TableSize: utils.HumanReadableBytes(tablesInfo[ref].SizeBytes),
+		})
 	}
 
 	return &protos.SchemaTablesResponse{

@@ -6,12 +6,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cloud.google.com/go/bigquery"
@@ -19,8 +22,11 @@ import (
 	pubsubpb "cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/youmark/pkcs8"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func CheckedClose(closer io.Closer) {
@@ -77,7 +83,18 @@ func handleIteratorError(err error) bool {
 	return false
 }
 
-func CleanupBQ(ctx context.Context) {
+// running tests may delete their own resources at the same time
+func ignoreGCPNotFound(err error) error {
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == http.StatusNotFound {
+		return nil
+	}
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
+}
+
+func gcpConfig() (map[string]string, []byte) {
 	config, err := ParseJsonKeyVal[map[string]string](os.Getenv("TEST_BQ_CREDS"))
 	if err != nil {
 		panic(err)
@@ -85,15 +102,19 @@ func CleanupBQ(ctx context.Context) {
 
 	config["type"] = config["auth_type"]
 	delete(config, "auth_type")
-	config_json, err := json.Marshal(config)
+	configJSON, err := json.Marshal(config)
 	if err != nil {
 		panic(err)
 	}
+	return config, configJSON
+}
 
+func CleanupBQ(ctx context.Context) {
+	config, configJSON := gcpConfig()
 	client, err := bigquery.NewClient(
 		ctx,
 		config["project_id"],
-		option.WithAuthCredentialsJSON(option.ServiceAccount, config_json),
+		option.WithAuthCredentialsJSON(option.ServiceAccount, configJSON),
 	)
 	if err != nil {
 		panic(err)
@@ -108,25 +129,28 @@ func CleanupBQ(ctx context.Context) {
 			break
 		}
 
-		if strings.HasPrefix(ds.DatasetID, datasetPrefix) {
+		if strings.HasPrefix(ds.DatasetID, datasetPrefix) || strings.HasPrefix(ds.DatasetID, "validation_ds_bqch_") {
 			meta, err := ds.Metadata(ctx)
-			if err != nil {
+			if err := ignoreGCPNotFound(err); err != nil {
 				panic(err)
 			}
-			if meta.CreationTime.Before(time.Now().AddDate(0, 0, -1)) {
+			if meta != nil && meta.CreationTime.Before(time.Now().AddDate(0, 0, -1)) {
 				fmt.Printf("Deleting %s\n", ds.DatasetID)
-				if err := ds.DeleteWithContents(ctx); err != nil {
+				if err := ignoreGCPNotFound(ds.DeleteWithContents(ctx)); err != nil {
 					panic(err)
 				}
 			}
 		}
 	}
+}
 
-	// now pubsub too, lack metadata to avoid deleting currently running tests
+// lack metadata to avoid deleting currently running tests
+func CleanupPubSub(ctx context.Context) {
+	config, configJSON := gcpConfig()
 	psclient, err := pubsub.NewClient(
 		ctx,
 		config["project_id"],
-		option.WithAuthCredentialsJSON(option.ServiceAccount, config_json))
+		option.WithAuthCredentialsJSON(option.ServiceAccount, configJSON))
 	if err != nil {
 		panic(err)
 	}
@@ -139,7 +163,8 @@ func CleanupBQ(ctx context.Context) {
 			break
 		}
 		if strings.Contains(topic.Name, "/topics/e2e") {
-			if err := psclient.TopicAdminClient.DeleteTopic(ctx, &pubsubpb.DeleteTopicRequest{Topic: topic.Name}); err != nil {
+			err := psclient.TopicAdminClient.DeleteTopic(ctx, &pubsubpb.DeleteTopicRequest{Topic: topic.Name})
+			if err := ignoreGCPNotFound(err); err != nil {
 				panic(err)
 			}
 		}
@@ -152,9 +177,10 @@ func CleanupBQ(ctx context.Context) {
 			break
 		}
 		if strings.Contains(subscription.Name, "/subscriptions/e2e") {
-			if err := psclient.SubscriptionAdminClient.DeleteSubscription(ctx, &pubsubpb.DeleteSubscriptionRequest{
+			err := psclient.SubscriptionAdminClient.DeleteSubscription(ctx, &pubsubpb.DeleteSubscriptionRequest{
 				Subscription: subscription.Name,
-			}); err != nil {
+			})
+			if err := ignoreGCPNotFound(err); err != nil {
 				panic(err)
 			}
 		}
@@ -217,24 +243,40 @@ END;`)
 	}
 }
 
-func Handle() {
-	if r := recover(); r != nil {
-		fmt.Printf("ERROR %v %s\n", r, string(debug.Stack()))
-	}
+func run(ctx context.Context, name string, f func(context.Context)) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Printf("ERROR %s: %v %s\n", name, r, string(debug.Stack()))
+			ok = false
+		}
+	}()
+	f(ctx)
+	return true
 }
 
-func Run(ctx context.Context, wg *sync.WaitGroup, f func(context.Context)) {
-	defer wg.Done()
-	defer Handle()
-	f(ctx)
+func runAll() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for name, f := range map[string]func(context.Context){
+		"BigQuery":  CleanupBQ,
+		"Pub/Sub":   CleanupPubSub,
+		"Snowflake": CleanupSF,
+	} {
+		wg.Go(func() {
+			if !run(ctx, name, f) {
+				failed.Store(true)
+			}
+		})
+	}
+	wg.Wait()
+	return !failed.Load()
 }
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-	defer cancel()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go Run(ctx, &wg, CleanupBQ)
-	go Run(ctx, &wg, CleanupSF)
-	wg.Wait()
+	if !runAll() {
+		os.Exit(1)
+	}
 }

@@ -27,6 +27,12 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
+      # The workspace below raises e2e_cleanup's dependencies to flow's versions, hiding breakage.
+      - name: Build e2e_cleanup standalone
+        run: go build -o /dev/null .
+        working-directory: ./e2e_cleanup
+        env:
+          GOWORK: 'off'
       # flow/pkg's Ruleguard config imports flow/generated/protos, so lint needs
       # both modules in a workspace. e2e_cleanup is linted under it too.
       - name: Configure Go workspace
