@@ -12,6 +12,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 
 	"github.com/PeerDB-io/peerdb/flow/internal"
@@ -21,6 +22,9 @@ import (
 )
 
 const gcsSignedURLExpiry = 1 * time.Hour
+
+// gcsDeleteMaxAttempts makes sustained throttling surface as an error, client retries are unlimited by default.
+const gcsDeleteMaxAttempts = 5
 
 // gcsStagingStore implements StagingStore for Google Cloud Storage using
 // native GCS SDK and signed URLs for ClickHouse reads.
@@ -103,22 +107,39 @@ func (g *gcsStagingStore) DeletePrefix(ctx context.Context, prefix string) error
 	logger.Info("Deleting objects from GCS",
 		slog.String("bucket", g.bucket), slog.String("prefix", prefix))
 
-	it := g.client.Bucket(g.bucket).Objects(ctx, &storage.Query{Prefix: prefix})
+	startTime := time.Now()
+	// deletes aren't retried by default
+	bucket := g.client.Bucket(g.bucket).Retryer(
+		storage.WithPolicy(storage.RetryAlways), storage.WithMaxAttempts(gcsDeleteMaxAttempts))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(stagingDeleteParallelism)
+	var numObjects int
+	it := bucket.Objects(ctx, &storage.Query{Prefix: prefix})
 	for {
 		attrs, err := it.Next()
-		if err == iterator.Done {
+		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
-			return exceptions.NewGCSError(fmt.Errorf("failed to list GCS objects: %w", err))
+			listErr := exceptions.NewGCSError(fmt.Errorf("failed to list GCS objects: %w", err))
+			return errors.Join(listErr, group.Wait())
 		}
-		if err := g.client.Bucket(g.bucket).Object(attrs.Name).Delete(ctx); err != nil {
-			return exceptions.NewGCSError(fmt.Errorf("failed to delete GCS object %s: %w", attrs.Name, err))
-		}
+		numObjects++
+		group.Go(func() error {
+			err := bucket.Object(attrs.Name).Delete(groupCtx)
+			if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+				return exceptions.NewGCSError(fmt.Errorf("failed to delete GCS object %s: %w", attrs.Name, err))
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
 	}
 
 	logger.Info("Deleted objects from GCS",
-		slog.String("bucket", g.bucket), slog.String("prefix", prefix))
+		slog.String("bucket", g.bucket), slog.String("prefix", prefix),
+		slog.Int("objects", numObjects), slog.Duration("duration", time.Since(startTime)))
 	return nil
 }
 

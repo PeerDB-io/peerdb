@@ -1,15 +1,19 @@
 package connclickhouse
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/googleapis/gax-go/v2"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors/utils"
@@ -225,4 +229,47 @@ func TestGCSStagingStoreValidate_DeleteFailure(t *testing.T) {
 
 	err := newFakeGCSStore(t, server, "b", "p").Validate(t.Context())
 	require.ErrorContains(t, err, "failed to delete test object from GCS")
+}
+
+func TestGCSStagingStoreDeletePrefix_Throttling(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		throttled        int32
+		expectedAttempts int32
+		expectedErr      bool
+	}{
+		{name: "brief throttling is retried", throttled: 1, expectedAttempts: 2},
+		{
+			name: "sustained throttling fails", throttled: gcsDeleteMaxAttempts,
+			expectedAttempts: gcsDeleteMaxAttempts, expectedErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method != http.MethodDelete:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"items":[{"name":"stage/flow/a"}]}`))
+				case attempts.Add(1) <= tt.throttled:
+					w.WriteHeader(http.StatusTooManyRequests)
+				default:
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			defer server.Close()
+			store := newFakeGCSStore(t, server, "b", "stage")
+			store.client.SetRetry(storage.WithBackoff(gax.Backoff{Initial: time.Millisecond, Max: time.Millisecond}))
+
+			err := store.DeletePrefix(t.Context(), "stage/flow")
+			require.Equal(t, tt.expectedAttempts, attempts.Load())
+			if !tt.expectedErr {
+				require.NoError(t, err)
+				return
+			}
+			apiErr, ok := errors.AsType[*googleapi.Error](err)
+			require.True(t, ok, "expected googleapi.Error, got %v", err)
+			require.Equal(t, http.StatusTooManyRequests, apiErr.Code)
+		})
+	}
 }
