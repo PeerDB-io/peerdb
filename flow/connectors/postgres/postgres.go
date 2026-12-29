@@ -45,6 +45,7 @@ type PostgresConnector struct {
 	Config                 *protos.PostgresConfig
 	hushWarnOID            map[uint32]struct{}
 	relationMessageMapping model.RelationMessageMapping
+	layoutRepresentatives  map[uint32][]uint32 // Child IDs index relationMessageMapping and share its lifetime.
 	typeMap                *pgtype.Map
 	ssh                    *utils.SSHTunnel
 	conn                   *pgx.Conn
