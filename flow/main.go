@@ -83,6 +83,13 @@ func main() {
 		Sources: cli.EnvVars("TEMPORAL_MAX_CONCURRENT_WORKFLOW_TASKS"),
 	}
 
+	temporalMaxConcurrentWorkflowTaskPollersFlag := &cli.IntFlag{
+		Name:    "temporal-max-concurrent-workflow-task-pollers",
+		Value:   0,
+		Usage:   "Temporal: number of workflow task pollers, at least 2, or 0 for the SDK default",
+		Sources: cli.EnvVars("TEMPORAL_MAX_CONCURRENT_WORKFLOW_TASK_POLLERS"),
+	}
+
 	maintenanceModeWorkflowFlag := &cli.StringFlag{
 		Name:    "run-maintenance-flow",
 		Value:   "",
@@ -198,13 +205,14 @@ func main() {
 				Name: "worker",
 				Action: func(ctx context.Context, clicmd *cli.Command) error {
 					res, err := cmd.WorkerSetup(ctx, &cmd.WorkerSetupOptions{
-						TemporalHostPort:                   clicmd.String(temporalHostPortFlag.Name),
-						TemporalNamespace:                  clicmd.String(temporalNamespaceFlag.Name),
-						TemporalMaxConcurrentActivities:    clicmd.Int(temporalMaxConcurrentActivitiesFlag.Name),
-						TemporalMaxConcurrentWorkflowTasks: clicmd.Int(temporalMaxConcurrentWorkflowTasksFlag.Name),
-						UseMaintenanceTaskQueue:            clicmd.Bool(useMaintenanceTaskQueueFlag.Name),
-						EnableOtelMetrics:                  clicmd.Bool(otelMetricsFlag.Name),
-						EnableOtelTraces:                   clicmd.Bool(otelTracesFlag.Name),
+						TemporalHostPort:                         clicmd.String(temporalHostPortFlag.Name),
+						TemporalNamespace:                        clicmd.String(temporalNamespaceFlag.Name),
+						TemporalMaxConcurrentActivities:          clicmd.Int(temporalMaxConcurrentActivitiesFlag.Name),
+						TemporalMaxConcurrentWorkflowTasks:       clicmd.Int(temporalMaxConcurrentWorkflowTasksFlag.Name),
+						TemporalMaxConcurrentWorkflowTaskPollers: clicmd.Int(temporalMaxConcurrentWorkflowTaskPollersFlag.Name),
+						UseMaintenanceTaskQueue:                  clicmd.Bool(useMaintenanceTaskQueueFlag.Name),
+						EnableOtelMetrics:                        clicmd.Bool(otelMetricsFlag.Name),
+						EnableOtelTraces:                         clicmd.Bool(otelTracesFlag.Name),
 					})
 					if err != nil {
 						return err
@@ -217,6 +225,7 @@ func main() {
 					temporalNamespaceFlag,
 					temporalMaxConcurrentActivitiesFlag,
 					temporalMaxConcurrentWorkflowTasksFlag,
+					temporalMaxConcurrentWorkflowTaskPollersFlag,
 					useMaintenanceTaskQueueFlag,
 					otelMetricsFlag,
 					otelTracesFlag,
