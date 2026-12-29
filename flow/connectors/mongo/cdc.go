@@ -301,6 +301,7 @@ type encodedMongoEvent struct {
 	maybeFullDocument    *bson.Raw
 	maybeBeforeDocument  *bson.Raw
 	operationType        operationType
+	databaseName         string
 	sourceTableName      string
 	destinationTableName string
 	documentKey          bson.Raw
@@ -390,6 +391,11 @@ func (c *MongoConnector) decodeEvent(
 		}
 
 		items.AddColumn(DefaultDocumentKeyColumnName, idQValue)
+		if c.sourceSchemaAsDestinationColumn {
+			// The database is MongoDB's equivalent of a source schema. It has to match the value the initial
+			// load writes (the namespace of the source table identifier), as it is part of the sorting key.
+			items.AddColumn(sourceSchemaColumnName, types.QValueString{Val: event.databaseName})
+		}
 
 		var record model.Record[model.RecordItems]
 		switch event.operationType {
@@ -815,6 +821,7 @@ func (c *MongoConnector) PullRecords(
 			maybeFullDocument:    changeEvent.FullDocument,
 			maybeBeforeDocument:  changeEvent.FullDocumentBeforeChange,
 			operationType:        operationType(changeEvent.OperationType),
+			databaseName:         changeEvent.Ns.Db,
 			sourceTableName:      sourceTableName,
 			destinationTableName: destinationTableName,
 			commitTimeNanos:      commitTimeNanos,
@@ -1028,6 +1035,10 @@ func (c *MongoConnector) SetupReplConn(ctx context.Context, env map[string]strin
 		return err
 	}
 	c.numDecodeWorkers = int(numParallelDecodeWorkers)
+	c.sourceSchemaAsDestinationColumn, err = internal.PeerDBSourceSchemaAsDestinationColumn(ctx, env)
+	if err != nil {
+		return fmt.Errorf("failed to get source schema as destination column setting: %w", err)
+	}
 	return nil
 }
 

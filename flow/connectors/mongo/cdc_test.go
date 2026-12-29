@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -644,6 +645,7 @@ func TestExcludedOperationTypes(t *testing.T) {
 	resolve := func(t *testing.T, env map[string]string) ([]operationType, error) {
 		t.Helper()
 		env["PEERDB_MONGODB_NUM_PARALLEL_DECODE_THREADS"] = "1"
+		env["PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN"] = "false"
 		connector := &MongoConnector{logger: internal.LoggerFromCtx(t.Context())}
 		if err := connector.SetupReplConn(t.Context(), env); err != nil {
 			return nil, err
@@ -909,3 +911,111 @@ func TestDecodeEventDeletePreimage(t *testing.T) {
 		require.JSONEq(t, "{}", docColumn(t, update.NewItems))
 	})
 }
+
+// Verifies every CDC record carries the database its event comes from when
+// PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN is enabled, and none does otherwise.
+func TestPullRecordsSourceSchemaAsDestinationColumn(t *testing.T) {
+	id := bson.NewObjectID()
+	databases := []string{"tenant_a", "tenant_b"}
+	operations := []operationType{operationTypeInsert, operationTypeUpdate, operationTypeReplace, operationTypeDelete}
+
+	pull := func(t *testing.T, enabled bool, structuredIngestion bool) []model.Record[model.RecordItems] {
+		t.Helper()
+		connector := &MongoConnector{logger: internal.LoggerFromCtx(t.Context()), metadataStore: &mockMetadataStore{}}
+		require.NoError(t, connector.SetupReplConn(t.Context(), map[string]string{
+			"PEERDB_MONGODB_EXCLUDED_OPERATION_TYPES":    "",
+			"PEERDB_MONGODB_NUM_PARALLEL_DECODE_THREADS": "1",
+			"PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN": strconv.FormatBool(enabled),
+		}))
+
+		// Both tenants use the same _id and the same destination table: only the database tells them apart.
+		var events []bson.Raw
+		for _, database := range databases {
+			for _, operation := range operations {
+				event := bson.D{
+					{Key: "ns", Value: bson.D{{Key: "db", Value: database}, {Key: "coll", Value: "events"}}},
+					{Key: "operationType", Value: string(operation)},
+					{Key: "documentKey", Value: bson.D{{Key: "_id", Value: id}}},
+					{Key: "clusterTime", Value: toBsonTs(time.Now())},
+				}
+				if operation != operationTypeDelete {
+					event = append(event, bson.E{Key: "fullDocument", Value: bson.D{
+						{Key: "_id", Value: id}, {Key: "name", Value: "Ada"},
+					}})
+				}
+				raw, err := bson.Marshal(event)
+				require.NoError(t, err)
+				events = append(events, raw)
+			}
+		}
+		connector.createChangeStream = func(
+			context.Context, mongo.Pipeline, ...options.Lister[options.ChangeStreamOptions],
+		) (ChangeStream, error) {
+			return &fixedChangeStream{events: events}, nil
+		}
+
+		mapping := model.SourceTableMapping{Name: "events"}
+		schemas := map[string]*protos.TableSchema{}
+		if structuredIngestion {
+			mapping.StructuredIngestionConfiguration = &protos.StructuredIngestionTableConfig{Enabled: true}
+			schemas["events"] = &protos.TableSchema{Columns: []*protos.FieldDescription{
+				{Name: DefaultDocumentKeyColumnName, Type: string(types.QValueKindString)},
+				{Name: "name", Type: string(types.QValueKindString), Nullable: true},
+			}}
+		}
+		req := &model.PullRecordsRequest[model.RecordItems]{
+			FlowJobName:            t.Name(),
+			RecordStream:           model.NewCDCStream[model.RecordItems](len(events)),
+			TableNameMapping:       map[string]model.SourceTableMapping{"tenant_a.events": mapping, "tenant_b.events": mapping},
+			TableNameSchemaMapping: schemas,
+			MaxBatchSize:           uint32(len(events)),
+			IdleTimeout:            time.Minute,
+			InternalVersion:        shared.InternalVersion_Latest,
+		}
+		otelManager, err := otel_metrics.NewOtelManager(t.Context(), "test", false, nil)
+		require.NoError(t, err)
+		require.NoError(t, connector.PullRecords(t.Context(), shared.CatalogPool{}, otelManager, req))
+
+		var records []model.Record[model.RecordItems]
+		for record := range req.RecordStream.GetRecords() {
+			records = append(records, record)
+		}
+		require.Len(t, records, len(databases)*len(operations))
+		return records
+	}
+
+	for _, structuredIngestion := range []bool{false, true} {
+		t.Run(fmt.Sprintf("structuredIngestion=%t", structuredIngestion), func(t *testing.T) {
+			t.Run("enabled", func(t *testing.T) {
+				for i, record := range pull(t, true, structuredIngestion) {
+					require.Equal(t, types.QValueString{Val: databases[i/len(operations)]},
+						record.GetItems().GetColumnValue(sourceSchemaColumnName), "record %d (%T)", i, record)
+				}
+			})
+			t.Run("disabled", func(t *testing.T) {
+				for i, record := range pull(t, false, structuredIngestion) {
+					require.Nil(t, record.GetItems().GetColumnValue(sourceSchemaColumnName), "record %d (%T)", i, record)
+				}
+			})
+		})
+	}
+}
+
+// fixedChangeStream is a ChangeStream that returns the given events in order.
+type fixedChangeStream struct {
+	events  []bson.Raw
+	current bson.Raw
+}
+
+func (cs *fixedChangeStream) Next(context.Context) bool {
+	if len(cs.events) == 0 {
+		return false
+	}
+	cs.current, cs.events = cs.events[0], cs.events[1:]
+	return true
+}
+
+func (cs *fixedChangeStream) ResumeToken() bson.Raw { return toResumeToken(time.Now()) }
+func (cs *fixedChangeStream) Err() error            { return context.DeadlineExceeded }
+func (cs *fixedChangeStream) Current() bson.Raw     { return cs.current }
+func (cs *fixedChangeStream) Close() error          { return nil }
