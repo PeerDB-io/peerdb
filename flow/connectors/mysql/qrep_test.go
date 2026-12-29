@@ -9,6 +9,7 @@ import (
 	"go.temporal.io/sdk/log"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/shared"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -18,6 +19,7 @@ func TestBuildSelectedColumns(t *testing.T) {
 		expectedSelectedColumns string
 		cols                    []*protos.FieldDescription
 		exclude                 []string
+		version                 uint32
 	}{
 		{
 			name: "no excluded columns, string enums",
@@ -106,11 +108,42 @@ func TestBuildSelectedColumns(t *testing.T) {
 			exclude:                 []string{"created_at"},
 			expectedSelectedColumns: "`id`, `status`",
 		},
+		{
+			name: "float32 column is promoted to double",
+			cols: []*protos.FieldDescription{
+				{Name: "id", Type: string(types.QValueKindInt32)},
+				{Name: "Ratio", Type: string(types.QValueKindFloat32)},
+				{Name: "total", Type: string(types.QValueKindFloat64)},
+			},
+			exclude:                 []string{},
+			version:                 shared.InternalVersion_MySQLSnapshotExactFloat,
+			expectedSelectedColumns: "`id`, `Ratio` * 1e0 AS `Ratio`, `total`",
+		},
+		{
+			name: "float32 column is read as is by older mirrors",
+			cols: []*protos.FieldDescription{
+				{Name: "id", Type: string(types.QValueKindInt32)},
+				{Name: "Ratio", Type: string(types.QValueKindFloat32)},
+			},
+			exclude:                 []string{},
+			version:                 shared.InternalVersion_MySQLSnapshotExactFloat - 1,
+			expectedSelectedColumns: "`id`, `Ratio`",
+		},
+		{
+			name: "float32 with exclude",
+			cols: []*protos.FieldDescription{
+				{Name: "id", Type: string(types.QValueKindInt32)},
+				{Name: "Ratio", Type: string(types.QValueKindFloat32)},
+			},
+			exclude:                 []string{"Ratio"},
+			version:                 shared.InternalVersion_MySQLSnapshotExactFloat,
+			expectedSelectedColumns: "`id`",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			selectedColumns := buildSelectedColumns(tc.cols, tc.exclude)
+			selectedColumns := buildSelectedColumns(tc.cols, tc.exclude, tc.version)
 			if selectedColumns != tc.expectedSelectedColumns {
 				t.Errorf("expected selected columns to be %s, but got %s", tc.expectedSelectedColumns, selectedColumns)
 			}
