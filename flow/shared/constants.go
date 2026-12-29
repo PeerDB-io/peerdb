@@ -59,6 +59,9 @@ const (
 	// Postgres to Postgres (PG type system): TRUNCATE on the source truncates the destination tables;
 	// older mirrors ignore it, as before
 	InternalVersion_PostgresTruncate
+	// MySQL: snapshot reads FLOAT columns with all their digits, matching CDC;
+	// older mirrors keep the values the server rounds in its text protocol
+	InternalVersion_MySQLSnapshotExactFloat
 
 	TotalNumberOfInternalVersions
 	InternalVersion_Latest = TotalNumberOfInternalVersions - 1

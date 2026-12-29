@@ -248,7 +248,7 @@ func (c *MySqlConnector) GetDefaultPartitionKeyForTables(
 	return output, nil
 }
 
-func buildSelectedColumns(cols []*protos.FieldDescription, exclude []string) string {
+func buildSelectedColumns(cols []*protos.FieldDescription, exclude []string, version uint32) string {
 	columns := make([]string, 0, len(cols))
 	for _, col := range cols {
 		if slices.Contains(exclude, col.Name) {
@@ -258,6 +258,9 @@ func buildSelectedColumns(cols []*protos.FieldDescription, exclude []string) str
 		converted := common.QuoteMySQLIdentifier(col.Name)
 		if col.Type == string(types.QValueKindUint16Enum) || col.Type == string(types.QValueKindUint64Set) {
 			converted = fmt.Sprintf("CAST(%s AS UNSIGNED) AS %s", converted, converted)
+		} else if col.Type == string(types.QValueKindFloat32) && version >= shared.InternalVersion_MySQLSnapshotExactFloat {
+			// the server rounds FLOAT to 6 significant digits when sending it as text, but not DOUBLE
+			converted = fmt.Sprintf("%s * 1e0 AS %s", converted, converted)
 		}
 		columns = append(columns, converted)
 	}
@@ -287,7 +290,7 @@ func (c *MySqlConnector) PullQRepRecords(
 			config.WatermarkTable, shared.ErrTableDoesNotExist)
 	}
 
-	selectedColumns := buildSelectedColumns(tableSchema.Columns, config.Exclude)
+	selectedColumns := buildSelectedColumns(tableSchema.Columns, config.Exclude, config.Version)
 	if selectedColumns == "" {
 		return 0, 0, fmt.Errorf("no columns selected for watermark table %s (check Exclude configuration)", config.WatermarkTable)
 	}
