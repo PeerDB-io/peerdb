@@ -233,7 +233,7 @@ func pullAndSyncCore[TPull connectors.CDCPullConnectorCore, TSync connectors.CDC
 			return nil, fmt.Errorf("failed to sync schema: %w", err)
 		}
 
-		return nil, internal.ApplySchemaDeltasToCatalog(ctx, a.CatalogPool, flowName, recordBatchSync.SchemaDeltas)
+		return nil, internal.ApplySchemaDeltasToCatalog(ctx, a.CatalogPool, flowName, syncBatchID, recordBatchSync.SchemaDeltas)
 	}
 
 	var res *model.SyncResponse
