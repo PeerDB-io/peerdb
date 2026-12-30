@@ -11,6 +11,8 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/pkg/testutil"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
@@ -58,4 +60,50 @@ func TestExtendedTimeToDateTime(t *testing.T) {
 			require.Nil(t, result)
 		})
 	}
+}
+
+// With primary key updates enabled, an update that carries no old row is stored with '{}' as match data.
+// It must not delete the row whose key is the zero value.
+func TestPrimaryUpdateWithoutOldRowKeepsZeroKey(t *testing.T) {
+	ctx := t.Context()
+	addr := fmt.Sprintf("%s:%d", testutil.ClickHouseTestHost(), testutil.ClickHouseTestPort())
+	ch, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}})
+	require.NoError(t, err)
+	defer ch.Close()
+
+	suffix := common.RandomString(8)
+	rawTable, dstTable := "raw_zero_key_"+suffix, "dst_zero_key_"+suffix
+	require.NoError(t, ch.Exec(ctx, fmt.Sprintf("CREATE TABLE %s %s ENGINE = MergeTree ORDER BY _peerdb_batch_id", rawTable, rawColumns)))
+	defer func() { require.NoError(t, ch.Exec(context.Background(), "DROP TABLE "+rawTable)) }()
+	require.NoError(t, ch.Exec(ctx, fmt.Sprintf(
+		"CREATE TABLE %s (id Int64, name String, _peerdb_is_deleted UInt8, _peerdb_version Int64)"+
+			" ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id", dstTable)))
+	defer func() { require.NoError(t, ch.Exec(context.Background(), "DROP TABLE "+dstTable)) }()
+
+	require.NoError(t, ch.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (_peerdb_timestamp, _peerdb_destination_table_name,
+		_peerdb_data, _peerdb_record_type, _peerdb_match_data, _peerdb_batch_id) VALUES
+		(10, '%[2]s', '{"id":0,"name":"zero"}', 0, '', 1),
+		(20, '%[2]s', '{"id":5,"name":"five"}', 0, '', 1),
+		(30, '%[2]s', '{"id":6,"name":"six"}', 0, '', 1),
+		(40, '%[2]s', '{"id":5,"name":"changed"}', 1, '{}', 1),
+		(50, '%[2]s', '{"id":7,"name":"six"}', 1, '{"id":6,"name":null}', 1)`, rawTable, dstTable)))
+
+	query, err := NewNormalizeQueryGenerator(
+		dstTable,
+		map[string]*protos.TableSchema{dstTable: {Columns: []*protos.FieldDescription{
+			{Name: "id", Type: string(types.QValueKindInt64), TypeModifier: -1},
+			{Name: "name", Type: string(types.QValueKindString), TypeModifier: -1},
+		}}},
+		[]*protos.TableMapping{{SourceTableIdentifier: "src", DestinationTableIdentifier: dstTable}},
+		1, 0,
+		true, false,
+		nil, rawTable, nil, false, "", 0, nil, protos.DBType_POSTGRES,
+	).BuildQuery(ctx)
+	require.NoError(t, err)
+	require.NoError(t, ch.Exec(ctx, query))
+
+	var live []string
+	require.NoError(t, ch.QueryRow(ctx, fmt.Sprintf(
+		"SELECT arraySort(groupArray(toString(id) || ':' || name)) FROM %s FINAL WHERE _peerdb_is_deleted = 0", dstTable)).Scan(&live))
+	require.Equal(t, []string{"0:zero", "5:changed", "7:six"}, live)
 }
