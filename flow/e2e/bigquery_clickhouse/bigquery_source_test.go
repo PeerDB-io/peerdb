@@ -7,14 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"cloud.google.com/go/bigquery"
 	"cloud.google.com/go/civil"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
 	"github.com/PeerDB-io/peerdb/flow/connectors"
@@ -81,6 +85,22 @@ var trips1kExpectedQValueColumns = map[string]types.QValueKind{
 	"dropoff_date":      types.QValueKindDate,
 }
 
+const (
+	// precreated data only, tests must not create tables here
+	permanentDataset = "do_not_remove_peerdb_source_test_dataset"
+	tripsTable       = "trips_1k"
+	tripsSourceTable = permanentDataset + "." + tripsTable
+
+	testDataset = "e2e_test_source_dataset"
+	// killed runs skip table cleanup
+	testDatasetTableExpiration = 24 * time.Hour
+)
+
+var (
+	ensureTestDatasetOnce sync.Once
+	errEnsureTestDataset  error
+)
+
 var stagingTestBucket = "gs://peerdb_bigquery_source_test_do_not_remove"
 
 func bigQueryTestStagingPath(s e2e.Suite, path string) string {
@@ -105,6 +125,7 @@ func SetupBigQueryClickhouseSuite(t *testing.T) BigQueryClickhouseSuite {
 // This assumes BigQuery config will be provided with access to:
 // - `do_not_remove_peerdb_source_test_dataset` dataset
 // - tables: `trips_1k` (more will be added as needed)
+// - permission to create datasets
 // - `gs://peerdb_bigquery_source_test_do_not_remove` bucket is accessible
 // with sufficient permissions
 func setupBigQuerySource(t *testing.T) (*bigQuerySource, error) {
@@ -114,14 +135,9 @@ func setupBigQuerySource(t *testing.T) (*bigQuerySource, error) {
 		stagingTestBucket = v
 	}
 
-	helper, err := e2e.NewBigQueryTestHelper(t, "do_not_remove_peerdb_source_test_dataset")
+	helper, err := e2e.NewBigQueryTestHelper(t, testDataset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create BigQuery helper: %w", err)
-	}
-
-	conn, err := connbigquery.NewBigQueryConnector(t.Context(), helper.Config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create BigQuery connector: %w", err)
 	}
 
 	bqsa, err := connbigquery.NewBigQueryServiceAccount(helper.Config)
@@ -134,12 +150,38 @@ func setupBigQuerySource(t *testing.T) (*bigQuerySource, error) {
 		return nil, fmt.Errorf("failed to create BigQuery client: %w", err)
 	}
 
+	ensureTestDatasetOnce.Do(func() {
+		errEnsureTestDataset = ensureTestDataset(t.Context(), client.DatasetInProject(helper.Config.ProjectId, testDataset))
+	})
+	if errEnsureTestDataset != nil {
+		return nil, errEnsureTestDataset
+	}
+
+	conn, err := connbigquery.NewBigQueryConnector(t.Context(), helper.Config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create BigQuery connector: %w", err)
+	}
+
 	return &bigQuerySource{
 		conn:   conn,
 		config: helper.Config,
 		helper: helper,
 		client: client,
 	}, nil
+}
+
+func ensureTestDataset(ctx context.Context, dataset *bigquery.Dataset) error {
+	err := dataset.Create(ctx, &bigquery.DatasetMetadata{
+		Location:               "US",
+		DefaultTableExpiration: testDatasetTableExpiration,
+	})
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == http.StatusConflict {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to create dataset %s: %w", dataset.DatasetID, err)
+	}
+	return nil
 }
 
 func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Connection() {
@@ -156,13 +198,19 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Connection() {
 	require.NoError(t, err, "should successfully get schemas/datasets")
 	require.NotEmpty(t, schemasResp.Schemas, "should have at least one dataset")
 
-	tablesResp, err := bqConn.GetTablesInSchema(ctx, source.config.DatasetId, false)
+	tablesResp, err := bqConn.GetTablesInSchema(ctx, permanentDataset, false)
 	require.NoError(t, err, "should successfully get tables in dataset")
-	require.NotNil(t, tablesResp, "tables response should not be nil")
+	tripsIdx := slices.IndexFunc(tablesResp.Tables, func(table *protos.TableResponse) bool { return table.TableName == tripsTable })
+	require.NotEqual(t, -1, tripsIdx, "%s should be listed", tripsTable)
+	require.True(t, tablesResp.Tables[tripsIdx].CanMirror)
+	require.Equal(t, "359.3 KB", tablesResp.Tables[tripsIdx].TableSize)
+
+	_, err = bqConn.GetTablesInSchema(ctx, e2e.AddSuffix(s, "missing_ds"), false)
+	require.Error(t, err, "listing a missing dataset should fail")
 
 	allTablesResp, err := bqConn.GetAllTables(ctx)
 	require.NoError(t, err, "should successfully get all tables")
-	require.NotNil(t, allTablesResp, "all tables response should not be nil")
+	require.Contains(t, allTablesResp.Tables, tripsSourceTable)
 }
 
 func (s BigQueryClickhouseSuite) Test_BigQuery_Source_CDC_Validation() {
@@ -180,7 +228,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_CDC_Validation() {
 	flowConfig := &protos.FlowConnectionConfigsCore{
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: "trips_1k_dst",
 				Engine:                     protos.TableEngine_CH_ENGINE_MERGE_TREE,
 				BigqueryCdcEventsFunction:  protos.BigqueryCdcEventsFunction_BIGQUERY_CDC_EVENTS_FUNCTION_APPENDS,
@@ -326,7 +374,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_CDC_Validation() {
 			}
 			defer func() {
 				for _, tableMapping := range flowConfig.TableMappings {
-					tableMapping.SourceTableIdentifier = source.config.DatasetId + ".trips_1k"
+					tableMapping.SourceTableIdentifier = tripsSourceTable
 					tableMapping.QueryCdcWatermarkColumn = ""
 					tableMapping.Engine = protos.TableEngine_CH_ENGINE_MERGE_TREE
 				}
@@ -345,7 +393,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_CDC_Validation() {
 			}
 			defer func() {
 				for _, tableMapping := range flowConfig.TableMappings {
-					tableMapping.SourceTableIdentifier = source.config.DatasetId + ".trips_1k"
+					tableMapping.SourceTableIdentifier = tripsSourceTable
 					tableMapping.QueryCdcWatermarkColumn = ""
 					tableMapping.Engine = protos.TableEngine_CH_ENGINE_MERGE_TREE
 					tableMapping.Columns = nil
@@ -370,7 +418,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Staging_Path_Required() {
 		DoInitialSnapshot:   true,
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: "trips_1k_dst",
 			},
 		},
@@ -404,7 +452,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Staging_Path_Invalid_Forma
 				DoInitialSnapshot:   true,
 				TableMappings: []*protos.TableMapping{
 					{
-						SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+						SourceTableIdentifier:      tripsSourceTable,
 						DestinationTableIdentifier: "trips_1k_dst",
 					},
 				},
@@ -430,7 +478,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Staging_Path_Inaccessible(
 		DoInitialSnapshot:   true,
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: "trips_1k_dst",
 			},
 		},
@@ -482,7 +530,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_ValidateMirrorSource_Succe
 		DoInitialSnapshot:   true,
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: "trips_1k_dst",
 			},
 		},
@@ -560,6 +608,21 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Validation_Multiple_Tables
 		},
 	})
 
+	otherDatasetView := createTable(otherDataset, "validation_view", &bigquery.TableMetadata{
+		ViewQuery: fmt.Sprintf("SELECT ts FROM `%s`", otherDatasetTable),
+	})
+
+	t.Run("GetTablesInSchema lists empty tables and views", func(t *testing.T) {
+		resp, err := bqConn.GetTablesInSchema(ctx, otherDatasetID, false)
+		require.NoError(t, err)
+		listed := make(map[string]string, len(resp.Tables))
+		for _, table := range resp.Tables {
+			require.True(t, table.CanMirror)
+			listed[otherDatasetID+"."+table.TableName] = table.TableSize
+		}
+		require.Equal(t, map[string]string{otherDatasetTable: "0 B", otherDatasetView: "0 B"}, listed)
+	})
+
 	resolve := func(identifier string) bqvalidate.DatasetTable {
 		dt, err := bqvalidate.ResolveDatasetTable(identifier, source.config.DatasetId)
 		require.NoError(t, err)
@@ -621,7 +684,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Validation_Multiple_Tables
 		compositePKMapping := mapping(compositePKTable)
 		compositePKMapping.Engine = protos.TableEngine_CH_ENGINE_REPLACING_MERGE_TREE
 		err := bqConn.ValidateMirrorSource(ctx, newFlowConfig(
-			mapping(source.config.DatasetId+".trips_1k"),
+			mapping(tripsSourceTable),
 			mapping(simpleTable),
 			compositePKMapping,
 			mapping(partitionedTable),
@@ -663,7 +726,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Get_Columns() {
 	source := s.Source().(*bigQuerySource)
 	bqConn := source.conn
 
-	columnsResp, err := bqConn.GetColumns(ctx, 0, source.config.DatasetId, "trips_1k")
+	columnsResp, err := bqConn.GetColumns(ctx, 0, permanentDataset, tripsTable)
 	require.NoError(t, err, "should successfully get columns from trips_1k")
 	require.NotNil(t, columnsResp, "columns response should not be nil")
 	require.NotEmpty(t, columnsResp.Columns, "should have at least one column")
@@ -700,7 +763,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Get_Table_Schema() {
 
 	tableMappings := []*protos.TableMapping{
 		{
-			SourceTableIdentifier:      source.config.DatasetId + ".trips_1k",
+			SourceTableIdentifier:      tripsSourceTable,
 			DestinationTableIdentifier: "trips_1k_dst",
 		},
 	}
@@ -710,7 +773,7 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_Source_Get_Table_Schema() {
 	require.NotNil(t, schemas, "schemas should not be nil")
 	require.Len(t, schemas, 1, "should have one table schema")
 
-	tableSchema := schemas[source.config.DatasetId+".trips_1k"]
+	tableSchema := schemas[tripsSourceTable]
 	require.NotNil(t, tableSchema, "table schema should not be nil")
 	require.NotEmpty(t, tableSchema.Columns, "should have columns")
 	require.Equal(t, protos.TypeSystem_Q, tableSchema.System, "should use Q type system")
@@ -738,12 +801,12 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow() {
 	ctx := t.Context()
 
 	source := s.Source().(*bigQuerySource)
-	srcTable := "trips_1k"
+	srcTable := tripsTable
 	dstTable := "trips_1k_dst"
 
 	t.Logf("ClickHouse database: %s", s.Peer().Config.(*protos.Peer_ClickhouseConfig).ClickhouseConfig.Database)
 
-	count, err := source.helper.CountRowsWithDataset(ctx, source.config.DatasetId, srcTable, "")
+	count, err := source.helper.CountRowsWithDataset(ctx, permanentDataset, srcTable, "")
 	require.NoError(t, err, "should be able to count rows in source table")
 	require.Positive(t, count, "source table should have data")
 	t.Logf("Source table %s has %d rows", srcTable, count)
@@ -752,7 +815,7 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow() {
 		FlowJobName: e2e.AddSuffix(s, srcTable),
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      fmt.Sprintf("%s.%s", source.config.DatasetId, srcTable),
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: s.DestinationTable(dstTable),
 			},
 		},
@@ -810,12 +873,12 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow_Small_Partitions() {
 	t := s.T()
 
 	source := s.Source().(*bigQuerySource)
-	srcTable := "trips_1k"
+	srcTable := tripsTable
 	dstTable := "trips_1k_dst_small_partitions"
 
 	t.Logf("ClickHouse database: %s", s.Peer().Config.(*protos.Peer_ClickhouseConfig).ClickhouseConfig.Database)
 
-	count, err := source.helper.CountRowsWithDataset(t.Context(), source.config.DatasetId, srcTable, "")
+	count, err := source.helper.CountRowsWithDataset(t.Context(), permanentDataset, srcTable, "")
 	require.NoError(t, err, "should be able to count rows in source table")
 	require.Positive(t, count, "source table should have data")
 	t.Logf("Source table %s has %d rows", srcTable, count)
@@ -824,7 +887,7 @@ func (s BigQueryClickhouseSuite) Test_Trips_Flow_Small_Partitions() {
 		FlowJobName: e2e.AddSuffix(s, srcTable),
 		TableMappings: []*protos.TableMapping{
 			{
-				SourceTableIdentifier:      fmt.Sprintf("%s.%s", source.config.DatasetId, srcTable),
+				SourceTableIdentifier:      tripsSourceTable,
 				DestinationTableIdentifier: s.DestinationTable(dstTable),
 			},
 		},
@@ -1458,7 +1521,11 @@ func (s *bigQuerySource) Exec(ctx context.Context, sql string, args ...any) erro
 }
 
 func (s *bigQuerySource) GetRows(ctx context.Context, suffix string, table string, cols string) (*model.QRecordBatch, error) {
-	query := fmt.Sprintf("SELECT %s FROM `%s.%s.%s`", cols, s.config.ProjectId, s.config.DatasetId, table)
+	dataset := s.config.DatasetId
+	if table == tripsTable {
+		dataset = permanentDataset
+	}
+	query := fmt.Sprintf("SELECT %s FROM `%s.%s.%s`", cols, s.config.ProjectId, dataset, table)
 
 	orderByColumns := strings.TrimSpace(strings.Split(cols, ",")[0])
 	if orderByColumns != "" {
