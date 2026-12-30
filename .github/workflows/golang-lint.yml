@@ -25,7 +25,7 @@ jobs:
           packages: libgeos-dev
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       # The workspace below raises e2e_cleanup's dependencies to flow's versions, hiding breakage.
       - name: Build e2e_cleanup standalone
@@ -40,7 +40,7 @@ jobs:
       - name: golangci-lint flow
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: ./flow
           args: --timeout=10m
       # Don't reinstall: overwriting the binary fails with "Text file busy" if the previous step's
