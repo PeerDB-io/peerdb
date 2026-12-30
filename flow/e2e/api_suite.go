@@ -607,6 +607,25 @@ func (s APITestSuite) TestMirrorValidation_InvalidTableMappings() {
 	}
 }
 
+func (s APITestSuite) TestMirrorValidation_EmptyTableMappings() {
+	connectionGen := FlowConnectionGenerationConfig{
+		FlowJobName: "empty_table_mappings_" + s.suffix,
+		Destination: s.ch.Peer().Name,
+	}
+	flowConnConfig := connectionGen.GenerateFlowConnectionConfigs(s)
+	require.Empty(s.t, flowConnConfig.TableMappings)
+
+	_, err := s.ValidateCDCMirror(s.t.Context(), &protos.CreateCDCFlowRequest{ConnectionConfigs: flowConnConfig})
+	require.Error(s.t, err)
+	st, ok := status.FromError(err)
+	require.True(s.t, ok, "expected gRPC status error, got %T: %v", err, err)
+	require.Equal(s.t, codes.FailedPrecondition, st.Code())
+	require.Equal(s.t, "at least one table mapping is required", st.Message())
+
+	_, err = s.CreateCDCFlow(s.t.Context(), &protos.CreateCDCFlowRequest{ConnectionConfigs: flowConnConfig})
+	require.ErrorContains(s.t, err, "at least one table mapping is required")
+}
+
 // This is the canonical test that source validation is wired up.
 // Specific validaton tests go as integration tests in connectors or flow/pkg.
 func (s APITestSuite) TestMirrorValidation_MissingSourceTable() {
