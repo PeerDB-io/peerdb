@@ -200,6 +200,7 @@ type FlowConfigForLogging struct {
 	FlowName                      string `json:"flow_name"`
 	PipeId                        string `json:"pipe_id"`
 	PipeName                      string `json:"pipe_name"`
+	CreatedVia                    string `json:"created_via"`
 	SourcePeerName                string `json:"source_peer_name"`
 	PublicationName               string `json:"pg_publication_name"`          // postgres
 	ReplicationSlotName           string `json:"pg_replication_slot_name"`     // postgres
@@ -280,7 +281,10 @@ func GetFlowConfigLogEntries(
 	}
 
 	batch := pgx.Batch{}
-	batch.Queue(`SELECT DISTINCT ON (name) name, config_proto, tags FROM flows WHERE config_proto IS NOT NULL`)
+	// QRep mirrors keep a QRepConfig in config_proto, which does not parse as a CDC config. Their query_string
+	// is never NULL but is empty when they have no query, so coalesce(query_string, '') = '' would let them in.
+	batch.Queue(`SELECT DISTINCT ON (name) name, config_proto, tags FROM flows
+		WHERE config_proto IS NOT NULL AND query_string IS NULL`)
 	batch.Queue(`SELECT flow_name, destination_table_name, inserts_count, updates_count, deletes_count
 		FROM peerdb_stats.cdc_table_aggregate_counts`)
 	batch.Queue(`SELECT flow_name, table_name, table_schema FROM table_schema_mapping`)
@@ -375,6 +379,7 @@ func GetFlowConfigLogEntries(
 			NumTables:                   len(cfg.TableMappings),
 			PipeId:                      entry.tags[common.PipeIdTag],
 			PipeName:                    entry.tags[common.PipeNameTag],
+			CreatedVia:                  entry.tags[common.CreatedViaTag],
 		}
 		if bqCdc := cfg.GetBigqueryCdcConfig(); bqCdc != nil {
 			fc.BigqueryReplicationMethod = bqCdc.ReplicationMethod.String()

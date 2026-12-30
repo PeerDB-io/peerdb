@@ -29,6 +29,7 @@ import (
 	"github.com/PeerDB-io/peerdb/flow/model"
 	"github.com/PeerDB-io/peerdb/flow/pkg/common"
 	"github.com/PeerDB-io/peerdb/flow/shared"
+	"github.com/PeerDB-io/peerdb/flow/shared/telemetry"
 	"github.com/PeerDB-io/peerdb/flow/shared/types"
 )
 
@@ -870,9 +871,19 @@ func (s MongoClickhouseSuite) Test_QRep_Structured_Ingestion() {
 	}
 
 	tc := e2e.NewTemporalClient(t)
-	env := e2e.RunQRepFlowWorkflow(t, tc, newQRepConfig(srcTable, s.Source().GeneratePeer(t).Name, typedColumns))
+	qrepConfig := newQRepConfig(srcTable, s.Source().GeneratePeer(t).Name, typedColumns)
+	env := e2e.RunQRepFlowWorkflow(t, tc, qrepConfig)
 	e2e.EnvWaitForFinished(t, env, 3*time.Minute)
 	require.NoError(t, env.Error(t.Context()))
+
+	// this mirror has no query, so its query_string is empty rather than NULL: flow config logging must still skip it
+	catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(t.Context())
+	require.NoError(t, err)
+	logEntries, err := telemetry.GetFlowConfigLogEntries(t.Context(), catalogPool)
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(logEntries, func(e telemetry.FlowConfigLogEntry) bool {
+		return e.FlowConfig.FlowName == qrepConfig.FlowJobName
+	}))
 
 	// the destination table was created from the declared columns
 	peer := s.Peer()
