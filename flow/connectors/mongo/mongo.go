@@ -31,6 +31,7 @@ const (
 	DefaultDocumentKeyColumnName  = "_id"
 	DefaultFullDocumentColumnName = "doc"
 	LegacyFullDocumentColumnName  = "_full_document"
+	sourceSchemaColumnName        = "_peerdb_source_schema"
 )
 
 var protoReadPrefToString = map[protos.ReadPreference]string{
@@ -73,6 +74,8 @@ type MongoConnector struct {
 	clockOffset          time.Duration
 	numDecodeWorkers     int
 	clientUpdateLookup   bool
+	// sourceSchemaAsDestinationColumn makes CDC records carry their source database in sourceSchemaColumnName
+	sourceSchemaAsDestinationColumn bool
 }
 
 func NewMongoConnector(ctx context.Context, env map[string]string, config *protos.MongoConfig) (_ *MongoConnector, err error) {

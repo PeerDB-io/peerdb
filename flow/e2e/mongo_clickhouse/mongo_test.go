@@ -2002,6 +2002,93 @@ func (s MongoClickhouseSuite) Test_CDC() {
 	e2e.RequireEnvCanceled(t, env)
 }
 
+// Test_Source_Schema_As_Destination_Column replicates the same collection of two tenants, one database each,
+// into a single table. Documents share their _id across tenants, so only _peerdb_source_schema tells them apart.
+func (s MongoClickhouseSuite) Test_Source_Schema_As_Destination_Column() {
+	t := s.T()
+
+	srcTable := "test_source_schema"
+	dstTable := "test_source_schema_dst"
+	tenantA := e2e.GetTestDatabase(s.Suffix())
+	tenantB := tenantA + "_b"
+
+	adminClient := s.Source().(*e2e.MongoSource).AdminClient()
+	t.Cleanup(func() {
+		// the suite only drops its own database; t.Context() is already canceled at this point
+		_ = adminClient.Database(tenantB).Drop(context.Background())
+	})
+	collectionA := adminClient.Database(tenantA).Collection(srcTable)
+	collectionB := adminClient.Database(tenantB).Collection(srcTable)
+
+	tableMappings := make([]*protos.TableMapping, 0, 2)
+	for _, database := range []string{tenantA, tenantB} {
+		_, err := adminClient.Database(database).Collection(srcTable).InsertMany(t.Context(), []any{
+			bson.D{{Key: "_id", Value: "1"}, {Key: "val", Value: "init"}},
+			bson.D{{Key: "_id", Value: "2"}, {Key: "val", Value: "init"}},
+		})
+		require.NoError(t, err)
+		tableMappings = append(tableMappings, &protos.TableMapping{
+			SourceTableIdentifier:      database + "." + srcTable,
+			DestinationTableIdentifier: s.DestinationTable(dstTable),
+			ShardingKey:                "_id",
+		})
+	}
+
+	connectionGen := e2e.FlowConnectionGenerationConfig{
+		FlowJobName:   e2e.AddSuffix(s, srcTable),
+		TableMappings: tableMappings,
+		Destination:   s.Peer().Name,
+	}
+	flowConnConfig := s.generateFlowConnectionConfigsDefaultEnv(connectionGen)
+	flowConnConfig.DoInitialSnapshot = true
+	flowConnConfig.Env["PEERDB_SOURCE_SCHEMA_AS_DESTINATION_COLUMN"] = "true"
+
+	// waits for the destination to hold exactly these "database/_id/val" rows, in any order
+	waitForRows := func(env e2e.WorkflowRun, reason string, expected ...string) {
+		slices.Sort(expected)
+		var last []string
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s: expected %v, last seen %v", reason, expected, last)
+			}
+		}()
+		e2e.EnvWaitFor(t, env, time.Minute, reason, func() bool {
+			rows, err := s.GetRows(dstTable, "concat(_peerdb_source_schema, '/', _id, '/', doc.val::String)")
+			if err != nil {
+				t.Log(err)
+				return false
+			}
+			last = make([]string, 0, len(rows.Records))
+			for _, record := range rows.Records {
+				last = append(last, fmt.Sprint(record[0].Value()))
+			}
+			slices.Sort(last)
+			return slices.Equal(expected, last)
+		})
+	}
+
+	tc := e2e.NewTemporalClient(t)
+	env := e2e.ExecutePeerflow(t, tc, flowConnConfig)
+	waitForRows(env, "initial load",
+		tenantA+"/1/init", tenantA+"/2/init", tenantB+"/1/init", tenantB+"/2/init")
+
+	e2e.SetupCDCFlowStatusQuery(t, env, flowConnConfig)
+	_, err := collectionA.UpdateOne(t.Context(), bson.D{{Key: "_id", Value: "1"}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "val", Value: "updated"}}}})
+	require.NoError(t, err)
+	_, err = collectionB.DeleteOne(t.Context(), bson.D{{Key: "_id", Value: "2"}})
+	require.NoError(t, err)
+	for _, collection := range []*mongo.Collection{collectionA, collectionB} {
+		_, err = collection.InsertOne(t.Context(), bson.D{{Key: "_id", Value: "3"}, {Key: "val", Value: "cdc"}})
+		require.NoError(t, err)
+	}
+	waitForRows(env, "cdc",
+		tenantA+"/1/updated", tenantA+"/2/init", tenantA+"/3/cdc", tenantB+"/1/init", tenantB+"/3/cdc")
+
+	env.Cancel(t.Context())
+	e2e.RequireEnvCanceled(t, env)
+}
+
 func (s MongoClickhouseSuite) Test_CDC_Excluded_Operation_Types() {
 	t := s.T()
 
