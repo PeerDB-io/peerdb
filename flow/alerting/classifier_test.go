@@ -1220,7 +1220,7 @@ func TestErrIncorrectDataCannotParseJSONShouldNotify(t *testing.T) {
 	}, errInfo, "Unexpected error info")
 }
 
-func TestErrIncorrectDataCannotParseJSONFromPeerDBJSONCastShouldBeOther(t *testing.T) {
+func TestErrIncorrectDataCannotParseJSONFromPeerDBJSONCastShouldNotify(t *testing.T) {
 	execErr := peerdb_clickhouse.NewExecError(&clickhouse.Exception{
 		Code:    int32(chproto.ErrIncorrectData),
 		Message: "REDACTED",
@@ -1228,7 +1228,7 @@ func TestErrIncorrectDataCannotParseJSONFromPeerDBJSONCastShouldBeOther(t *testi
 	wrappedErr := shared.WrapError("failed to sync records",
 		exceptions.NewClickHouseQRepSyncError(execErr, "tbl", "db"))
 	errorClass, errInfo := GetErrorClass(t.Context(), wrappedErr)
-	assert.Equal(t, ErrorOther, errorClass, "Unexpected error class")
+	assert.Equal(t, ErrorUnsupportedDatatype, errorClass, "Unexpected error class")
 	assert.Equal(t, ErrorInfo{
 		Source: ErrorSourceClickHouse,
 		Code:   "117",
