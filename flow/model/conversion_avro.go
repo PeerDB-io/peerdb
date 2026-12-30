@@ -21,7 +21,6 @@ import (
 type QRecordAvroConverter struct {
 	logger                   log.Logger
 	Schema                   *QRecordAvroSchemaDefinition
-	ColNames                 []string
 	TargetDWH                protos.DBType
 	UnboundedNumericAsString bool
 	NullMismatchTracker      *NullMismatchTracker
@@ -32,7 +31,6 @@ func NewQRecordAvroConverter(
 	env map[string]string,
 	schema *QRecordAvroSchemaDefinition,
 	targetDWH protos.DBType,
-	colNames []string,
 	logger log.Logger,
 ) (*QRecordAvroConverter, error) {
 	var unboundedNumericAsString bool
@@ -47,7 +45,6 @@ func NewQRecordAvroConverter(
 	return &QRecordAvroConverter{
 		Schema:                   schema,
 		TargetDWH:                targetDWH,
-		ColNames:                 colNames,
 		logger:                   logger,
 		UnboundedNumericAsString: unboundedNumericAsString,
 	}, nil
@@ -61,8 +58,8 @@ func (qac *QRecordAvroConverter) Convert(
 	numericTruncator SnapshotTableNumericTruncator,
 	format internal.BinaryFormat,
 	calcSize bool,
-) (map[string]any, int64, error) {
-	m := make(map[string]any, len(qrecord))
+) (avro.ArrayRecord, int64, error) {
+	record := make(avro.ArrayRecord, len(qrecord))
 	s := int64(0)
 	for idx, val := range qrecord {
 		if typeConversion, ok := typeConversions[qac.Schema.Fields[idx].Name]; ok {
@@ -85,13 +82,13 @@ func (qac *QRecordAvroConverter) Convert(
 			return nil, 0, fmt.Errorf("failed to convert QValue to Avro-compatible value: %w", err)
 		}
 
-		m[qac.ColNames[idx]] = avroVal
+		record[idx] = avroVal
 		if calcSize {
 			s += size
 		}
 	}
 
-	return m, s, nil
+	return record, s, nil
 }
 
 type QRecordAvroField struct {

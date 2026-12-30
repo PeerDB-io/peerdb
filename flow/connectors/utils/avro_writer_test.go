@@ -131,3 +131,57 @@ func TestWriteOCFZeroRecords(t *testing.T) {
 	var record map[string]any
 	require.ErrorIs(t, reader.Decode(&record), io.EOF)
 }
+
+// Values are handed to the encoder by position, so each one must land in the field of its own column
+func TestWriteOCFValuesMatchColumns(t *testing.T) {
+	schema := types.QRecordSchema{Fields: []types.QField{
+		{Name: "Id", Type: types.QValueKindInt64},
+		{Name: "firstName", Type: types.QValueKindString, Nullable: true},
+		{Name: "LAST_NAME", Type: types.QValueKindString},
+		{Name: "qty", Type: types.QValueKindInt64, Nullable: true},
+		{Name: "Score", Type: types.QValueKindFloat64},
+	}}
+	records := readTestOCF(t, writeTestOCF(t, schema, [][]types.QValue{
+		{
+			types.QValueInt64{Val: 1},
+			types.QValueString{Val: "first"},
+			types.QValueString{Val: "last"},
+			types.QValueInt64{Val: 2},
+			types.QValueFloat64{Val: 3.5},
+		},
+		{
+			types.QValueInt64{Val: 4},
+			types.QValueNull(types.QValueKindString),
+			types.QValueString{Val: ""},
+			types.QValueNull(types.QValueKindInt64),
+			types.QValueFloat64{Val: 0},
+		},
+	}))
+
+	require.Equal(t, []map[string]any{
+		{"Id_0": int64(1), "firstName_1": "first", "LAST_NAME_2": "last", "qty_3": int64(2), "Score_4": 3.5},
+		{"Id_0": int64(4), "firstName_1": nil, "LAST_NAME_2": "", "qty_3": nil, "Score_4": float64(0)},
+	}, records)
+}
+
+// A record that doesn't have one value per column must fail the write, not shift or drop columns
+func TestWriteOCFRecordLengthMismatch(t *testing.T) {
+	schema := types.QRecordSchema{Fields: []types.QField{
+		{Name: "id", Type: types.QValueKindInt64},
+		{Name: "name", Type: types.QValueKindString, Nullable: true},
+	}}
+	avroSchema, err := model.GetAvroSchemaDefinition(t.Context(), benchAvroEnv, "test_table",
+		schema, protos.DBType_CLICKHOUSE, model.ConstructColumnNameAvroFieldMap(schema.Fields))
+	require.NoError(t, err)
+
+	stream := model.NewQRecordStream(1)
+	stream.SetSchema(schema)
+	stream.Records <- []types.QValue{types.QValueInt64{Val: 1}}
+	stream.Close(nil)
+
+	var buf bytes.Buffer
+	writer := NewPeerDBOCFWriter(stream, avroSchema, protos.AvroCodec_ZStandard, protos.DBType_CLICKHOUSE, nil)
+	numRows, err := writer.WriteOCF(t.Context(), benchAvroEnv, &buf, nil, nil)
+	require.ErrorContains(t, err, "failed to write record to OCF")
+	require.Equal(t, int64(0), numRows)
+}

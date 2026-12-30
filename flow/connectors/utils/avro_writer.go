@@ -216,15 +216,6 @@ func (p *peerDBOCFWriter) WriteRecordsToAvroFile(ctx context.Context, env map[st
 	}, nil
 }
 
-func (p *peerDBOCFWriter) getAvroFieldNamesFromSchema() []string {
-	fields := p.avroSchema.Schema.Root().Fields
-	avroFieldNames := make([]string, len(fields))
-	for i := range fields {
-		avroFieldNames[i] = fields[i].Name
-	}
-	return avroFieldNames
-}
-
 func (p *peerDBOCFWriter) writeRecordsToOCFWriter(
 	ctx context.Context,
 	env map[string]string,
@@ -234,10 +225,7 @@ func (p *peerDBOCFWriter) writeRecordsToOCFWriter(
 ) (int64, error) {
 	logger := internal.LoggerFromCtx(ctx)
 
-	avroFieldNames := p.getAvroFieldNamesFromSchema()
-	avroConverter, err := model.NewQRecordAvroConverter(
-		ctx, env, p.avroSchema, p.targetDWH, avroFieldNames, logger,
-	)
+	avroConverter, err := model.NewQRecordAvroConverter(ctx, env, p.avroSchema, p.targetDWH, logger)
 	if err != nil {
 		return 0, err
 	}
@@ -270,13 +258,13 @@ func (p *peerDBOCFWriter) writeRecordsToOCFWriter(
 		if err := ctx.Err(); err != nil {
 			return numRows.Load(), err
 		} else {
-			avroMap, size, err := avroConverter.Convert(ctx, env, qrecord, typeConversions, numericTruncator, format, calcSize)
+			avroRecord, size, err := avroConverter.Convert(ctx, env, qrecord, typeConversions, numericTruncator, format, calcSize)
 			if err != nil {
-				logger.Error("Failed to convert QRecord to Avro compatible map", slog.Any("error", err))
-				return numRows.Load(), fmt.Errorf("failed to convert QRecord to Avro compatible map: %w", err)
+				logger.Error("Failed to convert QRecord to Avro compatible record", slog.Any("error", err))
+				return numRows.Load(), fmt.Errorf("failed to convert QRecord to Avro compatible record: %w", err)
 			}
 
-			if err := ocfWriter.Encode(avroMap); err != nil {
+			if err := ocfWriter.Encode(avroRecord); err != nil {
 				logger.Error("Failed to write record to OCF", slog.Any("error", err))
 				return numRows.Load(), fmt.Errorf("failed to write record to OCF: %w", err)
 			}
