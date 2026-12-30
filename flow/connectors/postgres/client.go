@@ -618,11 +618,14 @@ func (c *PostgresConnector) createSlotAndPublication(
 			return model.SetupReplicationResult{}, fmt.Errorf("[slot] error getting PG version: %w", err)
 		}
 
-		var optionsString string
-		if failoverEnabled, err := internal.PeerDBPostgresEnableFailoverSlots(ctx, env); err != nil {
+		failoverEnabled, err := internal.PeerDBPostgresEnableFailoverSlots(ctx, env)
+		if err != nil {
 			conn.Close(ctx)
 			return model.SetupReplicationResult{}, fmt.Errorf("[slot] error checking dynamic config for failover slots: %w", err)
-		} else if failoverEnabled {
+		}
+
+		var optionsString string
+		if pgversion >= pkg_pg.POSTGRES_17 {
 			// can't create failover slots on a standby
 			isInRecovery, err := c.IsInRecovery(ctx)
 			if err != nil {
@@ -630,14 +633,25 @@ func (c *PostgresConnector) createSlotAndPublication(
 				return model.SetupReplicationResult{}, fmt.Errorf("[slot] error checking if in recovery: %w", err)
 			}
 
-			if pgversion >= pkg_pg.POSTGRES_17 && !isInRecovery {
-				optionsString = " (FAILOVER 'true')"
+			if !isInRecovery {
+				if !failoverEnabled {
+					variant, err := c.GetDatabaseVariant(ctx)
+					if err != nil {
+						conn.Close(ctx)
+						return model.SetupReplicationResult{}, fmt.Errorf("[slot] error getting database variant: %w", err)
+					}
+					// ClickHouse Managed Postgres sets up slot sync when standby exists
+					failoverEnabled = variant == protos.DatabaseVariant_CLICKHOUSE_MANAGED_POSTGRES
+				}
+				if failoverEnabled {
+					optionsString = " (FAILOVER 'true')"
+				}
 			}
 		}
 
 		createSlotCommand := fmt.Sprintf("CREATE_REPLICATION_SLOT %s LOGICAL pgoutput%s", common.QuoteIdentifier(slot), optionsString)
 
-		c.logger.Info("Creating replication slot", slog.String("slot", slot))
+		c.logger.Info("Creating replication slot", slog.String("slot", slot), slog.Bool("failover", optionsString != ""))
 		// CreateReplicationSlot does not support failover options and uses Postgres syntax that makes it tricky to drop in
 		// TODO: upstream pglogrepl to support this
 		res, err := pglogrepl.ParseCreateReplicationSlot(conn.PgConn().Exec(ctx, createSlotCommand))

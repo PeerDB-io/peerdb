@@ -329,6 +329,8 @@ enum DatabaseVariant {
   PLANETSCALE = 7;
   // only Postgres
   SUPABASE = 8;
+  // only Postgres
+  CLICKHOUSE_MANAGED_POSTGRES = 13;
   // only Mongo
   MONGODB_ATLAS = 9;
   AWS_DOCUMENTDB = 10;
