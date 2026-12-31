@@ -1221,9 +1221,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 		array_interval ARRAY<INTERVAL>,
 		array_range ARRAY<RANGE<TIMESTAMP>>,
 		json_col JSON,
-		record_col STRUCT<a STRING, n INT64>,
+		record_col STRUCT<a STRING, n INT64, sub STRUCT<b BYTES, tags ARRAY<STRING>, deep STRUCT<ts TIMESTAMP>>>,
 		array_json ARRAY<JSON>,
-		array_record ARRAY<STRUCT<a STRING>>,
+		array_record ARRAY<STRUCT<a STRING, sub STRUCT<n INT64>>>,
 		PRIMARY KEY(id) NOT ENFORCED
 	)`, quoteBigQueryTableFQN(tableFQN))), "should create BigQuery CDC source table %s", srcTable)
 	t.Cleanup(func() {
@@ -1247,9 +1247,9 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 			[INTERVAL 2 DAY, INTERVAL '1:2:3.25' HOUR TO SECOND],
 			[RANGE<TIMESTAMP> '[UNBOUNDED, 2024-01-02 03:04:05+00)', RANGE<TIMESTAMP> '[2024-01-02 03:04:05.123456+00, UNBOUNDED)'],
 			JSON '{"b":1,"a":"x"}',
-			STRUCT('x', 1),
+			STRUCT('x', 1, STRUCT(b'hi', ['p', 'q'], STRUCT(TIMESTAMP '2024-01-02 03:04:05+00'))),
 			[JSON '{"x":1}', JSON '[true]'],
-			[STRUCT('y'), STRUCT('z')]
+			[STRUCT('y', STRUCT(1)), STRUCT('z', CAST(NULL AS STRUCT<n INT64>))]
 		), (%d, NULL, NULL, NULL, NULL, [], [], [], [], [], NULL, NULL, [], [])`, quoteBigQueryTableFQN(tableFQN), valuesID, nullsID)),
 			"should insert rows %d and %d", valuesID, nullsID)
 	}
@@ -1294,6 +1294,11 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 	for i, col := range columns {
 		require.NotEmpty(t, rows.Records[1][i+1].Value(), "CDC %s", col)
 	}
+	require.Equal(t,
+		`{"a":"x","n":1,"sub":{"b":"aGk=","tags":["p","q"],"deep":{"ts":"2024-01-02T03:04:05Z"}}}`,
+		rows.Records[1][slices.Index(columns, "record_col")+1].Value(), "CDC record_col")
+	require.Equal(t, []string{`{"a":"y","sub":{"n":1}}`, `{"a":"z","sub":null}`},
+		rows.Records[1][slices.Index(columns, "array_record")+1].Value(), "CDC array_record")
 	// Both paths share one projection, so comparing them can't catch a projection that
 	// turns NULL into TO_JSON_STRING's 'null'.
 	for _, record := range rows.Records[2:] {
