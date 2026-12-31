@@ -1294,9 +1294,10 @@ func (s BigQueryClickhouseSuite) Test_BigQuery_CDC_Snapshot_And_CDC_Types_Match(
 	for i, col := range columns {
 		require.NotEmpty(t, rows.Records[1][i+1].Value(), "CDC %s", col)
 	}
-	require.Equal(t,
-		`{"a":"x","n":1,"sub":{"b":"aGk=","tags":["p","q"],"deep":{"ts":"2024-01-02T03:04:05Z"}}}`,
-		rows.Records[1][slices.Index(columns, "record_col")+1].Value(), "CDC record_col")
+	recordCol, ok := rows.Records[1][slices.Index(columns, "record_col")+1].Value().(string)
+	require.True(t, ok, "CDC record_col should be a string")
+	require.JSONEq(t, `{"a":"x","n":1,"sub":{"b":"aGk=","tags":["p","q"],"deep":{"ts":"2024-01-02T03:04:05Z"}}}`,
+		recordCol, "CDC record_col")
 	require.Equal(t, []string{`{"a":"y","sub":{"n":1}}`, `{"a":"z","sub":null}`},
 		rows.Records[1][slices.Index(columns, "array_record")+1].Value(), "CDC array_record")
 	// Both paths share one projection, so comparing them can't catch a projection that
