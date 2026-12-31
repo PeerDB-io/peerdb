@@ -321,6 +321,15 @@ func qvalueFromCrdbValue(
 		}
 		return types.QValueArrayInt32{Val: a}, nil
 	case types.QValueKindArrayInt64:
+		if v, ok := value.([]any); ok && oid == pgtype.OIDArrayOID {
+			// oid[] is replicated as int64[], but pgx decodes its elements as uint32
+			oids := shared.ArrayCastElements[uint32](v)
+			a := make([]int64, 0, len(oids))
+			for _, elem := range oids {
+				a = append(a, int64(elem))
+			}
+			return types.QValueArrayInt64{Val: a}, nil
+		}
 		a, err := convertToArray[int64](field.Type, value)
 		if err != nil {
 			return nil, err
