@@ -407,9 +407,9 @@ func sourceFieldsForColumns(columns []string, schema bigquery.Schema) ([]*bigque
 func (c *BigQueryConnector) sourceTableFields(
 	ctx context.Context, sourceTableIdentifier string, columns []string, requiredColumns []string, refresh bool,
 ) ([]*bigquery.FieldSchema, error) {
-	c.sourceTableSchemasMu.Lock()
-	schema, cached := c.sourceTableSchemas[sourceTableIdentifier]
-	c.sourceTableSchemasMu.Unlock()
+	c.mu.Lock()
+	schema, cached := c.mu.sourceTableSchemas[sourceTableIdentifier]
+	c.mu.Unlock()
 	if cached && !refresh {
 		fields, _ := sourceFieldsForColumns(columns, schema)
 		return fields, nil
@@ -434,9 +434,9 @@ func (c *BigQueryConnector) sourceTableFields(
 			fmt.Errorf("watermark column %q not found in source table schema", missing[0]), sourceTableIdentifier, missing[0])
 	}
 
-	c.sourceTableSchemasMu.Lock()
-	c.sourceTableSchemas[sourceTableIdentifier] = metadata.Schema
-	c.sourceTableSchemasMu.Unlock()
+	c.mu.Lock()
+	c.mu.sourceTableSchemas[sourceTableIdentifier] = metadata.Schema
+	c.mu.Unlock()
 	fields, missing := sourceFieldsForColumns(columns, metadata.Schema)
 	if len(missing) > 0 {
 		c.logger.Warn("[bigquery] mirrored columns missing on source table, selecting only columns that still exist",

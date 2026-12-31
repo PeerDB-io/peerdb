@@ -55,11 +55,13 @@ func NewBigQueryServiceAccount(bqConfig *protos.BigqueryConfig) (*utils.GcpServi
 
 //nolint:govet // logically grouped, fieldalignment confuses things
 type BigQueryConnector struct {
-	// sourceTableSchemas remembers, per source table, the schema CDC pull queries select from.
-	// Guarded by sourceTableSchemasMu since concurrent per-table pull loops share this connector.
-	sourceTableSchemasMu sync.Mutex
-	sourceTableSchemas   map[string]bigquery.Schema
-	logger               log.Logger
+	// Mutex-guarded fields since concurrent per-table pull loops share this connector.
+	mu struct {
+		sync.Mutex
+		// sourceTableSchemas remembers, per source table, the schema CDC pull queries select from.
+		sourceTableSchemas map[string]bigquery.Schema
+	}
+	logger log.Logger
 	*metadataStore.PostgresMetadata
 	bqConfig      *protos.BigqueryConfig
 	credentials   *auth.Credentials
@@ -138,18 +140,19 @@ func NewBigQueryConnector(ctx context.Context, config *protos.BigqueryConfig) (*
 		return nil, fmt.Errorf("failed to create catalog connection pool: %v", err)
 	}
 
-	return &BigQueryConnector{
-		credentials:        creds,
-		bqConfig:           config,
-		client:             client,
-		datasetID:          datasetID,
-		projectID:          projectID,
-		PostgresMetadata:   metadataStore.NewPostgresMetadataFromCatalog(logger, catalogPool),
-		storageClient:      storageClient,
-		catalogPool:        catalogPool,
-		logger:             logger,
-		sourceTableSchemas: make(map[string]bigquery.Schema),
-	}, nil
+	c := &BigQueryConnector{
+		credentials:      creds,
+		bqConfig:         config,
+		client:           client,
+		datasetID:        datasetID,
+		projectID:        projectID,
+		PostgresMetadata: metadataStore.NewPostgresMetadataFromCatalog(logger, catalogPool),
+		storageClient:    storageClient,
+		catalogPool:      catalogPool,
+		logger:           logger,
+	}
+	c.mu.sourceTableSchemas = make(map[string]bigquery.Schema)
+	return c, nil
 }
 
 func (c *BigQueryConnector) ValidateCheck(ctx context.Context) error {
