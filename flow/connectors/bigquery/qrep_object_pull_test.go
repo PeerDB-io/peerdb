@@ -72,7 +72,7 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 			snapshotTime:          time.Date(2026, 8, 14, 12, 0, 0, 0, time.UTC),
 			expected: "EXPORT DATA OPTIONS(uri='gs://bucket/tbl/*.parquet', format='PARQUET', " +
 				"compression='GZIP', overwrite=true) AS " +
-				"SELECT `plain`, TO_JSON_STRING(`payload`) AS `payload`, ST_AsText(`geo`) AS `geo`, " +
+				"SELECT `plain`, IF(`payload` IS NULL, NULL, TO_JSON_STRING(`payload`)) AS `payload`, ST_AsText(`geo`) AS `geo`, " +
 				"CAST(`ts` AS TIMESTAMP) AS `ts` FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{
@@ -93,6 +93,37 @@ func TestBuildBigQueryExportSQL(t *testing.T) {
 				"compression='GZIP', overwrite=true) AS " +
 				"SELECT IF(`rec` IS NULL, NULL, TO_JSON_STRING(`rec`)) AS `rec`, " +
 				"ARRAY(SELECT TO_JSON_STRING(e) FROM UNNEST(`recs`) AS e WITH OFFSET AS o ORDER BY o) AS `recs` " +
+				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
+		},
+		{
+			name:    "array elements, INTERVAL and RANGE are converted per value",
+			dsTable: datasetTable{dataset: "ds", table: "tbl"},
+			schema: bigquery.Schema{
+				{Name: "dts", Type: bigquery.DateTimeFieldType, Repeated: true},
+				{Name: "geos", Type: bigquery.GeographyFieldType, Repeated: true},
+				{Name: "raw", Type: bigquery.BytesFieldType},
+				{Name: "raws", Type: bigquery.BytesFieldType, Repeated: true},
+				{Name: "ints", Type: bigquery.IntegerFieldType, Repeated: true},
+				{Name: "iv", Type: bigquery.IntervalFieldType},
+				{Name: "rd", Type: bigquery.RangeFieldType, RangeElementType: &bigquery.RangeElementType{Type: bigquery.DateFieldType}},
+				{Name: "rdt", Type: bigquery.RangeFieldType, RangeElementType: &bigquery.RangeElementType{Type: bigquery.DateTimeFieldType}},
+				{
+					Name: "rts", Type: bigquery.RangeFieldType, Repeated: true,
+					RangeElementType: &bigquery.RangeElementType{Type: bigquery.TimestampFieldType},
+				},
+			},
+			snapshotStagingPath:   "gs://bucket",
+			sourceTableIdentifier: "tbl",
+			snapshotTime:          time.Date(2026, 8, 14, 12, 0, 0, 0, time.UTC),
+			expected: "EXPORT DATA OPTIONS(uri='gs://bucket/tbl/*.parquet', format='PARQUET', " +
+				"compression='GZIP', overwrite=true) AS " +
+				"SELECT ARRAY(SELECT CAST(e AS TIMESTAMP) FROM UNNEST(`dts`) AS e WITH OFFSET AS o ORDER BY o) AS `dts`, " +
+				"ARRAY(SELECT ST_AsText(e) FROM UNNEST(`geos`) AS e WITH OFFSET AS o ORDER BY o) AS `geos`, " +
+				"`raw`, " +
+				"ARRAY(SELECT TO_BASE64(e) FROM UNNEST(`raws`) AS e WITH OFFSET AS o ORDER BY o) AS `raws`, " +
+				"`ints`, " +
+				"CAST(`iv` AS STRING) AS `iv`, CAST(`rd` AS STRING) AS `rd`, CAST(`rdt` AS STRING) AS `rdt`, " +
+				"ARRAY(SELECT CAST(e AS STRING) FROM UNNEST(`rts`) AS e WITH OFFSET AS o ORDER BY o) AS `rts` " +
 				"FROM `ds`.`tbl` FOR SYSTEM_TIME AS OF TIMESTAMP('2026-08-14 12:00:00 UTC')",
 		},
 		{

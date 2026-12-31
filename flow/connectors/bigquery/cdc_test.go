@@ -73,9 +73,9 @@ func TestBigQueryRowToRecordItems(t *testing.T) {
 		{Name: changeTimestampColumnProjection, Type: bigquery.TimestampFieldType},
 		{Name: changeIsForUpdateColumnProjection, Type: bigquery.BooleanFieldType},
 	}
-	qfields := make([]types.QField, len(schema))
-	for i, f := range schema {
-		qfields[i] = BigQueryFieldToQField(f)
+	qfields := map[string]types.QField{
+		"id":   BigQueryFieldToQField(schema[0]),
+		"name": BigQueryFieldToQField(schema[1]),
 	}
 	row := []bigquery.Value{
 		int64(1), "alice", bigQueryChangeTypeInsert, time.Now(), true,
@@ -89,6 +89,10 @@ func TestBigQueryRowToRecordItems(t *testing.T) {
 	assert.Nil(t, items.GetColumnValue(changeTimestampColumnProjection))
 	assert.Nil(t, items.GetColumnValue(changeIsForUpdateColumnProjection))
 	assert.Len(t, items.ColToVal, 2)
+
+	_, err = bigQueryRowToRecordItems(bigquery.Schema{{Name: "other", Type: bigquery.StringFieldType}},
+		qfields, []bigquery.Value{"x"})
+	require.EqualError(t, err, "pull query returned unexpected column other")
 }
 
 func TestLocateBigQueryChangeColumns(t *testing.T) {
@@ -99,7 +103,7 @@ func TestLocateBigQueryChangeColumns(t *testing.T) {
 			{Name: changeTimestampColumnProjection, Type: bigquery.TimestampFieldType},
 			{Name: changeIsForUpdateColumnProjection, Type: bigquery.BooleanFieldType},
 		})
-		assert.Equal(t, bigQueryChangeColumns{changeType: 1, changeTimestamp: 2, isForUpdate: 3}, cols)
+		assert.Equal(t, &bigQueryChangeColumns{changeType: 1, changeTimestamp: 2, isForUpdate: 3}, cols)
 	})
 
 	t.Run("original columns remain supported", func(t *testing.T) {
@@ -107,7 +111,7 @@ func TestLocateBigQueryChangeColumns(t *testing.T) {
 			{Name: changeTimestampColumnProjection, Type: bigquery.TimestampFieldType},
 			{Name: changeTypeColumnProjection, Type: bigquery.StringFieldType},
 		})
-		assert.Equal(t, bigQueryChangeColumns{changeType: 1, changeTimestamp: 0, isForUpdate: -1}, cols)
+		assert.Equal(t, &bigQueryChangeColumns{changeType: 1, changeTimestamp: 0, isForUpdate: -1}, cols)
 	})
 }
 
@@ -186,40 +190,40 @@ func TestMissingSourceColumnMessageShapes(t *testing.T) {
 	}
 }
 
-func TestFilterMissingColumns(t *testing.T) {
-	columns := []string{"id", "secret_column", "large_payload"}
-	assert.Equal(t, []string{"id", "large_payload"}, filterMissingColumns(columns,
-		map[string]struct{}{"secret_column": {}}))
-	assert.Equal(t, columns, filterMissingColumns(columns, nil))
-}
-
-func TestMissingColumnsFromSchema(t *testing.T) {
-	columns := []string{"id", "secret_column", "large_payload"}
+func TestSourceFieldsForColumns(t *testing.T) {
 	schema := bigquery.Schema{
-		{Name: "id"},
 		{Name: "large_payload"},
+		{Name: "id"},
 		{Name: "new_source_column"},
 	}
-	assert.Equal(t, map[string]struct{}{"secret_column": {}}, missingColumnsFromSchema(columns, schema))
+	fields, missing := sourceFieldsForColumns([]string{"id", "secret_column", "large_payload"}, schema)
+	assert.Equal(t, []*bigquery.FieldSchema{schema[1], schema[0]}, fields)
+	assert.Equal(t, []string{"secret_column"}, missing)
 }
 
 func TestBuildPullQuery(t *testing.T) {
+	fields := []*bigquery.FieldSchema{
+		{Name: "id", Type: bigquery.IntegerFieldType},
+		{Name: "name", Type: bigquery.StringFieldType},
+	}
 	assert.Equal(t,
 		"SELECT `id`, `name`, CONCAT(`_CHANGE_TYPE`, '') AS `_PEERDB_BIGQUERY_CHANGE_TYPE`, "+
 			"TIMESTAMP_MICROS(UNIX_MICROS(`_CHANGE_TIMESTAMP`)) AS `_PEERDB_BIGQUERY_CHANGE_TIMESTAMP` "+
 			"FROM APPENDS(TABLE `ds`.`tbl`, @start, @end)",
-		buildEventsPullQuery("APPENDS", "`ds`.`tbl`", []string{"id", "name"}),
+		buildEventsPullQuery("APPENDS", "`ds`.`tbl`", fields),
 	)
 	assert.Equal(t,
 		"SELECT `id`, `name`, CONCAT(`_CHANGE_TYPE`, '') AS `_PEERDB_BIGQUERY_CHANGE_TYPE`, "+
 			"TIMESTAMP_MICROS(UNIX_MICROS(`_CHANGE_TIMESTAMP`)) AS `_PEERDB_BIGQUERY_CHANGE_TIMESTAMP`, "+
 			"IF(`_CHANGE_IS_FOR_UPDATE`, TRUE, FALSE) AS `_PEERDB_BIGQUERY_CHANGE_IS_FOR_UPDATE` "+
 			"FROM CHANGES(TABLE `ds`.`tbl`, @start, @end)",
-		buildEventsPullQuery("CHANGES", "`ds`.`tbl`", []string{"id", "name"}),
+		buildEventsPullQuery("CHANGES", "`ds`.`tbl`", fields),
 	)
 	assert.Equal(t,
-		"SELECT `id`, `name` FROM `ds`.`tbl` "+
+		"SELECT `id`, CAST(`dt` AS TIMESTAMP) AS `dt` FROM `ds`.`tbl` "+
 			"WHERE TIMESTAMP(`updated_at`) > @start AND TIMESTAMP(`updated_at`) <= @end",
-		buildWatermarkPullQuery("`ds`.`tbl`", "updated_at", []string{"id", "name"}),
+		buildWatermarkPullQuery("`ds`.`tbl`", "updated_at", []*bigquery.FieldSchema{
+			fields[0], {Name: "dt", Type: bigquery.DateTimeFieldType},
+		}),
 	)
 }
