@@ -4,6 +4,7 @@ package connmysql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,8 +20,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric"
+	"go.temporal.io/sdk/testsuite"
 
 	"github.com/PeerDB-io/peerdb/flow/generated/protos"
+	"github.com/PeerDB-io/peerdb/flow/internal"
 	"github.com/PeerDB-io/peerdb/flow/model"
 	mysql_validation "github.com/PeerDB-io/peerdb/flow/pkg/mysql"
 	"github.com/PeerDB-io/peerdb/flow/shared"
@@ -346,5 +349,150 @@ func TestSourceLagIgnoresBinlogFileHeaders(t *testing.T) {
 	require.NotEmpty(t, lags)
 	for _, lag := range lags {
 		require.Lessf(t, lag, binlogFileAge.Milliseconds(), "source lags %v include the binlog file's age", lags)
+	}
+}
+
+// Without binlog_row_metadata, rows map to the schema by ordinal position, so an ALTER that
+// changes an existing column must not move the columns added after it.
+func TestAlterTableKeepsColumnPositions(t *testing.T) {
+	t.Parallel()
+
+	rowMetadataSupported, err := newTestConnector(t, t.Context()).IsBinlogRowMetadataSupported(t.Context())
+	require.NoError(t, err)
+	// names a column has in the records, depending on whether the server sends column names
+	byNameOrPosition := func(byName string, byPosition string) string {
+		if rowMetadataSupported {
+			return byName
+		}
+		return byPosition
+	}
+
+	for _, tc := range []struct {
+		name string
+		// clauses of one ALTER TABLE statement each
+		alters []string
+		// columns the catalog has on top of the source's id and a
+		alreadyAdded []string
+		// names the values of the columns after id are replicated under, in source order
+		wantColumns []string
+	}{
+		{
+			name:        "modify_and_add_in_one_statement",
+			alters:      []string{"MODIFY COLUMN a VARCHAR(100), ADD COLUMN b VARCHAR(10)"},
+			wantColumns: []string{"a", "b"},
+		},
+		{
+			name:        "modify_then_add",
+			alters:      []string{"MODIFY COLUMN a VARCHAR(100)", "ADD COLUMN b VARCHAR(10)"},
+			wantColumns: []string{"a", "b"},
+		},
+		{
+			name:        "change_type_then_add",
+			alters:      []string{"CHANGE COLUMN a a VARCHAR(100)", "ADD COLUMN b VARCHAR(10)"},
+			wantColumns: []string{"a", "b"},
+		},
+		{
+			name:        "rename_then_add",
+			alters:      []string{"CHANGE COLUMN a a_new VARCHAR(10)", "ADD COLUMN b VARCHAR(10)"},
+			wantColumns: []string{byNameOrPosition("a_new", "a"), "b"},
+		},
+		{
+			name:        "modify_with_other_case_then_add",
+			alters:      []string{"MODIFY COLUMN A VARCHAR(100)", "ADD COLUMN MixedCase VARCHAR(10)"},
+			wantColumns: []string{byNameOrPosition("A", "a"), "MixedCase"},
+		},
+		{
+			name:         "add_read_again_then_add",
+			alters:       []string{"ADD COLUMN b VARCHAR(10)", "ADD COLUMN c VARCHAR(10)"},
+			alreadyAdded: []string{"b"},
+			wantColumns:  []string{"a", "b", "c"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			connector := newTestConnector(t, ctx)
+			catalogPool, err := internal.GetCatalogConnectionPoolFromEnv(ctx)
+			require.NoError(t, err)
+
+			dbName := testDBName("alter_pos")
+			createTestDB(t, ctx, connector, dbName)
+			table := dbName + ".t"
+			quotedTable := "`" + dbName + "`.`t`"
+			_, err = connector.Execute(ctx, "CREATE TABLE "+quotedTable+" (id INT PRIMARY KEY, a VARCHAR(10))")
+			require.NoError(t, err)
+			schemas, err := connector.GetTableSchema(ctx, nil, shared.InternalVersion_Latest, protos.TypeSystem_Q,
+				[]*protos.TableMapping{{SourceTableIdentifier: table}})
+			require.NoError(t, err)
+			for _, name := range tc.alreadyAdded {
+				schemas[table].Columns = append(schemas[table].Columns,
+					&protos.FieldDescription{Name: name, Type: string(types.QValueKindString), TypeModifier: -1})
+			}
+
+			req, otelManager := setupCDCPullRecords(ctx, t, connector, dbName)
+			req.IdleTimeout = time.Second
+			req.InternalVersion = shared.InternalVersion_Latest
+			req.TableNameMapping = map[string]model.SourceTableMapping{table: {Name: table}}
+			req.TableNameSchemaMapping = map[string]*protos.TableSchema{table: schemas[table]}
+
+			inserted := []string{"1"}
+			for i := range tc.wantColumns {
+				inserted = append(inserted, fmt.Sprintf("'v%d'", i+1))
+			}
+			for _, alter := range tc.alters {
+				_, err = connector.Execute(ctx, "ALTER TABLE "+quotedTable+" "+alter)
+				require.NoError(t, err)
+			}
+			for _, dml := range []string{
+				"INSERT INTO " + quotedTable + " VALUES (" + strings.Join(inserted, ",") + ")",
+				"UPDATE " + quotedTable + " SET id = 2",
+				"DELETE FROM " + quotedTable,
+			} {
+				_, err = connector.Execute(ctx, dml)
+				require.NoError(t, err)
+			}
+
+			pullDone := concurrency.NewLatch[error]()
+			go func() {
+				// PullRecords reads the activity's info to audit schema changes
+				env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+				env.SetTestTimeout(time.Minute)
+				pull := func(ctx context.Context) error {
+					return connector.PullRecords(ctx, catalogPool, otelManager, req)
+				}
+				env.RegisterActivity(pull)
+				_, err := env.ExecuteActivity(pull)
+				pullDone.Set(err)
+			}()
+			var records []model.Record[model.RecordItems]
+			for record := range req.RecordStream.GetRecords() {
+				records = append(records, record)
+			}
+			require.NoError(t, pullDone.Wait())
+
+			row := func(id int) string {
+				values := map[string]any{"id": id}
+				for i, name := range tc.wantColumns {
+					values[name] = fmt.Sprintf("v%d", i+1)
+				}
+				expected, err := json.Marshal(values)
+				require.NoError(t, err)
+				return string(expected)
+			}
+			requireItems := func(expected string, items model.RecordItems) {
+				t.Helper()
+				actual, err := items.MarshalJSON()
+				require.NoError(t, err)
+				require.JSONEq(t, expected, string(actual))
+			}
+			require.Len(t, records, 3)
+			require.IsType(t, &model.InsertRecord[model.RecordItems]{}, records[0])
+			requireItems(row(1), records[0].(*model.InsertRecord[model.RecordItems]).Items)
+			require.IsType(t, &model.UpdateRecord[model.RecordItems]{}, records[1])
+			requireItems(row(1), records[1].(*model.UpdateRecord[model.RecordItems]).OldItems)
+			requireItems(row(2), records[1].(*model.UpdateRecord[model.RecordItems]).NewItems)
+			require.IsType(t, &model.DeleteRecord[model.RecordItems]{}, records[2])
+			requireItems(row(2), records[2].(*model.DeleteRecord[model.RecordItems]).Items)
+		})
 	}
 }

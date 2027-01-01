@@ -1500,9 +1500,22 @@ func (c *MySqlConnector) processAlterTableQuery(ctx context.Context, catalogPool
 						slog.String("tableName", sourceTableName))
 				}
 
+				// Without binlog_row_metadata, rows map to currentSchema by ordinal position,
+				// so it must list each source column once. Changing a column doesn't add one, and
+				// an added column can be there already when its DDL is read again after a restart.
+				if !binlogRowMetadataSupported && spec.Tp != ast.AlterTableAddColumns {
+					if spec.OldColumnName != nil && !strings.EqualFold(spec.OldColumnName.OrigColName(), columnName) {
+						c.logger.Warn("renamed column detected but not propagating",
+							slog.String("columnOldName", spec.OldColumnName.String()), slog.String("columnNewName", columnName))
+					}
+					continue
+				}
+
 				tableSchemaDelta.AddedColumns = append(tableSchemaDelta.AddedColumns, fd)
-				// current assumption is the columns will be ordered like this
-				currentSchema.Columns = append(currentSchema.Columns, fd)
+				if _, exists := existingColTypes[columnName]; binlogRowMetadataSupported || !exists {
+					// current assumption is the columns will be ordered like this
+					currentSchema.Columns = append(currentSchema.Columns, fd)
+				}
 			}
 		} else if spec.OldColumnName != nil {
 			// this could be dropped or renamed column
