@@ -102,6 +102,9 @@ path when changing one of them.
 - When moving a schema update or checkpoint, trace what happens if the next step fails. Check what the retry
   reads, repeats, and skips. For example, one table can finish Normalize and save its progress while another
   table in the batch fails. Any associated schema update must remain recoverable.
+- When changing how MySQL DDL updates the schema, remember that servers without `binlog_row_metadata`, such as
+  MySQL 5.7, map each row value to the catalog schema by ordinal position. An entry that the source table doesn't
+  have sends the values of every later column to the wrong column without an error.
 - When changing catalog schemas, apply the specific change to the current catalog state.
   `ReadModifyWriteTableSchemasToCatalog` provides this pattern. Pass the columns to add or remove, rather than
   a replacement schema captured earlier.
