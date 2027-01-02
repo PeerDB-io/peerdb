@@ -221,6 +221,16 @@ func TestQValueFromCrdbValue(t *testing.T) {
 			},
 		},
 		{
+			// pgx decodes oid[] into []any with uint32 elements
+			name:  "array oid",
+			field: field(types.QValueKindArrayInt64),
+			value: []any{uint32(26), nil, uint32(4294967295)},
+			oid:   pgtype.OIDArrayOID,
+			expected: types.QValueArrayInt64{
+				Val: []int64{26, 0, 4294967295},
+			},
+		},
+		{
 			name:  "array float64",
 			field: field(types.QValueKindArrayFloat64),
 			value: []any{1.5, 2.5},
